@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { CheckCircle2, CircleAlert } from "@lucide/vue";
 import type { BuildInfo, Workspace } from "@/api/models";
 import { ResponseError } from "@/api/transport";
 import { Button } from "@/components/ui/button";
@@ -13,9 +12,7 @@ import SectionCard from "../components/common/SectionCard.vue";
 import { getWorkspace } from "../api/workspace";
 import { changeLocalPassword, getVersion } from "../api/platform";
 import { createReadRequest } from "../shared/read-request";
-import { useReadinessStore } from "../shared/readiness";
 
-const readiness = useReadinessStore();
 const workspace = ref<Workspace>();
 const buildInfo = ref<BuildInfo>();
 const loading = ref(true);
@@ -100,15 +97,15 @@ onBeforeUnmount(reads.cancel);
 
 <template>
   <main>
-    <PageHeader :eyebrow="$t('platform')" :title="$t('settings')" />
+    <PageHeader :title="$t('settings')" />
     <DataState v-if="loading" kind="loading" :message="$t('loading')" />
     <DataState
       v-else-if="unavailable"
       kind="error"
       :message="$t('noWorkspace')"
     />
-    <div v-else class="grid gap-4 md:grid-cols-2">
-      <SectionCard class="mb-0 md:col-span-2" :title="$t('changePassword')">
+    <div v-else class="grid items-start gap-4 lg:grid-cols-2">
+      <SectionCard class="mb-0" :title="$t('changePassword')">
         <p class="text-muted-foreground m-0 text-sm">
           {{ $t("passwordChangeSignInAgain") }}
         </p>
@@ -198,27 +195,6 @@ onBeforeUnmount(reads.cancel);
               <code class="font-mono text-xs">{{
                 workspace?.id ?? $t("notAvailable")
               }}</code>
-            </dd>
-          </div>
-        </dl>
-      </SectionCard>
-      <SectionCard class="mb-0" :title="$t('platformContext')">
-        <dl class="m-0 text-sm">
-          <div
-            class="border-border flex justify-between gap-4 border-b py-2.5 last:border-b-0"
-          >
-            <dt class="text-muted-foreground">{{ $t("readiness") }}</dt>
-            <dd
-              class="m-0 inline-flex items-center gap-1.5 text-right"
-              :class="readiness.isReady ? 'text-success' : 'text-destructive'"
-            >
-              <CheckCircle2
-                v-if="readiness.isReady"
-                :size="16"
-                aria-hidden="true"
-              />
-              <CircleAlert v-else :size="16" aria-hidden="true" />
-              {{ $t(readiness.isReady ? "ready" : "unavailable") }}
             </dd>
           </div>
           <div

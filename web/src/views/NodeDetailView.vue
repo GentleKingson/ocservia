@@ -3,7 +3,6 @@ import {
   ArrowUpCircle,
   Ban,
   CircleStop,
-  FileCheck2,
   LogOut,
   Power,
   Server,
@@ -31,7 +30,6 @@ import NodeDetailSkeleton from "../components/nodes/NodeDetailSkeleton.vue";
 import NodeObservedDetails from "../components/nodes/NodeObservedDetails.vue";
 import NodeSectionState from "../components/nodes/NodeSectionState.vue";
 import NodeTelemetryHistory from "../components/nodes/NodeTelemetryHistory.vue";
-import NodeStatusSummary from "../components/nodes/NodeStatusSummary.vue";
 import UserPolicyDialog from "../components/nodes/UserPolicyDialog.vue";
 import { useFleetStore } from "../shared/fleet";
 import { operationTone } from "../features/operations/state-tone";
@@ -123,19 +121,6 @@ onBeforeUnmount(() => {
 });
 watch(routeNodeId, selectRouteNode, { flush: "sync" });
 
-const detailStatus = computed<{
-  key: string;
-  tone: "ok" | "error" | "muted";
-}>(() => {
-  if (detailLoading.value) return { key: "nodeLoading", tone: "muted" };
-  if (fleet.selectionError === "unavailable")
-    return { key: "systemsUnavailable", tone: "error" };
-  if (!currentNode.value) return { key: "notObserved", tone: "muted" };
-  return currentNode.value.freshness === "fresh"
-    ? { key: "latestObservation", tone: "ok" }
-    : { key: currentNode.value.freshness, tone: "muted" };
-});
-
 const upgradeEligible = computed(
   () =>
     Boolean(currentNode.value?.agent_upgrade_eligible) &&
@@ -175,8 +160,6 @@ function openPolicy(username: string): void {
         $t('nodeDetail')
       "
       :node-id="routeNodeId"
-      :status="$t(detailStatus.key)"
-      :tone="detailStatus.tone"
     />
 
     <NodeDetailSkeleton v-if="detailLoading" />
@@ -195,20 +178,24 @@ function openPolicy(username: string): void {
     />
 
     <template v-else-if="currentNode">
-      <NodeStatusSummary
-        :node="currentNode"
-        :session-count="currentNode.session_count"
-      />
-      <NodeTelemetryHistory :node="currentNode" />
       <NodeDetailNav />
       <NodeObservedDetails id="node-overview" :node="currentNode">
         <div class="mb-4 grid gap-3">
           <p
-            v-if="currentNode.freshness === 'stale'"
+            v-if="
+              fleet.selectionError === 'unavailable' ||
+              currentNode.freshness === 'stale'
+            "
             class="m-0 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900"
             role="status"
           >
-            {{ $t("staleNode") }}
+            {{
+              $t(
+                fleet.selectionError === "unavailable"
+                  ? "fleetRefreshFailed"
+                  : "staleNode",
+              )
+            }}
           </p>
           <div class="flex flex-wrap gap-2">
             <Button
@@ -290,6 +277,7 @@ function openPolicy(username: string): void {
           </p>
         </div>
       </NodeObservedDetails>
+      <NodeTelemetryHistory :node="currentNode" />
 
       <SectionCard id="node-sessions" :title="$t('sessions')">
         <div class="grid gap-2">
@@ -404,61 +392,52 @@ function openPolicy(username: string): void {
         @policy="openPolicy"
       />
 
-      <SectionCard id="node-configuration" :title="$t('configurationSection')">
-        <div class="flex flex-wrap items-center justify-between gap-3">
-          <span class="inline-flex items-center gap-2 text-sm">
-            <FileCheck2
-              class="text-muted-foreground size-4"
-              aria-hidden="true"
-            />
-            {{ $t("configPlan") }}
-          </span>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            :disabled="
-              operationBusy ||
-              configuration?.currentConfigRevision === undefined ||
-              !actionAvailable('config.plan')
-            "
-            :title="$t('configPlan')"
-            @click="configuration?.open()"
-          >
-            {{ $t("plan") }}
-          </Button>
+      <SectionCard id="node-management" :title="$t('nodeManagement')">
+        <div class="grid gap-3 sm:grid-cols-2">
+          <div id="node-configuration">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              :disabled="
+                operationBusy ||
+                configuration?.currentConfigRevision === undefined ||
+                !actionAvailable('config.plan')
+              "
+              :title="$t('configPlan')"
+              @click="configuration?.open()"
+            >
+              {{ $t("configPlan") }}
+            </Button>
+            <p
+              v-if="actionExplanation('config.plan')"
+              class="text-muted-foreground m-0 text-xs"
+            >
+              {{ actionExplanation("config.plan") }}
+            </p>
+          </div>
+          <div id="node-certificates">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              :disabled="operationBusy || !actionAvailable('certificate.read')"
+              :title="
+                actionExplanation('certificate.read') ||
+                $t('certificateLifecycle')
+              "
+              @click="certificates?.open()"
+            >
+              {{ $t("certificateLifecycle") }}
+            </Button>
+            <p
+              v-if="actionExplanation('certificate.issue')"
+              class="text-muted-foreground m-0 text-xs"
+            >
+              {{ actionExplanation("certificate.issue") }}
+            </p>
+          </div>
         </div>
-        <p
-          v-if="actionExplanation('config.plan')"
-          class="text-muted-foreground m-0 text-xs"
-        >
-          {{ actionExplanation("config.plan") }}
-        </p>
-      </SectionCard>
-
-      <SectionCard id="node-certificates" :title="$t('certificatesSection')">
-        <div class="flex flex-wrap items-center justify-between gap-3">
-          <span class="text-sm">{{ $t("certificateLifecycle") }}</span>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            :disabled="operationBusy || !actionAvailable('certificate.read')"
-            :title="
-              actionExplanation('certificate.read') ||
-              $t('certificateLifecycle')
-            "
-            @click="certificates?.open()"
-          >
-            {{ $t("certificate") }}
-          </Button>
-        </div>
-        <p
-          v-if="actionExplanation('certificate.issue')"
-          class="text-muted-foreground m-0 text-xs"
-        >
-          {{ actionExplanation("certificate.issue") }}
-        </p>
       </SectionCard>
     </template>
 

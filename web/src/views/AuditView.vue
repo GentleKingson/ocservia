@@ -1,12 +1,17 @@
 <script setup lang="ts">
 import { ChevronRight, RefreshCw } from "@lucide/vue";
 import { ResponseError } from "@/api/transport";
-import type { AuditEventPage, AuditVerification } from "@/api/models";
+import type {
+  AuditEventPage,
+  AuditVerification,
+  PlatformEvent,
+} from "@/api/models";
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from "vue";
 import { useI18n } from "vue-i18n";
-import { listAuditEvents, verifyAuditChain } from "../api/events";
+import { listAuditEvents, listEvents, verifyAuditChain } from "../api/events";
 import VpnAuditHistory from "@/features/audit/VpnAuditHistory.vue";
 import { createReadRequest } from "../shared/read-request";
+import { createForegroundRefresh } from "../shared/foreground-refresh";
 import { formatTimestamp } from "../shared/timestamp";
 import DataState from "@/components/common/DataState.vue";
 import PageHeader from "@/components/common/PageHeader.vue";
@@ -36,6 +41,42 @@ const verification = ref<AuditVerification>();
 const verifyError = ref("");
 const reads = createReadRequest();
 const verificationReads = createReadRequest();
+const eventsReads = createReadRequest();
+const events = shallowRef<PlatformEvent[]>();
+const eventsUnavailable = ref(false);
+const eventLimit = 12;
+const eventLabels: Record<string, string> = {
+  connected: "eventConnected",
+  disconnected: "eventDisconnected",
+  command_result: "eventCommandResult",
+  simulation_result: "eventCommandResult",
+  heartbeat: "eventHeartbeat",
+  telemetry: "eventTelemetry",
+  path_changed: "eventPathChanged",
+  error: "eventError",
+};
+const eventsRefresh = createForegroundRefresh(
+  async () => {
+    const request = eventsReads.begin();
+    try {
+      const page = await listEvents(
+        undefined,
+        request.signal,
+        "desc",
+        eventLimit,
+      );
+      if (!request.current()) return;
+      events.value = page.items;
+      eventsUnavailable.value = false;
+    } catch {
+      if (request.current()) eventsUnavailable.value = true;
+    } finally {
+      request.finish();
+    }
+  },
+  15_000,
+  eventsReads.cancel,
+);
 
 async function refresh(): Promise<void> {
   const request = reads.begin();
@@ -143,8 +184,10 @@ const detailFields = [
 ] as const;
 onMounted(() => {
   void refresh();
+  eventsRefresh.start();
 });
 onBeforeUnmount(() => {
+  eventsRefresh.stop();
   reads.cancel();
   verificationReads.cancel();
 });
@@ -152,7 +195,7 @@ onBeforeUnmount(() => {
 
 <template>
   <main>
-    <PageHeader :eyebrow="$t('workspace')" :title="$t('audit')">
+    <PageHeader :title="$t('audit')">
       <template #actions>
         <Button
           type="button"
@@ -170,7 +213,10 @@ onBeforeUnmount(() => {
           :disabled="loading"
           :title="$t('refresh')"
           :aria-label="$t('refresh')"
-          @click="refresh"
+          @click="
+            refresh();
+            eventsRefresh.request();
+          "
         >
           <RefreshCw aria-hidden="true" />
         </Button>
@@ -228,7 +274,10 @@ onBeforeUnmount(() => {
       kind="loading"
       :message="$t('loading')"
     />
-    <SectionCard v-else-if="initialized || items.length" :title="$t('audit')">
+    <SectionCard
+      v-else-if="initialized || items.length"
+      :title="$t('auditRecords')"
+    >
       <p class="text-muted-foreground m-0 text-sm">
         {{ $t("auditRecentBound") }}
       </p>
@@ -398,5 +447,49 @@ onBeforeUnmount(() => {
       </template>
     </SectionCard>
     <VpnAuditHistory />
+    <SectionCard :title="$t('platformEvents')">
+      <template #actions
+        ><span class="text-muted-foreground text-xs">{{
+          $t("recentScope", { count: eventLimit })
+        }}</span></template
+      >
+      <p
+        v-if="eventsUnavailable"
+        class="m-0 text-sm text-amber-800"
+        role="status"
+      >
+        {{ $t(events ? "overviewStaleSource" : "eventsUnavailable") }}
+      </p>
+      <DataState v-else-if="!events" kind="loading" :message="$t('loading')" />
+      <p v-if="events?.length === 0" class="text-muted-foreground m-0 text-sm">
+        {{ $t("noActivity") }}
+      </p>
+      <ol
+        v-if="events?.length"
+        class="divide-border m-0 list-none divide-y p-0"
+      >
+        <li
+          v-for="event in events"
+          :key="event.id"
+          class="flex flex-wrap items-baseline gap-x-3 gap-y-1 py-2 text-sm"
+        >
+          <span>{{
+            eventLabels[event.type] ? $t(eventLabels[event.type]!) : event.type
+          }}</span>
+          <RouterLink
+            v-if="event.node_id"
+            :to="{ name: 'node-detail', params: { nodeId: event.node_id } }"
+            :title="event.node_id"
+            class="text-primary font-mono hover:underline"
+            >{{ event.node_id.slice(0, 8) }}</RouterLink
+          >
+          <time
+            class="text-muted-foreground ml-auto text-xs"
+            :datetime="event.occurred_at"
+            >{{ formatTimestamp(event.occurred_at) }}</time
+          >
+        </li>
+      </ol>
+    </SectionCard>
   </main>
 </template>
