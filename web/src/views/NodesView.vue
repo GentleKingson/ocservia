@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { Ellipsis } from "@lucide/vue";
 import { useIntervalFn, useNow } from "@vueuse/core";
 import { computed, onBeforeUnmount, onMounted, ref, useTemplateRef } from "vue";
 import { useI18n } from "vue-i18n";
@@ -12,12 +11,6 @@ import NodeRolloutDialog from "../components/nodes/NodeRolloutDialog.vue";
 import NodeTableToolbar from "../components/nodes/NodeTableToolbar.vue";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "../components/ui/dropdown-menu";
 import {
   Table,
   TableBody,
@@ -188,33 +181,11 @@ async function handleRolloutStarted(rolloutId: string): Promise<void> {
   <main>
     <PageHeader :title="$t('nodes')" :description="$t('nodesDescription')">
       <template #actions>
-        <span
-          v-if="!fleet.initialized && !fleet.unavailable"
-          class="text-muted-foreground inline-flex items-center gap-2 text-sm font-medium"
-        >
-          <span
-            class="bg-muted-foreground size-2 rounded-full"
-            aria-hidden="true"
-          ></span>
-          {{ $t("loading") }}
-        </span>
-        <span
-          v-else
-          class="inline-flex items-center gap-2 text-sm font-medium"
-          :class="fleet.unavailable ? 'text-destructive' : 'text-success'"
-        >
-          <span
-            class="size-2 rounded-full"
-            :class="fleet.unavailable ? 'bg-destructive' : 'bg-success'"
-            aria-hidden="true"
-          ></span>
-          {{ $t(fleet.unavailable ? "systemsUnavailable" : "liveTelemetry") }}
-        </span>
+        <Button type="button" @click="installDialog = true">{{
+          $t("installNode")
+        }}</Button>
       </template>
     </PageHeader>
-    <Button type="button" class="mb-4" @click="installDialog = true">{{
-      $t("installNode")
-    }}</Button>
     <NodeInstallDialog v-if="installDialog" @close="installDialog = false" />
 
     <div v-if="!fleet.initialized && fleet.unavailable && !fleet.loading">
@@ -235,26 +206,13 @@ async function handleRolloutStarted(rolloutId: string): Promise<void> {
     />
 
     <template v-else>
-      <p class="text-muted-foreground mb-4 text-xs">
-        {{
-          $t(fleet.unavailable ? "fleetCountScopeStale" : "fleetCountScope", {
-            count: fleet.nodes.length,
-          })
-        }}
-      </p>
-
       <section class="min-w-0">
         <p
-          class="mb-2 min-h-5 text-sm"
-          :class="
-            fleet.unavailable ? 'text-destructive' : 'text-muted-foreground'
-          "
+          v-if="fleet.unavailable"
+          class="text-destructive mb-2 text-sm"
           role="status"
-          aria-live="polite"
         >
-          <template v-if="fleet.unavailable">{{
-            $t("fleetRefreshFailed")
-          }}</template>
+          {{ $t("fleetRefreshFailed") }}
         </p>
         <p
           v-if="fleet.nodes.length === 0"
@@ -348,9 +306,6 @@ async function handleRolloutStarted(rolloutId: string): Promise<void> {
                     :class="columnHead"
                     >{{ $t("archOs") }}</TableHead
                   >
-                  <TableHead class="w-12 pr-4">
-                    <span class="sr-only">{{ $t("actions") }}</span>
-                  </TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -471,32 +426,6 @@ async function handleRolloutStarted(rolloutId: string): Promise<void> {
                     <span class="text-muted-foreground block text-xs">{{
                       node.os_release ?? $t("notAvailable")
                     }}</span>
-                  </TableCell>
-                  <TableCell class="py-3 pr-4 text-right">
-                    <DropdownMenu>
-                      <DropdownMenuTrigger as-child>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="icon-sm"
-                          :aria-label="$t('nodeActions', { name: node.name })"
-                        >
-                          <Ellipsis aria-hidden="true" />
-                        </Button>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent align="end">
-                        <DropdownMenuItem
-                          @select="
-                            router.push({
-                              name: 'node-detail',
-                              params: { nodeId: node.id },
-                            })
-                          "
-                        >
-                          {{ $t("viewDetails") }}
-                        </DropdownMenuItem>
-                      </DropdownMenuContent>
-                    </DropdownMenu>
                   </TableCell>
                 </TableRow>
               </TableBody>

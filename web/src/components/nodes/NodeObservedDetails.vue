@@ -41,6 +41,16 @@ const detail = "m-0 min-w-0 text-sm break-words";
     <div class="grid min-w-0 grid-cols-1 gap-x-8 @min-[56rem]:grid-cols-2">
       <dl class="m-0">
         <div :class="row">
+          <dt :class="term">{{ $t("trust") }}</dt>
+          <dd :class="detail">{{ $t(node.trust_status) }}</dd>
+        </div>
+        <div :class="row">
+          <dt :class="term">{{ $t("connection") }}</dt>
+          <dd :class="detail">
+            {{ $t(node.connection_state) }} · {{ $t(node.freshness) }}
+          </dd>
+        </div>
+        <div :class="row">
           <dt :class="term">{{ $t("path") }}</dt>
           <dd :class="detail">
             {{ $t(pathMode) }}
@@ -65,10 +75,6 @@ const detail = "m-0 min-w-0 text-sm break-words";
           </dd>
         </div>
         <div :class="row">
-          <dt :class="term">{{ $t("versionState") }}</dt>
-          <dd :class="detail">{{ $t(agentVersionLabel(node)) }}</dd>
-        </div>
-        <div :class="row">
           <dt :class="term">{{ $t("recommendedAgentVersion") }}</dt>
           <dd :class="detail">
             {{
@@ -87,6 +93,20 @@ const detail = "m-0 min-w-0 text-sm break-words";
         </div>
       </dl>
       <dl class="m-0">
+        <div :class="row">
+          <dt :class="term">{{ $t("lastHeartbeat") }}</dt>
+          <dd :class="detail">
+            {{
+              node.last_heartbeat_at
+                ? formatTimestamp(node.last_heartbeat_at)
+                : $t("notObserved")
+            }}
+          </dd>
+        </div>
+        <div :class="row">
+          <dt :class="term">{{ $t("observedSessions") }}</dt>
+          <dd :class="detail">{{ node.session_count }}</dd>
+        </div>
         <div :class="row">
           <dt :class="term">{{ $t("configRevision") }}</dt>
           <dd :class="detail">

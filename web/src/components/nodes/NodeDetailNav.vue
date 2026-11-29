@@ -5,8 +5,7 @@ const sections = [
   ["node-overview", "nodeOverview"],
   ["node-sessions", "sessions"],
   ["node-users-groups", "usersAndGroups"],
-  ["node-configuration", "configurationSection"],
-  ["node-certificates", "certificatesSection"],
+  ["node-management", "nodeManagement"],
 ] as const;
 const item =
   "text-muted-foreground shrink-0 border-b-2 border-transparent px-3 py-2.5 text-sm font-medium";

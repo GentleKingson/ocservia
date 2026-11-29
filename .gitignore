@@ -28,6 +28,7 @@ tmp/
 .tools/
 .cache/
 .zcode/
+.amp/portals/
 
 # Local Mimosa runtime state and reports.
 **/.mimosa/

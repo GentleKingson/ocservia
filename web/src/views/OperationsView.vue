@@ -33,7 +33,6 @@ const selectedOperation = computed(() => detailState.value.selected);
 const detailError = computed(() => detailState.value.error);
 const loading = ref(false);
 const detailLoading = ref(false);
-const unavailable = ref(false);
 const error = ref("");
 const hasMore = ref(false);
 const nextCursor = ref<string>();
@@ -61,10 +60,8 @@ async function loadOperations(reset = true): Promise<void> {
       : [...operations.value, ...page.items];
     hasMore.value = page.page.has_more && Boolean(page.page.next_cursor);
     nextCursor.value = page.page.next_cursor;
-    unavailable.value = false;
   } catch (cause) {
     if (!request.current()) return;
-    unavailable.value = true;
     error.value =
       (cause instanceof Error && cause.message) || t("operationsUnavailable");
   } finally {
@@ -126,7 +123,7 @@ onBeforeUnmount(() => {
 
 <template>
   <main>
-    <PageHeader :eyebrow="$t('workspace')" :title="$t('operations')">
+    <PageHeader :title="$t('operations')">
       <template #actions>
         <Button
           type="button"
@@ -198,12 +195,10 @@ onBeforeUnmount(() => {
       kind="loading"
       :message="$t('loading')"
     />
-    <DataState
-      v-else-if="unavailable && operations.length === 0"
-      kind="error"
-      :message="$t('systemsUnavailable')"
-    />
-    <SectionCard v-else :title="$t('operations')">
+    <SectionCard
+      v-else-if="!error || operations.length"
+      :title="$t('recentOperations')"
+    >
       <p
         v-if="operations.length === 0"
         class="text-muted-foreground m-0 text-sm"

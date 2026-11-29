@@ -186,51 +186,20 @@ export const useFleetStore = defineStore("fleet", () => {
   const selectReads = createReadRequest();
   let operationController: AbortController | undefined;
 
-  // Single-pass fleet rollup; agent_version_state is optional on the wire, so
-  // anything missing or not yet classified (unknown, unsupported) rolls up as
-  // unknown and current + update + ahead + unknown always sum to nodes.length.
   const fleetStats = computed(() => {
     let onlineCount = 0;
-    let offlineCount = 0;
-    let relayCount = 0;
-    let directCount = 0;
+    let stale = 0;
     let totalSessions = 0;
-    let currentCount = 0;
-    let updateCount = 0;
-    let aheadCount = 0;
-    let unknownCount = 0;
     for (const node of nodes.value) {
       if (node.connection_state === "online") onlineCount += 1;
-      else offlineCount += 1;
-      const mode = node.path?.mode;
-      if (mode === "relay") relayCount += 1;
-      else if (mode === "direct") directCount += 1;
+      if (node.freshness === "stale") stale += 1;
       totalSessions += node.session_count;
-      switch (node.agent_version_state) {
-        case "current":
-          currentCount += 1;
-          break;
-        case "upgrade_available":
-          updateCount += 1;
-          break;
-        case "ahead":
-          aheadCount += 1;
-          break;
-        default:
-          unknownCount += 1;
-          break;
-      }
     }
     return {
       online: onlineCount,
-      offline: offlineCount,
-      relay: relayCount,
-      direct: directCount,
+      offline: nodes.value.length - onlineCount,
+      stale,
       sessionCount: totalSessions,
-      agentCurrent: currentCount,
-      agentUpdateAvailable: updateCount,
-      agentAhead: aheadCount,
-      agentUnknown: unknownCount,
     };
   });
 

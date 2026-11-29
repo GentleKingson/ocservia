@@ -6,8 +6,6 @@ import CopyButton from "@/components/common/CopyButton.vue";
 defineProps<{
   title: string;
   nodeId: string | undefined;
-  status: string;
-  tone: "ok" | "error" | "muted";
 }>();
 
 // Return to the list view the user came from, keeping its filters, when the
@@ -20,12 +18,6 @@ const back =
     : undefined;
 const backTo =
   typeof back === "string" && /^\/nodes(?:\?|$)/.test(back) ? back : "/nodes";
-
-const tones = {
-  ok: ["text-success", "bg-success"],
-  error: ["text-destructive", "bg-destructive"],
-  muted: ["text-muted-foreground", "bg-muted-foreground/50"],
-} as const;
 </script>
 
 <template>
@@ -58,18 +50,6 @@ const tones = {
           <CopyButton :value="nodeId" :label="$t('nodeId')" />
         </p>
       </div>
-      <span
-        class="inline-flex shrink-0 items-center gap-2 text-sm font-medium"
-        :class="tones[tone][0]"
-        data-testid="node-detail-status"
-      >
-        <span
-          class="size-2 rounded-full"
-          :class="tones[tone][1]"
-          aria-hidden="true"
-        ></span>
-        {{ status }}
-      </span>
     </div>
   </header>
 </template>
