@@ -95,7 +95,7 @@ function focusMainContent(): void {
   <RouterView v-if="isLogin" />
   <div
     v-else-if="authenticated"
-    class="bg-sidebar min-h-screen md:grid md:grid-cols-[16rem_minmax(0,1fr)]"
+    class="bg-sidebar min-h-screen md:grid md:grid-cols-[4rem_minmax(0,1fr)] xl:grid-cols-[14rem_minmax(0,1fr)]"
   >
     <a
       href="#main-content"
@@ -103,7 +103,7 @@ function focusMainContent(): void {
       @click.prevent="focusMainContent"
       >{{ $t("skipToContent") }}</a
     >
-    <aside class="sticky top-0 hidden h-screen p-2 md:block">
+    <aside class="sticky top-0 hidden h-dvh p-1 md:block xl:p-2">
       <div class="glass border-border h-full rounded-xl border shadow-xs">
         <AppSidebar />
       </div>
