@@ -216,7 +216,7 @@ onBeforeUnmount(() => {
         $t("backToOperations")
       }}
     </RouterLink>
-    <PageHeader :eyebrow="$t('rollouts')" :title="$t('rollingUpgrade')">
+    <PageHeader :title="$t('rollingUpgrade')">
       <template v-if="rollout" #actions>
         <StatusBadge
           data-testid="rollout-state"

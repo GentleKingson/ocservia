@@ -1,11 +1,20 @@
 <script setup lang="ts">
 import { useIntervalFn, useNow } from "@vueuse/core";
-import { computed, onBeforeUnmount, onMounted, ref, useTemplateRef } from "vue";
+import {
+  computed,
+  onBeforeUnmount,
+  onMounted,
+  ref,
+  useTemplateRef,
+  watch,
+} from "vue";
 import { useI18n } from "vue-i18n";
 import { useRoute, useRouter } from "vue-router";
 
 import DataState from "../components/common/DataState.vue";
 import PageHeader from "../components/common/PageHeader.vue";
+import StatusBadge from "../components/common/StatusBadge.vue";
+import NodeHeartbeat from "../components/nodes/NodeHeartbeat.vue";
 import NodeInstallDialog from "../components/nodes/NodeInstallDialog.vue";
 import NodeRolloutDialog from "../components/nodes/NodeRolloutDialog.vue";
 import NodeTableToolbar from "../components/nodes/NodeTableToolbar.vue";
@@ -28,9 +37,9 @@ import {
   writeNodeListQuery,
   type NodeListState,
 } from "../features/nodes/node-list";
-import { agentVersionLabel } from "../shared/agent-version";
+import { agentVersionBadge } from "../shared/agent-version";
 import { useFleetStore } from "../shared/fleet";
-import { formatTimestamp, relativeTimestamp } from "../shared/timestamp";
+import { relativeTimestamp } from "../shared/timestamp";
 
 const fleet = useFleetStore();
 const route = useRoute();
@@ -94,22 +103,13 @@ const visibleColumns = computed(() => new Set(listState.value.columns));
 const showColumn = (column: NodeListState["columns"][number]) =>
   visibleColumns.value.has(column);
 
-const formattedHeartbeats = computed(() => {
-  const formatted = new Map<string, string>();
-  for (const node of visibleNodes.value) {
-    const value = node.last_heartbeat_at;
-    if (value && !formatted.has(value))
-      formatted.set(value, formatTimestamp(value));
-  }
-  return formatted;
-});
-
 const relativeHeartbeats = computed(() => {
   const nowMs = now.value.getTime();
   const activeLocale = locale.value;
   const relative = new Map<string, string | undefined>();
-  for (const value of formattedHeartbeats.value.keys()) {
-    relative.set(value, relativeTimestamp(value, nowMs, activeLocale));
+  for (const { last_heartbeat_at: value } of visibleNodes.value) {
+    if (value && !relative.has(value))
+      relative.set(value, relativeTimestamp(value, nowMs, activeLocale));
   }
   return relative;
 });
@@ -119,12 +119,7 @@ const trustBadge: Record<string, string> = {
   pending: "border-primary/40 text-primary",
   revoked: "border-destructive/40 text-destructive",
 };
-const columnHead = "text-muted-foreground text-xs font-medium uppercase";
-const agentBadge: Record<string, "default" | "secondary" | "destructive"> = {
-  upgrade_available: "default",
-  ahead: "secondary",
-  unsupported: "destructive",
-};
+const selectionMode = ref(false);
 
 const installDialog = ref(false);
 const selected = ref<string[]>([]);
@@ -137,6 +132,11 @@ const selectedNodes = computed(() =>
     (node) => selectedSet.value.has(node.id) && node.agent_upgrade_eligible,
   ),
 );
+// Reconcile against the complete snapshot, never just the filtered rows.
+watch(selectedNodes, (eligible) => {
+  if (eligible.length !== selected.value.length)
+    selected.value = eligible.map((node) => node.id);
+});
 
 function toggleSelection(nodeId: string): void {
   const index = selected.value.indexOf(nodeId);
@@ -178,8 +178,8 @@ async function handleRolloutStarted(rolloutId: string): Promise<void> {
 </script>
 
 <template>
-  <main>
-    <PageHeader :title="$t('nodes')" :description="$t('nodesDescription')">
+  <main class="@container/nodes">
+    <PageHeader :title="$t('nodes')">
       <template #actions>
         <Button type="button" @click="installDialog = true">{{
           $t("installNode")
@@ -227,13 +227,32 @@ async function handleRolloutStarted(rolloutId: string): Promise<void> {
             :shown="visibleNodes.length"
             :total="fleet.nodes.length"
             @update="updateListState"
-          />
+          >
+            <Button
+              v-if="
+                selectionMode ||
+                visibleEligibleIds.length ||
+                selectedNodes.length
+              "
+              type="button"
+              variant="ghost"
+              size="xs"
+              class="@min-[600px]/nodes:hidden"
+              :aria-pressed="selectionMode"
+              @click="
+                selectionMode = !selectionMode;
+                if (!selectionMode) selected = [];
+              "
+            >
+              {{ $t(selectionMode ? "cancel" : "selectNodes") }}
+            </Button>
+          </NodeTableToolbar>
           <div
-            class="mb-3 flex flex-wrap items-center justify-end gap-3 text-sm"
+            v-if="selectedNodes.length"
+            class="bg-muted/50 mb-2 flex flex-wrap items-center gap-2 rounded-lg px-3 py-2 text-sm"
           >
             <span
-              v-if="selectedNodes.length > 0"
-              class="text-muted-foreground"
+              class="text-muted-foreground mr-auto text-xs"
               aria-live="polite"
               >{{
                 $t("selectionSummary", {
@@ -243,19 +262,15 @@ async function handleRolloutStarted(rolloutId: string): Promise<void> {
               }}</span
             >
             <Button
-              v-if="selectedNodes.length > 0"
               type="button"
               variant="ghost"
+              size="sm"
               @click="selected = []"
             >
               {{ $t("clearSelection") }}
             </Button>
-            <Button
-              type="button"
-              :disabled="selectedNodes.length === 0"
-              @click="rolloutDialog?.open()"
-            >
-              {{ $t("rollingUpgrade") }} ({{ selectedNodes.length }})
+            <Button type="button" size="sm" @click="rolloutDialog?.open()">
+              {{ $t("rollingUpgrade") }}
             </Button>
           </div>
           <div
@@ -269,41 +284,48 @@ async function handleRolloutStarted(rolloutId: string): Promise<void> {
           </div>
           <div
             v-else
-            class="bg-card border-border overflow-hidden rounded-xl border shadow-xs"
+            class="node-list bg-card border-border overflow-hidden rounded-lg border"
+            :class="{ selecting: selectionMode }"
           >
-            <Table class="min-w-[48rem]">
+            <Table>
               <TableHeader>
                 <TableRow class="hover:bg-transparent">
-                  <TableHead class="w-10 pl-4">
-                    <input
-                      type="checkbox"
-                      class="accent-primary size-4 align-middle"
-                      :aria-label="$t('selectVisibleNodes')"
-                      :checked="allVisibleEligibleSelected"
-                      :disabled="visibleEligibleIds.length === 0"
-                      @change="selectVisibleEligible"
-                    />
+                  <TableHead class="node-heading">
+                    <div class="flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        class="accent-primary m-0 size-4 align-middle"
+                        :aria-label="$t('selectVisibleNodes')"
+                        :checked="allVisibleEligibleSelected"
+                        :disabled="visibleEligibleIds.length === 0"
+                        @change="selectVisibleEligible"
+                      />
+                      <span class="hidden @min-[600px]/nodes:inline">{{
+                        $t("node")
+                      }}</span>
+                      <span class="@min-[600px]/nodes:hidden">{{
+                        $t("selectVisible")
+                      }}</span>
+                    </div>
                   </TableHead>
-                  <TableHead :class="columnHead">{{ $t("node") }}</TableHead>
-                  <TableHead :class="columnHead">{{ $t("version") }}</TableHead>
-                  <TableHead :class="columnHead">{{
-                    $t("connection")
-                  }}</TableHead>
-                  <TableHead :class="[columnHead, 'text-right']">{{
-                    $t("sessions")
-                  }}</TableHead>
-                  <TableHead :class="columnHead">{{
+                  <TableHead>{{ $t("trust") }}</TableHead>
+                  <TableHead>{{ $t("connection") }}</TableHead>
+                  <TableHead class="text-right">{{ $t("sessions") }}</TableHead>
+                  <TableHead>{{ $t("agent") }}</TableHead>
+                  <TableHead class="wide-cell">{{
                     $t("lastHeartbeat")
                   }}</TableHead>
-                  <TableHead v-if="showColumn('path')" :class="columnHead">{{
+                  <TableHead v-if="showColumn('path')" class="optional-cell">{{
                     $t("path")
                   }}</TableHead>
-                  <TableHead v-if="showColumn('ocserv')" :class="columnHead">{{
-                    $t("ocserv")
-                  }}</TableHead>
+                  <TableHead
+                    v-if="showColumn('ocserv')"
+                    class="optional-cell"
+                    >{{ $t("ocserv") }}</TableHead
+                  >
                   <TableHead
                     v-if="showColumn('platform')"
-                    :class="columnHead"
+                    class="optional-cell"
                     >{{ $t("archOs") }}</TableHead
                   >
                 </TableRow>
@@ -313,55 +335,44 @@ async function handleRolloutStarted(rolloutId: string): Promise<void> {
                   v-for="node in visibleNodes"
                   :key="node.id"
                   :data-state="
-                    selectedSet.has(node.id) ? 'selected' : undefined
+                    node.agent_upgrade_eligible && selectedSet.has(node.id)
+                      ? 'selected'
+                      : undefined
                   "
                 >
-                  <TableCell class="py-3 pl-4">
-                    <input
-                      v-if="node.agent_upgrade_eligible"
-                      type="checkbox"
-                      class="accent-primary size-4 align-middle"
-                      :aria-label="`${$t('rollingUpgrade')}: ${node.name}`"
-                      :checked="selectedSet.has(node.id)"
-                      @change="toggleSelection(node.id)"
-                    />
-                  </TableCell>
-                  <TableCell class="max-w-72 py-3 whitespace-normal">
-                    <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <TableCell class="node-name">
+                    <div class="flex items-center gap-2">
+                      <span class="selection-box w-4 shrink-0">
+                        <input
+                          v-if="node.agent_upgrade_eligible"
+                          type="checkbox"
+                          class="accent-primary m-0 size-4 align-middle"
+                          :aria-label="`${$t('rollingUpgrade')}: ${node.name}`"
+                          :checked="selectedSet.has(node.id)"
+                          @change="toggleSelection(node.id)"
+                        />
+                      </span>
                       <RouterLink
                         :to="{
                           name: 'node-detail',
                           params: { nodeId: node.id },
                         }"
-                        class="text-foreground focus-visible:outline-ring font-medium break-words hover:underline focus-visible:rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2"
+                        class="text-foreground focus-visible:outline-ring min-w-0 font-medium wrap-anywhere hover:underline focus-visible:rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2"
                         >{{ node.name }}</RouterLink
                       >
-                      <Badge
-                        variant="outline"
-                        :class="trustBadge[node.trust_status]"
-                        >{{ $t(node.trust_status) }}</Badge
-                      >
                     </div>
-                    <code
-                      class="text-muted-foreground block max-w-28 truncate text-xs"
-                      :title="node.id"
-                      >{{ node.id }}</code
+                  </TableCell>
+                  <TableCell class="trust-cell" :data-label="$t('trust')">
+                    <Badge
+                      variant="outline"
+                      :class="trustBadge[node.trust_status]"
+                      >{{ $t(node.trust_status) }}</Badge
                     >
                   </TableCell>
-                  <TableCell class="py-3">
-                    <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
-                      <span>{{ node.agent_version ?? $t("unknown") }}</span>
-                      <Badge
-                        data-testid="agent-version-state"
-                        :variant="
-                          agentBadge[node.agent_version_state ?? ''] ??
-                          'outline'
-                        "
-                        >{{ $t(agentVersionLabel(node)) }}</Badge
-                      >
-                    </div>
-                  </TableCell>
-                  <TableCell class="py-3">
+                  <TableCell
+                    class="connection-cell"
+                    :data-label="$t('connection')"
+                  >
                     <span class="inline-flex items-center gap-1.5">
                       <span
                         class="size-2 rounded-full"
@@ -374,39 +385,39 @@ async function handleRolloutStarted(rolloutId: string): Promise<void> {
                       ></span>
                       {{ $t(node.connection_state) }}
                     </span>
-                    <span
-                      class="block text-xs"
-                      :class="
-                        node.freshness === 'stale'
-                          ? 'text-destructive'
-                          : 'text-muted-foreground'
+                    <NodeHeartbeat
+                      class="@min-[960px]/nodes:hidden"
+                      :node="node"
+                      :relative="
+                        relativeHeartbeats.get(node.last_heartbeat_at ?? '')
                       "
-                      >{{ $t(node.freshness) }}</span
-                    >
+                    />
                   </TableCell>
-                  <TableCell class="py-3 text-right tabular-nums">{{
-                    node.session_count
-                  }}</TableCell>
-                  <TableCell class="py-3">
-                    <template v-if="node.last_heartbeat_at">
-                      <span class="block">{{
-                        relativeHeartbeats.get(node.last_heartbeat_at) ??
-                        formattedHeartbeats.get(node.last_heartbeat_at)
+                  <TableCell
+                    class="sessions-cell text-right tabular-nums"
+                    :data-label="$t('sessions')"
+                    >{{ node.session_count }}</TableCell
+                  >
+                  <TableCell class="agent-cell" :data-label="$t('agent')">
+                    <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
+                      <span v-if="node.agent_version">{{
+                        node.agent_version
                       }}</span>
-                      <time
-                        v-if="relativeHeartbeats.get(node.last_heartbeat_at)"
-                        class="text-muted-foreground block text-xs"
-                        :datetime="node.last_heartbeat_at"
-                        >{{
-                          formattedHeartbeats.get(node.last_heartbeat_at)
-                        }}</time
-                      >
-                    </template>
-                    <span v-else class="text-muted-foreground">{{
-                      $t("notObserved")
-                    }}</span>
+                      <StatusBadge
+                        data-testid="agent-version-state"
+                        v-bind="agentVersionBadge(node, $t)"
+                      />
+                    </div>
                   </TableCell>
-                  <TableCell v-if="showColumn('path')" class="py-3">
+                  <TableCell class="wide-cell">
+                    <NodeHeartbeat
+                      :node="node"
+                      :relative="
+                        relativeHeartbeats.get(node.last_heartbeat_at ?? '')
+                      "
+                    />
+                  </TableCell>
+                  <TableCell v-if="showColumn('path')" class="optional-cell">
                     {{ $t(node.path?.mode ?? "unknown") }}
                     <span
                       v-if="node.path"
@@ -415,12 +426,14 @@ async function handleRolloutStarted(rolloutId: string): Promise<void> {
                       {{ $t("milliseconds") }}</span
                     >
                   </TableCell>
-                  <TableCell v-if="showColumn('ocserv')" class="py-3">{{
-                    node.ocserv_version ?? $t("notAvailable")
-                  }}</TableCell>
+                  <TableCell
+                    v-if="showColumn('ocserv')"
+                    class="optional-cell"
+                    >{{ node.ocserv_version ?? $t("notAvailable") }}</TableCell
+                  >
                   <TableCell
                     v-if="showColumn('platform')"
-                    class="py-3 whitespace-normal"
+                    class="optional-cell"
                   >
                     {{ node.architecture || $t("unknown") }}
                     <span class="text-muted-foreground block text-xs">{{
@@ -442,3 +455,74 @@ async function handleRolloutStarted(rolloutId: string): Promise<void> {
     />
   </main>
 </template>
+
+<style scoped>
+.node-list :deep(td) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.node-name {
+  max-width: 20rem;
+}
+@container nodes (width < 1120px) {
+  .optional-cell {
+    display: none;
+  }
+}
+@container nodes (width < 960px) {
+  .wide-cell {
+    display: none;
+  }
+}
+@container nodes (width < 600px) {
+  .node-list :deep(table),
+  .node-list :deep(tbody),
+  .node-list.selecting :deep(thead) {
+    display: block;
+  }
+  .node-list :deep(thead),
+  .node-list :deep(th),
+  .node-list:not(.selecting) .selection-box {
+    display: none;
+  }
+  .node-list.selecting .node-heading {
+    display: grid;
+    align-content: center;
+  }
+  .node-list :deep(tbody tr) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-areas: "name name" "connection sessions" "trust agent";
+    align-items: start;
+    gap: 0.5rem 1rem;
+    padding: 0.75rem;
+  }
+  .node-list :deep(td) {
+    padding: 0;
+  }
+  .node-list :deep(td[data-label])::before {
+    content: attr(data-label);
+    display: block;
+    color: var(--muted-foreground);
+    font-size: 0.75rem;
+    line-height: 1.25rem;
+  }
+  .node-name {
+    grid-area: name;
+    max-width: none;
+  }
+  .connection-cell {
+    grid-area: connection;
+  }
+  .sessions-cell {
+    grid-area: sessions;
+    text-align: left;
+  }
+  .trust-cell {
+    grid-area: trust;
+  }
+  .agent-cell {
+    grid-area: agent;
+  }
+}
+</style>

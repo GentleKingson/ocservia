@@ -10,7 +10,10 @@ function getRelativeFormatter(locale: string): Intl.RelativeTimeFormat {
       const oldest = relativeFormatters.keys().next().value;
       if (oldest !== undefined) relativeFormatters.delete(oldest);
     }
-    formatter = new Intl.RelativeTimeFormat(locale, { numeric: "auto" });
+    formatter = new Intl.RelativeTimeFormat(locale, {
+      numeric: "auto",
+      style: "narrow",
+    });
     relativeFormatters.set(locale, formatter);
   }
   return formatter;

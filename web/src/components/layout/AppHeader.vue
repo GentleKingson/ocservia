@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { Menu } from "@lucide/vue";
 import type { Workspace } from "@/api/models";
-import { computed, ref, watch } from "vue";
+import { ref, watch } from "vue";
+import { useMediaQuery } from "@vueuse/core";
 import { useRoute } from "vue-router";
 
 import { Button } from "@/components/ui/button";
@@ -14,7 +15,6 @@ import {
 } from "@/components/ui/sheet";
 
 import AppSidebar from "./AppSidebar.vue";
-import { isCurrentSection, navigationLinks } from "./navigation";
 
 defineProps<{
   workspace?: Workspace | undefined;
@@ -26,11 +26,9 @@ const emit = defineEmits<{
 
 const route = useRoute();
 const navigationOpen = ref(false);
-const sectionLabel = computed(
-  () =>
-    navigationLinks.find((link) => isCurrentSection(link.to, route.path))
-      ?.label,
-);
+watch(useMediaQuery("(min-width: 48rem)"), (desktop) => {
+  if (desktop) closeForNavigation();
+});
 let closedByNavigation = false;
 
 function closeForNavigation(): void {
@@ -51,7 +49,7 @@ function restoreFocus(event: Event): void {
 
 <template>
   <header
-    class="text-muted-foreground border-border flex min-h-14 items-center gap-x-3 gap-y-2 border-b px-4 text-sm max-sm:flex-wrap max-sm:py-3 md:px-6"
+    class="text-muted-foreground border-border flex min-h-12 items-center gap-3 border-b px-4 text-sm md:px-6"
   >
     <Sheet v-model:open="navigationOpen">
       <SheetTrigger as-child>
@@ -78,19 +76,7 @@ function restoreFocus(event: Event): void {
         <AppSidebar @navigate="closeForNavigation" />
       </SheetContent>
     </Sheet>
-    <span
-      class="bg-border h-4 w-px shrink-0 md:hidden"
-      aria-hidden="true"
-    ></span>
-    <span
-      v-if="sectionLabel"
-      class="text-foreground min-w-0 shrink-0 truncate text-sm font-semibold"
-      >{{ $t(sectionLabel) }}</span
-    >
-    <div
-      data-testid="workspace"
-      class="ml-auto flex min-w-0 items-center justify-end gap-2 overflow-hidden p-1 max-sm:order-last max-sm:ml-0 max-sm:w-full max-sm:justify-start"
-    >
+    <div data-testid="workspace" class="flex min-w-0 flex-1 items-center gap-2">
       <template v-if="workspace">
         <span class="text-xs font-medium max-sm:sr-only">
           {{ $t("workspace") }}
@@ -100,10 +86,6 @@ function restoreFocus(event: Event): void {
         </span>
       </template>
     </div>
-    <span
-      class="bg-border h-4 w-px shrink-0 max-sm:hidden"
-      aria-hidden="true"
-    ></span>
     <div
       data-testid="readiness"
       class="bg-muted text-foreground inline-flex h-7 shrink-0 items-center gap-2 rounded-full px-2.5 text-xs font-medium max-sm:ml-auto"

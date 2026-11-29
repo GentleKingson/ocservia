@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Columns3, ListFilter, Search, X } from "@lucide/vue";
+import { ArrowDownUp, Columns3, ListFilter, Search, X } from "@lucide/vue";
 import { computed } from "vue";
 
 import { Badge } from "@/components/ui/badge";
@@ -13,7 +13,6 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
-import { NativeSelect } from "@/components/ui/native-select";
 import {
   activeFilterCount,
   nodeFilterGroupNames,
@@ -81,9 +80,9 @@ function keepOpen(event: Event): void {
 </script>
 
 <template>
-  <div class="bg-muted/50 border-border mb-4 grid gap-3 rounded-xl border p-3">
-    <div class="flex flex-wrap items-center gap-2">
-      <div class="relative min-w-0 flex-1 basis-64">
+  <div class="mb-2 grid gap-2">
+    <div class="flex items-center gap-1.5">
+      <div class="relative min-w-0 flex-1">
         <Search
           class="text-muted-foreground pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2"
           aria-hidden="true"
@@ -99,9 +98,25 @@ function keepOpen(event: Event): void {
       </div>
       <DropdownMenu>
         <DropdownMenuTrigger as-child>
-          <Button type="button" variant="outline" class="h-9">
+          <Button
+            type="button"
+            variant="outline"
+            :aria-label="
+              filterCount ? `${$t('filters')} (${filterCount})` : $t('filters')
+            "
+            :title="$t('filters')"
+            class="relative size-9 @min-[600px]/nodes:w-auto"
+          >
             <ListFilter aria-hidden="true" />
-            {{ $t("filters") }}
+            <span class="hidden @min-[600px]/nodes:inline">{{
+              $t("filters")
+            }}</span>
+            <span
+              v-if="filterCount"
+              aria-hidden="true"
+              class="bg-primary text-primary-foreground absolute -top-1 -right-1 min-w-4 rounded-full px-1 text-center text-xs leading-4 tabular-nums @min-[600px]/nodes:static"
+              >{{ filterCount }}</span
+            >
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" class="w-56">
@@ -128,12 +143,24 @@ function keepOpen(event: Event): void {
       </DropdownMenu>
       <DropdownMenu>
         <DropdownMenuTrigger as-child>
-          <Button type="button" variant="outline" class="h-9">
+          <Button
+            type="button"
+            variant="outline"
+            :aria-label="$t('optionalColumns')"
+            :title="$t('optionalColumns')"
+            class="size-9 @min-[600px]/nodes:w-auto"
+          >
             <Columns3 aria-hidden="true" />
-            {{ $t("optionalColumns") }}
+            <span class="hidden @min-[600px]/nodes:inline">{{
+              $t("optionalColumns")
+            }}</span>
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" class="w-44">
+          <DropdownMenuLabel
+            class="text-muted-foreground text-xs font-normal"
+            >{{ $t("optionalColumnsHint") }}</DropdownMenuLabel
+          >
           <DropdownMenuCheckboxItem
             v-for="column in optionalNodeColumns"
             :key="column"
@@ -147,22 +174,34 @@ function keepOpen(event: Event): void {
           </DropdownMenuCheckboxItem>
         </DropdownMenuContent>
       </DropdownMenu>
-      <label class="text-muted-foreground flex items-center gap-2 text-sm">
-        <span class="sr-only sm:not-sr-only">{{ $t("sortBy") }}</span>
-        <NativeSelect
-          class="h-9"
-          :model-value="state.sort"
-          @update:model-value="
-            update({ sort: $event as NodeListState['sort'] })
-          "
-        >
-          <option v-for="sort in nodeSorts" :key="sort" :value="sort">
+      <DropdownMenu>
+        <DropdownMenuTrigger as-child>
+          <Button
+            type="button"
+            variant="outline"
+            :aria-label="$t('sortBy')"
+            :title="$t('sortBy')"
+            class="size-9 @min-[600px]/nodes:w-auto"
+          >
+            <ArrowDownUp aria-hidden="true" />
+            <span class="hidden @min-[600px]/nodes:inline">{{
+              $t("sortBy")
+            }}</span>
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          <DropdownMenuCheckboxItem
+            v-for="sort in nodeSorts"
+            :key="sort"
+            :model-value="state.sort === sort"
+            @select="update({ sort })"
+          >
             {{ $t(sort === "name" ? "sortName" : "lastHeartbeat") }}
-          </option>
-        </NativeSelect>
-      </label>
+          </DropdownMenuCheckboxItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
     </div>
-    <div class="flex min-h-7 flex-wrap items-center gap-2">
+    <div class="flex flex-wrap items-center gap-2">
       <Badge
         v-for="filter in activeFilters"
         :key="`${filter.group}:${filter.value}`"
@@ -196,9 +235,10 @@ function keepOpen(event: Event): void {
       >
         {{ $t("clearFilters") }}
       </Button>
-      <p class="text-muted-foreground m-0 ml-auto text-sm" aria-live="polite">
+      <p class="text-muted-foreground m-0 mr-auto text-xs" aria-live="polite">
         {{ $t("showingNodes", { shown, total }) }}
       </p>
+      <slot />
     </div>
   </div>
 </template>

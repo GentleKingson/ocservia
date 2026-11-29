@@ -3,8 +3,8 @@ import type { NodeObservedState } from "@/api/models";
 import { computed } from "vue";
 
 import CopyButton from "@/components/common/CopyButton.vue";
-import { Badge } from "@/components/ui/badge";
-import { agentVersionLabel } from "@/shared/agent-version";
+import StatusBadge from "@/components/common/StatusBadge.vue";
+import { agentVersionBadge } from "@/shared/agent-version";
 import { formatTimestamp } from "@/shared/timestamp";
 
 const props = defineProps<{ node: NodeObservedState }>();
@@ -46,9 +46,11 @@ const detail = "m-0 min-w-0 text-sm break-words";
         </div>
         <div :class="row">
           <dt :class="term">{{ $t("connection") }}</dt>
-          <dd :class="detail">
-            {{ $t(node.connection_state) }} · {{ $t(node.freshness) }}
-          </dd>
+          <dd :class="detail">{{ $t(node.connection_state) }}</dd>
+        </div>
+        <div :class="row">
+          <dt :class="term">{{ $t("freshness") }}</dt>
+          <dd :class="detail">{{ $t(node.freshness) }}</dd>
         </div>
         <div :class="row">
           <dt :class="term">{{ $t("path") }}</dt>
@@ -69,9 +71,10 @@ const detail = "m-0 min-w-0 text-sm break-words";
           <dt :class="term">{{ $t("agent") }}</dt>
           <dd :class="detail" class="flex flex-wrap items-center gap-2">
             {{ node.agent_version ?? $t("notAvailable") }}
-            <Badge variant="outline" data-testid="agent-version-state">{{
-              $t(agentVersionLabel(node))
-            }}</Badge>
+            <StatusBadge
+              v-bind="agentVersionBadge(node, $t)"
+              data-testid="agent-version-state"
+            />
           </dd>
         </div>
         <div :class="row">
