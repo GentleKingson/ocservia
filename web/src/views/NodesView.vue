@@ -1,6 +1,13 @@
 <script setup lang="ts">
 import { useIntervalFn, useNow } from "@vueuse/core";
-import { computed, onBeforeUnmount, onMounted, ref, useTemplateRef } from "vue";
+import {
+  computed,
+  onBeforeUnmount,
+  onMounted,
+  ref,
+  useTemplateRef,
+  watch,
+} from "vue";
 import { useI18n } from "vue-i18n";
 import { useRoute, useRouter } from "vue-router";
 
@@ -125,6 +132,11 @@ const selectedNodes = computed(() =>
     (node) => selectedSet.value.has(node.id) && node.agent_upgrade_eligible,
   ),
 );
+// Reconcile against the complete snapshot, never just the filtered rows.
+watch(selectedNodes, (eligible) => {
+  if (eligible.length !== selected.value.length)
+    selected.value = eligible.map((node) => node.id);
+});
 
 function toggleSelection(nodeId: string): void {
   const index = selected.value.indexOf(nodeId);

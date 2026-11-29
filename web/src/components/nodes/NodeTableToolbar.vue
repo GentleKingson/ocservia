@@ -101,14 +101,22 @@ function keepOpen(event: Event): void {
           <Button
             type="button"
             variant="outline"
-            :aria-label="$t('filters')"
+            :aria-label="
+              filterCount ? `${$t('filters')} (${filterCount})` : $t('filters')
+            "
             :title="$t('filters')"
-            class="size-9 @min-[600px]/nodes:w-auto"
+            class="relative size-9 @min-[600px]/nodes:w-auto"
           >
             <ListFilter aria-hidden="true" />
             <span class="hidden @min-[600px]/nodes:inline">{{
               $t("filters")
             }}</span>
+            <span
+              v-if="filterCount"
+              aria-hidden="true"
+              class="bg-primary text-primary-foreground absolute -top-1 -right-1 min-w-4 rounded-full px-1 text-center text-xs leading-4 tabular-nums @min-[600px]/nodes:static"
+              >{{ filterCount }}</span
+            >
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" class="w-56">
