@@ -10,6 +10,8 @@ import StatusBadge from "../components/common/StatusBadge.vue";
 import NodeHeartbeat from "../components/nodes/NodeHeartbeat.vue";
 import NodeInstallDialog from "../components/nodes/NodeInstallDialog.vue";
 import NodeRolloutDialog from "../components/nodes/NodeRolloutDialog.vue";
+import NodeServiceStatus from "../components/nodes/NodeServiceStatus.vue";
+import NodeSessionCount from "../components/nodes/NodeSessionCount.vue";
 import NodeTableToolbar from "../components/nodes/NodeTableToolbar.vue";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
@@ -33,7 +35,7 @@ import {
 import { agentVersionBadge } from "../shared/agent-version";
 import { useFleetStore } from "../shared/fleet";
 import { relativeTimestamp } from "../shared/timestamp";
-import { currentSessions, pathLatency } from "../shared/metrics";
+import { pathLatency } from "../shared/metrics";
 
 const fleet = useFleetStore();
 const route = useRoute();
@@ -301,6 +303,7 @@ async function handleRolloutStarted(rolloutId: string): Promise<void> {
                   </TableHead>
                   <TableHead>{{ $t("trust") }}</TableHead>
                   <TableHead>{{ $t("connection") }}</TableHead>
+                  <TableHead>{{ $t("ocservService") }}</TableHead>
                   <TableHead class="text-right">{{ $t("sessions") }}</TableHead>
                   <TableHead>{{ $t("agent") }}</TableHead>
                   <TableHead class="wide-cell">{{
@@ -310,7 +313,7 @@ async function handleRolloutStarted(rolloutId: string): Promise<void> {
                     $t("path")
                   }}</TableHead>
                   <TableHead v-if="showColumn('ocserv')">{{
-                    $t("ocserv")
+                    $t("ocservVersion")
                   }}</TableHead>
                   <TableHead v-if="showColumn('platform')">{{
                     $t("archOs")
@@ -381,17 +384,20 @@ async function handleRolloutStarted(rolloutId: string): Promise<void> {
                     />
                   </TableCell>
                   <TableCell
-                    class="sessions-cell text-right tabular-nums"
-                    :data-label="$t('sessions')"
-                    >{{ node.freshness === "never" ? "—" : node.session_count
-                    }}<small
-                      v-if="
-                        node.freshness !== 'never' && !currentSessions(node)
-                      "
-                      class="text-muted-foreground block"
-                      >Last known</small
-                    ></TableCell
+                    class="service-cell"
+                    :data-label="$t('ocservService')"
                   >
+                    <NodeServiceStatus
+                      :node="node"
+                      :stale="fleet.unavailable"
+                    />
+                  </TableCell>
+                  <TableCell
+                    class="sessions-cell text-right"
+                    :data-label="$t('sessions')"
+                  >
+                    <NodeSessionCount :node="node" :stale="fleet.unavailable" />
+                  </TableCell>
                   <TableCell class="agent-cell" :data-label="$t('agent')">
                     <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
                       <span v-if="node.agent_version">{{
@@ -421,9 +427,8 @@ async function handleRolloutStarted(rolloutId: string): Promise<void> {
                   </TableCell>
                   <TableCell
                     v-if="showColumn('ocserv')"
-                    :data-label="$t('ocserv')"
-                    >{{ node.ocserv?.service?.active_state || $t("unknown") }} ·
-                    {{ node.ocserv_version ?? $t("notAvailable") }}</TableCell
+                    :data-label="$t('ocservVersion')"
+                    >{{ node.ocserv_version ?? $t("notAvailable") }}</TableCell
                   >
                   <TableCell
                     v-if="showColumn('platform')"
@@ -481,7 +486,7 @@ async function handleRolloutStarted(rolloutId: string): Promise<void> {
   .node-list :deep(tbody tr) {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    grid-template-areas: "name name" "connection sessions" "trust agent";
+    grid-template-areas: "name name" "connection service" "trust sessions" "agent agent";
     align-items: start;
     gap: 0.5rem 1rem;
     padding: 0.75rem;
@@ -502,6 +507,9 @@ async function handleRolloutStarted(rolloutId: string): Promise<void> {
   }
   .connection-cell {
     grid-area: connection;
+  }
+  .service-cell {
+    grid-area: service;
   }
   .sessions-cell {
     grid-area: sessions;

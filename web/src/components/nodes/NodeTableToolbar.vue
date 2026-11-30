@@ -41,7 +41,7 @@ const activeFilters = computed(() =>
 
 const columnLabels: Record<OptionalNodeColumn, string> = {
   path: "path",
-  ocserv: "ocserv",
+  ocserv: "ocservVersion",
   platform: "archOs",
 };
 

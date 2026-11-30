@@ -107,13 +107,13 @@ func (s auditStore) VpnAuditRecords(ctx context.Context, q auditstore.VpnAuditFi
 	switch q.Kind {
 	case "observations":
 		table, at = "vpn_session_history", "connected_at"
-		detail = "h.last_seen_at,h.absent_at,'observed'::text,NULL::uuid,NULL::text,NULL::integer,NULL::text,NULL::timestamptz"
+		detail = "h.last_seen_at,h.absent_at,'observed'::text,NULL::uuid,NULL::text,NULL::integer,NULL::text,NULL::timestamptz,h.start_estimated"
 	case "sessions":
 		table, at = "vpn_session_events", "observed_at"
-		detail = "h.observed_at,NULL::timestamptz,h.event_type,h.event_id,NULL::text,NULL::integer,NULL::text,NULL::timestamptz"
+		detail = "h.observed_at,NULL::timestamptz,h.event_type,h.event_id,NULL::text,NULL::integer,NULL::text,NULL::timestamptz,NULL::boolean"
 	case "network":
 		table, at = "vpn_network_history", "observed_at"
-		detail = "h.observed_at,NULL::timestamptz,'flow'::text,h.event_id,host(h.destination_ip),h.destination_port,h.protocol,h.flow_started_at"
+		detail = "h.observed_at,NULL::timestamptz,'flow'::text,h.event_id,host(h.destination_ip),h.destination_port,h.protocol,h.flow_started_at,NULL::boolean"
 	default:
 		return nil, database.ErrUnsupported
 	}
@@ -137,7 +137,7 @@ func (s auditStore) VpnAuditRecords(ctx context.Context, q auditstore.VpnAuditFi
 	}
 	query += " ORDER BY h." + at + " DESC,h.node_id DESC,h." + key + " DESC LIMIT $6"
 	return collectRows(ctx, s.store, query, func(r Rows) (v auditstore.VpnAuditRecord, err error) {
-		err = r.Scan(&v.NodeID, &v.SessionID, &v.Username, &v.ClientIP, &v.VPNIP, &v.ConnectedAt, &v.BytesIn, &v.BytesOut, &v.LastSeenAt, &v.AbsentAt, &v.EventType, &v.EventID, &v.DestinationIP, &v.DestinationPort, &v.Protocol, &v.FlowStartedAt)
+		err = r.Scan(&v.NodeID, &v.SessionID, &v.Username, &v.ClientIP, &v.VPNIP, &v.ConnectedAt, &v.BytesIn, &v.BytesOut, &v.LastSeenAt, &v.AbsentAt, &v.EventType, &v.EventID, &v.DestinationIP, &v.DestinationPort, &v.Protocol, &v.FlowStartedAt, &v.StartEstimated)
 		return
 	}, args...)
 }

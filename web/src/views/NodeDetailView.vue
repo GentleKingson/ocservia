@@ -29,13 +29,14 @@ import NodeDetailNav from "../components/nodes/NodeDetailNav.vue";
 import NodeDetailSkeleton from "../components/nodes/NodeDetailSkeleton.vue";
 import NodeObservedDetails from "../components/nodes/NodeObservedDetails.vue";
 import NodeSectionState from "../components/nodes/NodeSectionState.vue";
+import NodeSessionCount from "../components/nodes/NodeSessionCount.vue";
 import NodeTelemetryHistory from "../components/nodes/NodeTelemetryHistory.vue";
 import UserPolicyDialog from "../components/nodes/UserPolicyDialog.vue";
 import { useFleetStore } from "../shared/fleet";
 import { operationTone } from "../features/operations/state-tone";
 import { operationStatusKey } from "../shared/operation-status";
 import { bytes, currentSessions, duration } from "../shared/metrics";
-import { formatTimestamp } from "../shared/timestamp";
+import { formatTimestamp, sessionStartLabel } from "../shared/timestamp";
 import NodeConfigurationDialog from "@/features/configuration/NodeConfigurationDialog.vue";
 import NodeCertificateDialog from "@/features/certificates/NodeCertificateDialog.vue";
 import NodeActionDialog from "@/components/nodes/NodeActionDialog.vue";
@@ -212,6 +213,7 @@ function openPolicy(username: string): void {
         v-if="section === '#node-overview'"
         id="node-overview"
         :node="currentNode"
+        :stale="fleet.selectionError === 'unavailable'"
       >
         <div class="mb-4 grid gap-3">
           <div class="flex flex-wrap gap-2">
@@ -303,15 +305,14 @@ function openPolicy(username: string): void {
         :title="$t('sessions')"
       >
         <div class="grid gap-2">
-          <h3 class="m-0 text-sm font-semibold">
-            {{
-              $t(
-                currentSessions(currentNode)
-                  ? "currentSessions"
-                  : "lastKnownSessions",
-              )
-            }}
-          </h3>
+          <div class="text-sm">
+            <h3 class="m-0 inline font-semibold">{{ $t("sessionCount") }}:</h3>
+            {{ " "
+            }}<NodeSessionCount
+              :node="currentNode"
+              :stale="fleet.selectionError === 'unavailable'"
+            />
+          </div>
           <NodeSectionState :state="fleet.sessionsState" />
           <ul v-if="fleet.sessions.length" class="m-0 grid list-none p-0">
             <li
@@ -321,31 +322,40 @@ function openPolicy(username: string): void {
             >
               <span class="grid min-w-0 text-sm">
                 <strong class="break-words">{{ session.username }}</strong>
-                <span class="text-muted-foreground text-xs break-all"
-                  >ID: {{ session.id }} · Client IP: {{ session.client_ip }} ·
-                  VPN IP: {{ session.vpn_ip ?? "—" }}</span
+                <span
+                  class="text-muted-foreground flex flex-wrap gap-x-2 text-xs wrap-anywhere"
+                >
+                  <span>{{ $t("sessionId") }}: {{ session.id }}</span>
+                  <span>{{ $t("clientIp") }}: {{ session.client_ip }}</span>
+                  <span
+                    >{{ $t("vpnAuditVpnIp") }}:
+                    {{ session.vpn_ip ?? "—" }}</span
+                  >
+                </span>
+                <span class="text-muted-foreground text-xs"
+                  >{{ $t(sessionStartLabel(session.start_estimated)) }}:
+                  {{ formatTimestamp(session.connected_at) }}
+                  <template v-if="session.start_estimated === false">
+                    ·
+                    {{
+                      $t("durationAtObservation", {
+                        duration: duration(
+                          (Date.parse(session.observed_at ?? "") -
+                            Date.parse(session.connected_at)) /
+                            1000,
+                        ),
+                      })
+                    }}</template
+                  ></span
                 >
                 <span class="text-muted-foreground text-xs"
-                  >{{
-                    session.start_estimated ? "First observed" : "Connected"
-                  }}: {{ formatTimestamp(session.connected_at) }} ·
-                  {{
-                    duration(
-                      (Date.parse(session.observed_at ?? "") -
-                        Date.parse(session.connected_at)) /
-                        1000,
-                    )
-                  }}
-                  at observation</span
-                >
-                <span class="text-muted-foreground text-xs"
-                  >VPN RX:
+                  >{{ $t("vpnRx") }}:
                   {{
                     bytes(
                       session.bytes_in_missing ? undefined : session.bytes_in,
                     )
                   }}
-                  · TX:
+                  · {{ $t("vpnTx") }}:
                   {{
                     bytes(
                       session.bytes_out_missing ? undefined : session.bytes_out,
@@ -419,7 +429,8 @@ function openPolicy(username: string): void {
               class="border-border flex items-center justify-between gap-2 border-b py-1.5 last:border-b-0"
             >
               <span class="min-w-0 text-sm break-all"
-                ><strong>{{ ban.ip }}</strong> · Remaining at observation:
+                ><strong>{{ ban.ip }}</strong> ·
+                {{ $t("remainingAtObservation") }}:
                 {{ duration(ban.seconds_remaining) }}</span
               >
               <Button

@@ -134,13 +134,27 @@ onBeforeUnmount(() => {
 <style scoped>
 @container overview (min-width: 36rem) {
   .metric-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+  .metric-grid > * {
+    grid-column: span 3;
+  }
+  .metric-grid > :where(:last-child:nth-child(odd)) {
+    grid-column: 1 / -1;
   }
 }
 
 @container overview (min-width: 54.5rem) {
-  .metric-grid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+  .metric-grid > * {
+    grid-column: span 2;
+  }
+  /* A remainder of one borrows the preceding trio to form two pairs. */
+  .metric-grid:has(> :last-child:nth-child(3n + 4)) > :nth-last-child(-n + 4),
+  .metric-grid:has(> :last-child:nth-child(3n + 2)) > :nth-last-child(-n + 2) {
+    grid-column: span 3;
+  }
+  .metric-grid > :only-child {
+    grid-column: 1 / -1;
   }
 }
 </style>

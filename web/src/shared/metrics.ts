@@ -43,6 +43,12 @@ export function pathLatency(path: NodeObservedState["path"]): string {
   );
 }
 
+export function observationState(node: NodeObservedState, stale = false) {
+  if (node.freshness === "never") return "never";
+  if (node.connection_state === "offline") return "offline";
+  return stale ? "stale" : node.freshness;
+}
+
 export function currentSessions(node: NodeObservedState): boolean {
-  return node.connection_state === "online" && node.freshness === "fresh";
+  return observationState(node) === "fresh";
 }

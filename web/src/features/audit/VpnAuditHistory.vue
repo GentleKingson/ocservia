@@ -6,7 +6,7 @@ import type { VpnAuditRecord } from "@/api/models";
 import { listVpnAuditRecords } from "@/api/events";
 import { downloadBlob } from "@/shared/download";
 import { bytes, duration } from "@/shared/metrics";
-import { formatTimestamp } from "@/shared/timestamp";
+import { formatTimestamp, sessionStartLabel } from "@/shared/timestamp";
 import { createReadRequest } from "@/shared/read-request";
 import SectionCard from "@/components/common/SectionCard.vue";
 import { Button } from "@/components/ui/button";
@@ -83,6 +83,8 @@ async function search(more = false) {
 }
 
 function recordDuration(row: VpnAuditRecord) {
+  if (displayed.value === "observations" && row.start_estimated !== false)
+    return "—";
   const start = row.flow_started_at ?? row.connected_at;
   if (!start) return "—";
   const seconds = (Date.parse(row.last_seen_at) - Date.parse(start)) / 1000;
@@ -138,15 +140,9 @@ function download() {
       >
     </form>
     <p class="text-muted-foreground m-0 text-xs">
-      Local time, from inclusive to before exclusive.
-      {{
-        kind === "observations"
-          ? "Filters session start (or first observation), not last seen."
-          : kind === "network"
-            ? "Filters the flow end event, not flow start."
-            : "Filters the connect or disconnect event time."
-      }}
-      Export includes only loaded rows from the last submitted search.
+      {{ t("vpnAuditLocalRange") }}
+      {{ t(`vpnAuditFilter_${kind}`) }}
+      {{ t("vpnAuditExportHelp") }}
     </p>
     <p v-if="error" role="alert">{{ error }}</p>
     <p v-if="items && !items.length">{{ t("vpnAuditEmpty") }}</p>
@@ -163,7 +159,13 @@ function download() {
           <TableHead>{{ t("vpnAuditNodeSession") }}</TableHead>
           <TableHead>{{ t("vpnAuditSourceIp") }}</TableHead>
           <TableHead>{{ t("vpnAuditVpnIp") }}</TableHead>
-          <TableHead>{{ t("vpnAuditConnected") }}</TableHead>
+          <TableHead>{{
+            t(
+              displayed === "observations"
+                ? "vpnAuditSessionStart"
+                : "vpnAuditConnected",
+            )
+          }}</TableHead>
           <TableHead>{{ t("vpnAuditObserved") }}</TableHead>
           <TableHead v-if="displayed === 'observations'">
             {{ t("vpnAuditAbsent") }}
@@ -192,7 +194,15 @@ function download() {
           <TableCell>{{ row.node_id }} / {{ row.session_id }}</TableCell>
           <TableCell>{{ row.client_ip }}</TableCell>
           <TableCell>{{ row.vpn_ip || "—" }}</TableCell>
-          <TableCell>{{ formatTimestamp(row.connected_at) }}</TableCell>
+          <TableCell>
+            {{ formatTimestamp(row.connected_at) }}
+            <small
+              v-if="displayed === 'observations' && row.connected_at"
+              class="text-muted-foreground block"
+            >
+              {{ t(sessionStartLabel(row.start_estimated)) }}
+            </small>
+          </TableCell>
           <TableCell>{{ formatTimestamp(row.last_seen_at) }}</TableCell>
           <TableCell v-if="displayed === 'observations'">
             {{ formatTimestamp(row.absent_at) }}
@@ -205,8 +215,12 @@ function download() {
             {{ formatTimestamp(row.flow_started_at) }}
           </TableCell>
           <TableCell>{{ recordDuration(row) }}</TableCell>
-          <TableCell>{{ bytes(Number(row.bytes_in)) }}</TableCell>
-          <TableCell>{{ bytes(Number(row.bytes_out)) }}</TableCell>
+          <TableCell>{{
+            bytes(row.bytes_in == null ? undefined : Number(row.bytes_in))
+          }}</TableCell>
+          <TableCell>{{
+            bytes(row.bytes_out == null ? undefined : Number(row.bytes_out))
+          }}</TableCell>
         </TableRow>
       </TableBody>
     </Table>

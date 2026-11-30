@@ -34,7 +34,7 @@ type ReadSession struct {
 	VPNIP           *string   `json:"vpn_ip,omitempty"`
 	ObservedAt      time.Time `json:"observed_at"`
 	ConnectedAt     time.Time `json:"connected_at"`
-	StartEstimated  bool      `json:"start_estimated,omitempty"`
+	StartEstimated  *bool     `json:"start_estimated,omitempty"`
 	BytesIn         int64     `json:"bytes_in"`
 	BytesOut        int64     `json:"bytes_out"`
 	BytesInMissing  bool      `json:"bytes_in_missing,omitempty"`
