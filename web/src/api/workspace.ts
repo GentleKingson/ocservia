@@ -4,24 +4,27 @@ import { client, read } from "./transport";
 let managementWorkspace: Workspace | undefined;
 let workspaceRequest: Promise<Workspace> | undefined;
 
-export function getWorkspace(refresh = false): Promise<Workspace> {
-  if (managementWorkspace && !refresh)
-    return Promise.resolve(managementWorkspace);
-  workspaceRequest ??= read(client.GET("/workspaces"))
+export function getWorkspace(): Promise<Workspace> {
+  if (managementWorkspace) return Promise.resolve(managementWorkspace);
+  if (workspaceRequest) return workspaceRequest;
+  const request = read(client.GET("/workspaces"))
     .then(({ items }) => {
-      managementWorkspace = items[0];
-      if (!managementWorkspace)
-        throw new Error("No authorized workspace is available");
-      return managementWorkspace;
+      const [workspace] = items;
+      if (!workspace || items.length !== 1)
+        throw new Error("Expected one authorized management workspace");
+      if (workspaceRequest === request) managementWorkspace = workspace;
+      return workspace;
     })
     .finally(() => {
-      workspaceRequest = undefined;
+      if (workspaceRequest === request) workspaceRequest = undefined;
     });
-  return workspaceRequest;
+  workspaceRequest = request;
+  return request;
 }
 
-export async function getWorkspaceId(): Promise<string> {
-  return (await getWorkspace()).id;
+export function clearWorkspace(): void {
+  managementWorkspace = undefined;
+  workspaceRequest = undefined;
 }
 
 export function cachedWorkspaceId(): string | undefined {

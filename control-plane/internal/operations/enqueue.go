@@ -11,6 +11,7 @@ import (
 	"github.com/GentleKingson/ocservia/control-plane/internal/commandauth"
 	"github.com/GentleKingson/ocservia/control-plane/internal/configprofile"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database"
+	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	operationstore "github.com/GentleKingson/ocservia/control-plane/internal/operations/store"
 	tracecontext "github.com/GentleKingson/ocservia/control-plane/internal/platform/telemetry"
 	"github.com/GentleKingson/ocservia/control-plane/internal/semanticpayload"
@@ -20,8 +21,8 @@ import (
 )
 
 // ReplayTx runs after the caller locks the target and authorizes the mutation.
-func ReplayTx(ctx context.Context, tx database.Tx, store operationstore.Store, workspace uuid.UUID, key string, digest canonicalcbor.IntentDigest) (Operation, error) {
-	op, stored, err := store.FindIdempotent(ctx, workspace, key)
+func ReplayTx(ctx context.Context, tx *postgres.Tx, workspace uuid.UUID, key string, digest canonicalcbor.IntentDigest) (Operation, error) {
+	op, stored, err := tx.OperationStore().FindIdempotent(ctx, workspace, key)
 	if err != nil || op.ID == "" {
 		return op, err
 	}
@@ -34,7 +35,7 @@ func ReplayTx(ctx context.Context, tx database.Tx, store operationstore.Store, w
 	return op, nil
 }
 
-func RequireAttestation(ctx context.Context, store operationstore.Store, nodeID uuid.UUID) error {
+func RequireAttestation(ctx context.Context, store postgres.OperationStore, nodeID uuid.UUID) error {
 	ready, err := store.AttestationReady(ctx, nodeID)
 	if err != nil {
 		return fmt.Errorf("recheck privd result attestation: %w", err)
@@ -60,7 +61,7 @@ type QueueIDs struct {
 
 // EnqueueTx persists the authorized command and its audit event, then resolves
 // an uncertain commit by reading the exact operation's idempotency receipt.
-func (s *Service) EnqueueTx(ctx context.Context, tx database.Tx, store operationstore.Store, intent QueueIntent,
+func (s *Service) EnqueueTx(ctx context.Context, tx *postgres.Tx, intent QueueIntent,
 	prepare func(QueueIDs) ([]byte, string, error), writeDomain func(QueueIDs) error, writeAudit func(QueueIDs) error,
 ) (Operation, error) {
 	operationID, commandID, outboxID, auditID, eventID, err := newIDs()
@@ -72,9 +73,10 @@ func (s *Service) EnqueueTx(ctx context.Context, tx database.Tx, store operation
 	if err != nil {
 		return Operation{}, err
 	}
-	if err := operationstore.ReserveCommandBacklog(ctx, tx, intent.WorkspaceID, intent.NodeID); err != nil {
+	if err := reserveCommandBacklog(ctx, tx, intent.WorkspaceID, intent.NodeID); err != nil {
 		return Operation{}, err
 	}
+	store := tx.OperationStore()
 	hash := intent.Digest.Current
 	if err := store.InsertIntent(ctx, operationstore.QueuedIntent{
 		ID: ids.Operation, WorkspaceID: intent.WorkspaceID, NodeID: intent.NodeID, CommandID: ids.Command,
@@ -106,8 +108,8 @@ func (s *Service) EnqueueTx(ctx context.Context, tx database.Tx, store operation
 		}
 		check, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		confirmed := database.Within(check, s.backend, database.ReadCommitted, func(read database.Tx) error {
-			existing, stored, err := operationstore.FromTransaction(read).FindIdempotent(check, intent.WorkspaceID, intent.Key)
+		confirmed := postgres.Within(check, s.backend, database.ReadCommitted, func(read *postgres.Tx) error {
+			existing, stored, err := read.OperationStore().FindIdempotent(check, intent.WorkspaceID, intent.Key)
 			if err != nil {
 				return err
 			}

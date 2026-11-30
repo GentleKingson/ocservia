@@ -11,7 +11,7 @@ import (
 
 	agentv1 "github.com/GentleKingson/ocservia/control-plane/gen/proto/ocserv/platform/agent/v1"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database"
-	enrollmentstore "github.com/GentleKingson/ocservia/control-plane/internal/enrollment/store"
+	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	platformtelemetry "github.com/GentleKingson/ocservia/control-plane/internal/platform/telemetry"
 	"github.com/GentleKingson/ocservia/control-plane/internal/releasecatalog"
 	telemetrystore "github.com/GentleKingson/ocservia/control-plane/internal/telemetry/store"
@@ -43,38 +43,9 @@ var allowedMetrics = map[string]bool{
 	"session_count": true, "connection_rtt_ms": true,
 }
 
-type Snapshot struct {
-	ObservedAt     time.Time       `json:"observed_at"`
-	BootID         string          `json:"boot_id"`
-	AgentInstance  uuid.UUID       `json:"agent_instance_id"`
-	AgentVersion   string          `json:"agent_version"`
-	OcservVersion  string          `json:"ocserv_version"`
-	OSRelease      string          `json:"os_release"`
-	Architecture   string          `json:"architecture,omitempty"`
-	Ocserv         json.RawMessage `json:"ocserv"`
-	System         json.RawMessage `json:"system"`
-	Path           json.RawMessage `json:"path"`
-	Dropped        DropCounters    `json:"dropped"`
-	UpgradeResults []UpgradeResult `json:"upgrade_results,omitempty"`
-}
-
-// UpgradeResult is one bounded durable local upgrader outcome reported
-// read-only by the Agent through its heartbeat.
-type UpgradeResult struct {
-	OperationID   uuid.UUID                        `json:"operation_id"`
-	State         agentv1.AgentUpgradeOutcomeState `json:"state"`
-	TargetVersion string                           `json:"target_version"`
-	CompletedAt   time.Time                        `json:"completed_at"`
-	Detail        string                           `json:"detail,omitempty"`
-	Proof         *agentv1.AgentUpgradeResultProof `json:"privileged_result_proof,omitempty"`
-}
-
-type DropCounters struct {
-	Security  uint64 `json:"security"`
-	Health    uint64 `json:"health"`
-	Aggregate uint64 `json:"aggregate"`
-	Raw       uint64 `json:"raw"`
-}
+type Snapshot = telemetrystore.Snapshot
+type UpgradeResult = telemetrystore.UpgradeResult
+type DropCounters = telemetrystore.DropCounters
 
 type Session = telemetrystore.Session
 type IPBan = telemetrystore.IPBan
@@ -139,8 +110,8 @@ type HistoryPoint = telemetrystore.Point
 
 func (s *Service) ListIPBans(ctx context.Context, nodeID uuid.UUID, after, search string, limit int) ([]IPBan, bool, error) {
 	var result []IPBan
-	err := database.Within(ctx, s.backend, database.ReadCommitted, func(tx database.Tx) (err error) {
-		result, err = telemetrystore.FromTransaction(tx).IPBans(ctx, nodeID, after, search, limit+1)
+	err := postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) (err error) {
+		result, err = tx.TelemetryStore().IPBans(ctx, nodeID, after, search, limit+1)
 		return err
 	})
 	if len(result) > limit {
@@ -150,7 +121,7 @@ func (s *Service) ListIPBans(ctx context.Context, nodeID uuid.UUID, after, searc
 }
 
 type Service struct {
-	backend                 database.Backend
+	backend                 postgres.Database
 	now                     func() time.Time
 	recommendedAgentVersion string
 	agentUpgradeCatalog     *releasecatalog.Catalog
@@ -159,12 +130,12 @@ type Service struct {
 }
 
 // New enables ingestion, read models and maintenance through domain stores.
-func New(backend database.Backend) *Service { return &Service{backend: backend, now: time.Now} }
+func New(backend postgres.Database) *Service { return &Service{backend: backend, now: time.Now} }
 
 // NewWithRecommendedAgentVersion builds the read model with the
 // operator-configured recommended agent version used to derive per-node
 // agent version state.
-func NewWithRecommendedAgentVersion(backend database.Backend, recommendedAgentVersion string) *Service {
+func NewWithRecommendedAgentVersion(backend postgres.Database, recommendedAgentVersion string) *Service {
 	return &Service{backend: backend, now: time.Now, recommendedAgentVersion: recommendedAgentVersion}
 }
 
@@ -195,8 +166,8 @@ func (s *Service) ListNodesInWorkspace(ctx context.Context, workspaceID uuid.UUI
 	q.Limit++
 	now := s.now()
 	var stored []telemetrystore.Node
-	err := database.Within(ctx, s.backend, isolation, func(tx database.Tx) (err error) {
-		store := telemetrystore.FromTransaction(tx)
+	err := postgres.Within(ctx, s.backend, isolation, func(tx *postgres.Tx) (err error) {
+		store := tx.TelemetryStore()
 		if len(agentStates) != 0 {
 			versions, err := store.AgentVersions(ctx, workspaceID)
 			if err != nil {
@@ -231,8 +202,8 @@ func (s *Service) ListNodesInWorkspace(ctx context.Context, workspaceID uuid.UUI
 
 func (s *Service) FleetSummary(ctx context.Context, workspaceID uuid.UUID) (telemetrystore.FleetSummary, error) {
 	var summary telemetrystore.FleetSummary
-	err := database.Within(ctx, s.backend, database.ReadCommitted, func(tx database.Tx) (err error) {
-		summary, err = telemetrystore.FromTransaction(tx).FleetSummary(ctx, workspaceID, s.now().Add(-OfflineAfter))
+	err := postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) (err error) {
+		summary, err = tx.TelemetryStore().FleetSummary(ctx, workspaceID, s.now().Add(-OfflineAfter))
 		return err
 	})
 	return summary, err
@@ -241,12 +212,12 @@ func (s *Service) FleetSummary(ctx context.Context, workspaceID uuid.UUID) (tele
 func (s *Service) GetNode(ctx context.Context, id uuid.UUID) (Node, error) {
 	var stored telemetrystore.Node
 	var actions map[string]ActionAvailability
-	err := database.Within(ctx, s.backend, database.ReadCommitted, func(tx database.Tx) (err error) {
-		stored, err = telemetrystore.FromTransaction(tx).Node(ctx, id)
+	err := postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) (err error) {
+		stored, err = tx.TelemetryStore().Node(ctx, id)
 		if err != nil {
 			return err
 		}
-		actions, err = nodeActions(ctx, enrollmentstore.Enrollment(tx), id, stored.Status)
+		actions, err = nodeActions(ctx, tx.EnrollmentStore(), id, stored.Status)
 		return err
 	})
 	if err != nil {
@@ -325,8 +296,8 @@ func (s *Service) ListSessions(ctx context.Context, nodeID uuid.UUID, q telemetr
 	limit := q.Limit
 	q.Limit++
 	var result []telemetrystore.ReadSession
-	err := database.Within(ctx, s.backend, database.ReadCommitted, func(tx database.Tx) (err error) {
-		result, err = telemetrystore.FromTransaction(tx).Sessions(ctx, nodeID, q)
+	err := postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) (err error) {
+		result, err = tx.TelemetryStore().Sessions(ctx, nodeID, q)
 		return err
 	})
 	if err != nil {
@@ -357,8 +328,8 @@ func (s *Service) History(ctx context.Context, nodeID uuid.UUID, metric, resolut
 		return nil, ErrInvalidRange
 	}
 	var points []HistoryPoint
-	err := database.Within(ctx, s.backend, database.ReadCommitted, func(tx database.Tx) (err error) {
-		points, err = telemetrystore.FromTransaction(tx).History(ctx, nodeID, metric, resolution, since.UTC(), until.UTC())
+	err := postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) (err error) {
+		points, err = tx.TelemetryStore().History(ctx, nodeID, metric, resolution, since.UTC(), until.UTC())
 		return err
 	})
 	return points, err
@@ -369,8 +340,8 @@ func (s *Service) Maintain(ctx context.Context) error {
 	defer s.maintenanceMu.Unlock()
 	now := s.now().UTC()
 	ensurePartitions := s.partitionsEnsuredAt.IsZero() || now.Sub(s.partitionsEnsuredAt) >= time.Hour || now.Before(s.partitionsEnsuredAt)
-	err := database.Within(ctx, s.backend, database.ReadCommitted, func(tx database.Tx) error {
-		store := telemetrystore.FromTransaction(tx)
+	err := postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) error {
+		store := tx.TelemetryStore()
 		if ensurePartitions {
 			if err := store.EnsureUpcomingPartitions(ctx); err != nil {
 				return err

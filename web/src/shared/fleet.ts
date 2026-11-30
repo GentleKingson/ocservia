@@ -56,7 +56,6 @@ const terminalStates = new Set([
 ]);
 // A reconciled agent upgrade ends in one of the family outcomes; unknown is
 // terminal there because no retry of the same upgrade may be inferred.
-const upgradeTerminalStates = new Set([...terminalStates, "unknown"]);
 const recoveryPollDelays = [1_500, 3_000, 5_000] as const;
 const fleetEventRefreshDelay = 5_000;
 
@@ -196,8 +195,7 @@ export const useFleetStore = defineStore("fleet", () => {
   let selectionTarget: string | undefined;
   let mode: "nodes" | "overview" | "detail" | undefined;
   let activeSection = "";
-  let connectSequence = 0;
-  let connecting = false;
+  const streamReads = createReadRequest();
   const rebuildReads = createReadRequest();
   const selectReads = createReadRequest();
   let operationController: AbortController | undefined;
@@ -327,7 +325,7 @@ export const useFleetStore = defineStore("fleet", () => {
       node: NodeObservedState,
       signal: AbortSignal,
     ) => Promise<Operation>,
-    terminal: Set<string> = terminalStates,
+    stopOnUnknown = false,
   ): Promise<void> {
     const node = selected.value;
     if (!node || node.id !== selectionTarget || operationTracking.value) return;
@@ -350,7 +348,10 @@ export const useFleetStore = defineStore("fleet", () => {
       if (!isLatestOperation()) return;
       observeOperation(currentOperation);
       let recoveryAttempt = 0;
-      while (!terminal.has(currentOperation.state)) {
+      while (
+        !terminalStates.has(currentOperation.state) &&
+        !(stopOnUnknown && currentOperation.state === "unknown")
+      ) {
         await abortableDelay(
           pollDelay(currentOperation.state, recoveryAttempt),
           controller.signal,
@@ -412,8 +413,7 @@ export const useFleetStore = defineStore("fleet", () => {
   }
 
   function pauseRefresh(): void {
-    connectSequence += 1;
-    connecting = false;
+    streamReads.cancel();
     source?.close();
     source = undefined;
     streamConnected.value = false;
@@ -471,30 +471,32 @@ export const useFleetStore = defineStore("fleet", () => {
 
   async function connect(): Promise<void> {
     foregroundRefresh.start(false);
-    if (!isPageActive() || connecting || source) return;
-    connecting = true;
-    const sequence = ++connectSequence;
+    if (!isPageActive() || streamReads.pending || source) return;
+    const request = streamReads.begin();
     try {
       // Do not replay all retained events on the first visit.
       if (!eventCursor) {
-        const page = await listEvents(undefined, undefined, "desc", 1).catch(
-          () => undefined,
-        );
-        if (sequence !== connectSequence || !isPageActive()) return;
+        const page = await listEvents(
+          undefined,
+          request.signal,
+          "desc",
+          1,
+        ).catch(() => undefined);
+        if (!request.current() || !isPageActive()) return;
         eventCursor = page?.items[0]?.id;
       }
       const path = await eventStreamPath(eventCursor);
-      if (sequence !== connectSequence || !isPageActive()) return;
+      if (!request.current() || !isPageActive()) return;
       const stream = new EventSource(path);
       source = stream;
       stream.onopen = () => {
-        if (sequence !== connectSequence || source !== stream) return;
+        if (source !== stream) return;
         streamConnected.value = true;
         // Cover updates between the initial read and the stream positioning.
         foregroundRefresh.request(fleetEventRefreshDelay);
       };
       stream.addEventListener("platform", (message) => {
-        if (sequence !== connectSequence || source !== stream) {
+        if (source !== stream) {
           stream.close();
           return;
         }
@@ -536,7 +538,7 @@ export const useFleetStore = defineStore("fleet", () => {
           window.dispatchEvent(new Event(platformEventsEvent));
       });
       stream.onerror = () => {
-        if (sequence !== connectSequence || source !== stream) {
+        if (source !== stream) {
           stream.close();
           return;
         }
@@ -552,7 +554,7 @@ export const useFleetStore = defineStore("fleet", () => {
     } catch {
       // Snapshot polling continues if the stream cannot be opened.
     } finally {
-      if (sequence === connectSequence) connecting = false;
+      request.finish();
     }
   }
 
@@ -680,7 +682,7 @@ export const useFleetStore = defineStore("fleet", () => {
     upgradeAgent: (targetVersion: string, reason: string) =>
       runOperation(
         (node, signal) => upgradeNodeAgent(node, targetVersion, reason, signal),
-        upgradeTerminalStates,
+        true,
       ),
     createUser: (
       name: string,

@@ -17,8 +17,8 @@ import (
 	"time"
 
 	"github.com/GentleKingson/ocservia/control-plane/internal/audit"
-	"github.com/GentleKingson/ocservia/control-plane/internal/authstore"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database"
+	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	"github.com/google/uuid"
 )
 
@@ -41,7 +41,7 @@ type Config struct {
 }
 
 type Service struct {
-	backend             database.Backend
+	backend             postgres.Database
 	localEnabled        bool
 	aead                cipher.AEAD
 	accountLogKey       []byte
@@ -67,7 +67,7 @@ type sessionEnvelope struct {
 }
 
 // New constructs a Local authentication and single-admin workspace authorization service.
-func New(backend database.Backend, cfg Config) (*Service, error) {
+func New(backend postgres.Database, cfg Config) (*Service, error) {
 	if backend == nil || len(cfg.SessionKey) != 32 || cfg.SessionTTL < time.Minute || cfg.SessionTTL > 24*time.Hour {
 		return nil, errors.New("invalid authentication configuration")
 	}
@@ -108,7 +108,7 @@ func (s *Service) Authenticate(ctx context.Context, cookie *http.Cookie) (Princi
 		return Principal{}, ErrUnauthenticated
 	}
 	principal := Principal{SessionID: sessionID, IdentityID: identityID}
-	err = s.withAuthentication(ctx, func(_ database.Tx, store authstore.Store) error {
+	err = s.withAuthentication(ctx, func(_ *postgres.Tx, store postgres.AuthenticationStore) error {
 		session, err := store.Session(ctx, sessionID, identityID)
 		if err != nil {
 			return err
@@ -133,7 +133,7 @@ func (s *Service) Authenticate(ctx context.Context, cookie *http.Cookie) (Princi
 }
 
 func (s *Service) Logout(ctx context.Context, principal Principal) error {
-	return s.withAuthentication(ctx, func(_ database.Tx, store authstore.Store) error {
+	return s.withAuthentication(ctx, func(_ *postgres.Tx, store postgres.AuthenticationStore) error {
 		return store.RevokeSession(ctx, principal.SessionID, principal.IdentityID)
 	})
 }
@@ -158,7 +158,7 @@ func (s *Service) BreakGlass(ctx context.Context, token string, requestID string
 	identityID := uuid.Must(uuid.NewV7())
 	sessionID := uuid.Must(uuid.NewV7())
 	var expires time.Time
-	err := s.withAuthentication(ctx, func(tx database.Tx, store authstore.Store) error {
+	err := s.withAuthentication(ctx, func(tx *postgres.Tx, store postgres.AuthenticationStore) error {
 		used, err := store.BreakGlassUsed(ctx, s.breakGlassTokenHash)
 		if err != nil {
 			return err
@@ -203,7 +203,7 @@ func (s *Service) createSession(ctx context.Context, issuer, subject string, loc
 	sessionID := uuid.Must(uuid.NewV7())
 	var identityID uuid.UUID
 	var expires time.Time
-	err := s.withAuthentication(ctx, func(_ database.Tx, store authstore.Store) error {
+	err := s.withAuthentication(ctx, func(_ *postgres.Tx, store postgres.AuthenticationStore) error {
 		if local == nil {
 			return ErrUnauthenticated
 		}
@@ -236,9 +236,9 @@ func (s *Service) createSession(ctx context.Context, issuer, subject string, loc
 	return secureCookie(SessionCookieName, value, expires), Principal{IdentityID: identityID, SessionID: sessionID, Subject: subject, Issuer: issuer, BreakGlass: false, ExpiresAt: expires}, nil
 }
 
-func (s *Service) withAuthentication(ctx context.Context, change func(database.Tx, authstore.Store) error) error {
-	return database.Within(ctx, s.backend, database.ReadCommitted, func(tx database.Tx) error {
-		return change(tx, authstore.From(tx))
+func (s *Service) withAuthentication(ctx context.Context, change func(*postgres.Tx, postgres.AuthenticationStore) error) error {
+	return postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) error {
+		return change(tx, tx.AuthenticationStore())
 	})
 }
 

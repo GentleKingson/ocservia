@@ -16,9 +16,9 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-type telemetryStore struct{ tx *transaction }
+type TelemetryStore struct{ tx *Tx }
 
-func (t *transaction) TelemetryStore() telemetrystore.Store { return telemetryStore{t} }
+func (t *Tx) TelemetryStore() TelemetryStore { return TelemetryStore{t} }
 
 const telemetryNodeSelect = `SELECT n.id,n.name,n.version,n.status,f.active,o.observed_at,o.last_heartbeat_at,COALESCE(o.boot_id,''),COALESCE(o.agent_instance_id::text,''),COALESCE(o.agent_version,''),COALESCE(o.ocserv_version,''),COALESCE(o.os_release,''),COALESCE(o.architecture,''),o.ocserv,o.system,
  CASE WHEN o.path->>'rtt_ms' IS NULL OR o.path @> '{"mode":"unknown","rtt_ms":0}' THEN '{"mode":"unknown"}'::jsonb || o.path || '{"rtt_ms":0,"rtt_missing":true}' ELSE o.path END,
@@ -33,7 +33,7 @@ func scanTelemetryNode(row Row) (telemetrystore.Node, error) {
 const nodeOnline = `(COALESCE(o.last_heartbeat_at >= $2,false) AND f.active IS NOT FALSE)`
 const nodeWorkspace = `(n.workspace_id=$1 OR $1='00000000-0000-0000-0000-000000000000')`
 
-func (s telemetryStore) Nodes(ctx context.Context, workspace uuid.UUID, q telemetrystore.NodeQuery, freshSince time.Time) ([]telemetrystore.Node, error) {
+func (s TelemetryStore) Nodes(ctx context.Context, workspace uuid.UUID, q telemetrystore.NodeQuery, freshSince time.Time) ([]telemetrystore.Node, error) {
 	query := telemetryNodeSelect + ` WHERE ` + nodeWorkspace + `
 		AND ($3='' OR strpos(lower(n.name),lower($3))>0 OR strpos(n.id::text,lower($3))>0)
 		AND ($4::text[] IS NULL OR (CASE WHEN n.status='offline' THEN 'active' ELSE n.status END)=ANY($4))
@@ -59,11 +59,11 @@ func (s telemetryStore) Nodes(ctx context.Context, workspace uuid.UUID, q teleme
 	}, args...)
 }
 
-func (s telemetryStore) AgentVersions(ctx context.Context, workspace uuid.UUID) ([]string, error) {
+func (s TelemetryStore) AgentVersions(ctx context.Context, workspace uuid.UUID) ([]string, error) {
 	return collectColumn[string](ctx, s.tx.store, `SELECT DISTINCT COALESCE(o.agent_version,'') FROM nodes n LEFT JOIN node_observed_snapshots o ON o.node_id=n.id WHERE `+nodeWorkspace, workspace)
 }
 
-func (s telemetryStore) FleetSummary(ctx context.Context, workspace uuid.UUID, freshSince time.Time) (v telemetrystore.FleetSummary, err error) {
+func (s TelemetryStore) FleetSummary(ctx context.Context, workspace uuid.UUID, freshSince time.Time) (v telemetrystore.FleetSummary, err error) {
 	err = s.tx.QueryRow(ctx, `WITH fleet AS (
 		SELECT n.id, `+nodeOnline+` AS online, o.last_heartbeat_at IS NOT NULL AS observed
 		FROM nodes n LEFT JOIN connection_owner_fencing f ON f.node_id=uuid_send(n.id)
@@ -76,11 +76,11 @@ func (s telemetryStore) FleetSummary(ctx context.Context, workspace uuid.UUID, f
 	return
 }
 
-func (s telemetryStore) Node(ctx context.Context, id uuid.UUID) (telemetrystore.Node, error) {
+func (s TelemetryStore) Node(ctx context.Context, id uuid.UUID) (telemetrystore.Node, error) {
 	return scanTelemetryNode(s.tx.QueryRow(ctx, telemetryNodeSelect+` WHERE n.id=$1`, id))
 }
 
-func (s telemetryStore) Sessions(ctx context.Context, id uuid.UUID, q telemetrystore.SessionQuery) ([]telemetrystore.ReadSession, error) {
+func (s TelemetryStore) Sessions(ctx context.Context, id uuid.UUID, q telemetrystore.SessionQuery) ([]telemetrystore.ReadSession, error) {
 	query := `SELECT session_id,username,host(client_ip),host(vpn_ip),o.observed_at,connected_at,start_estimated,COALESCE(bytes_in,0),COALESCE(bytes_out,0),bytes_in IS NULL,bytes_out IS NULL
 	FROM node_sessions s JOIN node_observed_snapshots o USING(node_id) WHERE s.node_id=$1
 	AND ($4='' OR strpos(lower(username),lower($4))>0 OR strpos(lower(session_id),lower($4))>0 OR strpos(host(client_ip),lower($4))>0 OR strpos(host(vpn_ip),lower($4))>0)`
@@ -97,7 +97,7 @@ func (s telemetryStore) Sessions(ctx context.Context, id uuid.UUID, q telemetrys
 	}, args...)
 }
 
-func (s telemetryStore) IPBans(ctx context.Context, id uuid.UUID, after, search string, limit int) ([]telemetrystore.IPBan, error) {
+func (s TelemetryStore) IPBans(ctx context.Context, id uuid.UUID, after, search string, limit int) ([]telemetrystore.IPBan, error) {
 	return collectRows(ctx, s.tx.store, `SELECT host(ip),seconds_remaining FROM node_ip_bans WHERE node_id=$1
 	AND ($2='' OR ip>NULLIF($2,'')::inet) AND ($3='' OR strpos(host(ip),lower($3))>0) ORDER BY ip LIMIT $4`, func(r Rows) (v telemetrystore.IPBan, err error) {
 		err = r.Scan(&v.IP, &v.SecondsRemaining)
@@ -107,7 +107,7 @@ func (s telemetryStore) IPBans(ctx context.Context, id uuid.UUID, after, search 
 
 // InsertObservation writes documents through their JSONB input types. PostgreSQL
 // checks the bind parameters even for duplicate batches, before the CTE runs.
-func (s telemetryStore) InsertObservation(ctx context.Context, id, node uuid.UUID, sequence uint64, kind string, size int, snapshot telemetrystore.Snapshot, events []telemetrystore.SecurityEvent) (inserted, updated bool, err error) {
+func (s TelemetryStore) InsertObservation(ctx context.Context, id, node uuid.UUID, sequence uint64, kind string, size int, snapshot telemetrystore.Snapshot, events []telemetrystore.SecurityEvent) (inserted, updated bool, err error) {
 	ids := make([]uuid.UUID, len(events))
 	times := make([]time.Time, len(events))
 	severities := make([]string, len(events))
@@ -144,7 +144,7 @@ func (s telemetryStore) InsertObservation(ctx context.Context, id, node uuid.UUI
 		id, node, sequence, kind, snapshot.ObservedAt, size,
 		snapshot.BootID, snapshot.AgentInstance, snapshot.AgentVersion, snapshot.OcservVersion, snapshot.OSRelease,
 		snapshot.Ocserv, snapshot.System, snapshot.Path,
-		snapshot.Security, snapshot.Health, snapshot.Aggregate, snapshot.Raw, snapshot.Architecture,
+		snapshot.Dropped.Security, snapshot.Dropped.Health, snapshot.Dropped.Aggregate, snapshot.Dropped.Raw, snapshot.Architecture,
 		ids, times, severities, types, details).Scan(&inserted, &updated)
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && (strings.HasPrefix(pgErr.Code, "22") || pgErr.Code == "54001") {
@@ -153,7 +153,7 @@ func (s telemetryStore) InsertObservation(ctx context.Context, id, node uuid.UUI
 	return
 }
 
-func (s telemetryStore) ReplaceSessions(ctx context.Context, node uuid.UUID, observed time.Time, sessions []telemetrystore.Session) error {
+func (s TelemetryStore) ReplaceSessions(ctx context.Context, node uuid.UUID, observed time.Time, sessions []telemetrystore.Session) error {
 	ids := make([]string, len(sessions))
 	usernames := make([]string, len(sessions))
 	ips := make([]string, len(sessions))
@@ -207,7 +207,7 @@ func (s telemetryStore) ReplaceSessions(ctx context.Context, node uuid.UUID, obs
 	return err
 }
 
-func (s telemetryStore) ReplaceIPBans(ctx context.Context, node uuid.UUID, observed time.Time, bans []telemetrystore.IPBan) error {
+func (s TelemetryStore) ReplaceIPBans(ctx context.Context, node uuid.UUID, observed time.Time, bans []telemetrystore.IPBan) error {
 	ips := make([]string, len(bans))
 	seconds := make([]*int64, len(bans))
 	for i, ban := range bans {
@@ -233,7 +233,7 @@ func (s telemetryStore) ReplaceIPBans(ctx context.Context, node uuid.UUID, obser
 	return err
 }
 
-func (s telemetryStore) ReplaceUsers(ctx context.Context, node uuid.UUID, observed time.Time, users []telemetrystore.User) error {
+func (s TelemetryStore) ReplaceUsers(ctx context.Context, node uuid.UUID, observed time.Time, users []telemetrystore.User) error {
 	usernames := make([]string, len(users))
 	enabled := make([]bool, len(users))
 	revisions := make([]int64, len(users))
@@ -258,16 +258,16 @@ func (s telemetryStore) ReplaceUsers(ctx context.Context, node uuid.UUID, observ
 	return err
 }
 
-func (s telemetryStore) Activate(ctx context.Context, node uuid.UUID, observed time.Time) error {
+func (s TelemetryStore) Activate(ctx context.Context, node uuid.UUID, observed time.Time) error {
 	_, err := s.tx.Exec(ctx, `UPDATE nodes SET status='active',updated_at=GREATEST(updated_at,$2),version=version+1 WHERE id=$1 AND status='offline'`, node, observed)
 	return err
 }
 
-func (s telemetryStore) LockOfflineCandidates(ctx context.Context, before time.Time) ([]uuid.UUID, error) {
+func (s TelemetryStore) LockOfflineCandidates(ctx context.Context, before time.Time) ([]uuid.UUID, error) {
 	return collectColumn[uuid.UUID](ctx, s.tx.store, `SELECT n.id FROM nodes n JOIN node_observed_snapshots o ON o.node_id=n.id WHERE n.status='active' AND o.last_heartbeat_at < $1 FOR UPDATE OF n SKIP LOCKED`, before)
 }
 
-func (s telemetryStore) MarkOffline(ctx context.Context, node, event uuid.UUID, now time.Time, traceparent string) error {
+func (s TelemetryStore) MarkOffline(ctx context.Context, node, event uuid.UUID, now time.Time, traceparent string) error {
 	if _, err := s.tx.Exec(ctx, `UPDATE nodes SET status='offline',updated_at=$2,version=version+1 WHERE id=$1 AND status='active'`, node, now); err != nil {
 		return err
 	}
@@ -275,7 +275,7 @@ func (s telemetryStore) MarkOffline(ctx context.Context, node, event uuid.UUID, 
 	return err
 }
 
-func (s telemetryStore) InsertUpgrade(ctx context.Context, node uuid.UUID, r telemetrystore.Upgrade) error {
+func (s TelemetryStore) InsertUpgrade(ctx context.Context, node uuid.UUID, r telemetrystore.Upgrade) error {
 	_, err := s.tx.Exec(ctx, `INSERT INTO node_agent_upgrade_results(operation_id,node_id,state,target_version,detail,completed_at,reported_at,privileged_result_proof)
  SELECT $1,$2,$3,$4,$5,$6,now(),$7
  WHERE EXISTS(SELECT 1 FROM agent_upgrade_operations u WHERE u.operation_id=$1 AND u.node_id=$2 AND u.target_version=$4 AND u.package_sha256=$8 AND u.state IN ('accepted','running','unknown') AND u.completed_at IS NULL)
@@ -283,7 +283,7 @@ func (s telemetryStore) InsertUpgrade(ctx context.Context, node uuid.UUID, r tel
 	return err
 }
 
-func (s telemetryStore) ReplaceGroups(ctx context.Context, node uuid.UUID, observed time.Time, groups []telemetrystore.Group) error {
+func (s TelemetryStore) ReplaceGroups(ctx context.Context, node uuid.UUID, observed time.Time, groups []telemetrystore.Group) error {
 	data, err := json.Marshal(groups)
 	if err != nil {
 		return err
@@ -301,7 +301,7 @@ func (s telemetryStore) ReplaceGroups(ctx context.Context, node uuid.UUID, obser
 	return err
 }
 
-func (s telemetryStore) InsertHistory(ctx context.Context, nodeID, batchID uuid.UUID, samples []telemetrystore.Sample) error {
+func (s TelemetryStore) InsertHistory(ctx context.Context, nodeID, batchID uuid.UUID, samples []telemetrystore.Sample) error {
 	if len(samples) == 0 {
 		return nil
 	}
@@ -322,7 +322,7 @@ func (s telemetryStore) InsertHistory(ctx context.Context, nodeID, batchID uuid.
 	return nil
 }
 
-func (s telemetryStore) History(ctx context.Context, nodeID uuid.UUID, metric, resolution string, since, until time.Time) ([]telemetrystore.Point, error) {
+func (s TelemetryStore) History(ctx context.Context, nodeID uuid.UUID, metric, resolution string, since, until time.Time) ([]telemetrystore.Point, error) {
 	if since.IsZero() {
 		return nil, database.ErrConstraint
 	}
@@ -344,12 +344,12 @@ func (s telemetryStore) History(ctx context.Context, nodeID uuid.UUID, metric, r
 	return points, err
 }
 
-func (s telemetryStore) EnsureUpcomingPartitions(ctx context.Context) error {
+func (s TelemetryStore) EnsureUpcomingPartitions(ctx context.Context) error {
 	_, err := s.tx.Exec(ctx, `SELECT telemetry_ensure_upcoming_partitions()`)
 	return err
 }
 
-func (s telemetryStore) MaintainHistory(ctx context.Context, now time.Time) error {
+func (s TelemetryStore) MaintainHistory(ctx context.Context, now time.Time) error {
 	// The trigger locks every affected queue key, even when it was already
 	// dirty. Read raw data in a fresh statement after locking the keys, so
 	// samples committed during selection are either included or leave a mark.
@@ -372,7 +372,7 @@ func (s telemetryStore) MaintainHistory(ctx context.Context, now time.Time) erro
 	return err
 }
 
-func (s telemetryStore) refreshRollups(ctx context.Context, keys []byte) error {
+func (s TelemetryStore) refreshRollups(ctx context.Context, keys []byte) error {
 	_, err := s.tx.Exec(ctx, `WITH dirty AS (
 		SELECT * FROM jsonb_to_recordset($1::jsonb) AS d(bucket_at timestamptz,node_id uuid,metric text)
 	), consumed AS (
@@ -406,8 +406,6 @@ func (s telemetryStore) refreshRollups(ctx context.Context, keys []byte) error {
 	ON CONFLICT(node_id,metric,bucket_at) DO UPDATE SET sample_count=EXCLUDED.sample_count,min_value=EXCLUDED.min_value,max_value=EXCLUDED.max_value,avg_value=EXCLUDED.avg_value`, keys)
 	return err
 }
-
-var _ telemetrystore.Store = telemetryStore{}
 
 func (b *Backend) ValidateTelemetryRuntime(ctx context.Context) error {
 	var safe bool
@@ -456,9 +454,9 @@ func (b *Backend) ValidateTelemetryRuntime(ctx context.Context) error {
 }
 
 // UsageStore borrows a transaction; it cannot open or commit another one.
-type UsageStore struct{ tx *transaction }
+type UsageStore struct{ tx *Tx }
 
-func (t *transaction) UsageStore() userstore.UsageStore { return &UsageStore{tx: t} }
+func (t *Tx) UsageStore() *UsageStore { return &UsageStore{tx: t} }
 
 func (s *UsageStore) LockCursors(ctx context.Context, nodeID uuid.UUID, keys []userstore.UsageKey) (map[userstore.UsageKey]userstore.UsageCursor, error) {
 	cursors := make(map[userstore.UsageKey]userstore.UsageCursor, len(keys))
@@ -545,5 +543,3 @@ func (s *UsageStore) AddUsageBatch(ctx context.Context, nodeID uuid.UUID, deltas
 		ON CONFLICT(node_id,username,period,period_start) DO UPDATE SET rx_bytes=LEAST(9223372036854775807::numeric,observed_user_usage.rx_bytes::numeric+EXCLUDED.rx_bytes::numeric)::bigint,tx_bytes=LEAST(9223372036854775807::numeric,observed_user_usage.tx_bytes::numeric+EXCLUDED.tx_bytes::numeric)::bigint,observed_at=GREATEST(observed_user_usage.observed_at,EXCLUDED.observed_at),rx_observed_at=GREATEST(observed_user_usage.rx_observed_at,EXCLUDED.rx_observed_at),tx_observed_at=GREATEST(observed_user_usage.tx_observed_at,EXCLUDED.tx_observed_at)`, nodeID, usernames, periods, periodStarts, rxBytes, txBytes, rxTimes, txTimes)
 	return err
 }
-
-var _ userstore.UsageStore = (*UsageStore)(nil)

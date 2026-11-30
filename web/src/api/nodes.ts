@@ -1,7 +1,6 @@
 import type { Schemas } from "./models";
 import type { operations } from "./generated/schema";
 import { client, read } from "./transport";
-import { getWorkspaceId } from "./workspace";
 
 export type NodeListQuery = NonNullable<
   operations["listNodes"]["parameters"]["query"]
@@ -13,11 +12,10 @@ export type BanListQuery = NonNullable<
   operations["listNodeIpBans"]["parameters"]["query"]
 >;
 
-export async function listNodes(query: NodeListQuery, signal?: AbortSignal) {
+export function listNodes(query: NodeListQuery, signal?: AbortSignal) {
   return read(
     client.GET("/nodes", {
       params: {
-        header: { "X-Workspace-ID": await getWorkspaceId() },
         query,
       },
       signal: signal ?? null,
@@ -25,10 +23,9 @@ export async function listNodes(query: NodeListQuery, signal?: AbortSignal) {
   );
 }
 
-export async function getFleetSummary(signal: AbortSignal) {
+export function getFleetSummary(signal: AbortSignal) {
   return read(
     client.GET("/nodes/summary", {
-      params: { header: { "X-Workspace-ID": await getWorkspaceId() } },
       signal,
     }),
   );

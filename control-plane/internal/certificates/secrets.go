@@ -10,7 +10,7 @@ import (
 	"github.com/GentleKingson/ocservia/control-plane/internal/audit"
 	"github.com/GentleKingson/ocservia/control-plane/internal/auth"
 	certificatestore "github.com/GentleKingson/ocservia/control-plane/internal/certificates/store"
-	"github.com/GentleKingson/ocservia/control-plane/internal/database"
+	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	"github.com/google/uuid"
 )
 
@@ -39,7 +39,7 @@ func (s *Service) CreateSecretRef(ctx context.Context, request SecretRefRequest)
 	}
 	now, id := s.now().UTC().Truncate(time.Microsecond), uuid.Must(uuid.NewV7())
 	v := certificatestore.SecretReference{ID: id, WorkspaceID: request.WorkspaceID, Provider: request.Provider, KeyPath: request.KeyPath, Version: request.Version, State: "active", CreatedAt: now, UpdatedAt: now}
-	err := s.withStore(ctx, func(tx database.Tx, store certificatestore.Store) error {
+	err := s.withStore(ctx, func(tx *postgres.Tx, store postgres.CertificateStore) error {
 		if err := auth.AuthorizeMutationTx(ctx, tx, request.ActorID, request.SessionID, request.WorkspaceID); err != nil {
 			return err
 		}
@@ -60,7 +60,7 @@ func (s *Service) RotateSecretRef(ctx context.Context, id uuid.UUID, request Sec
 		return SecretRef{}, ErrInvalid
 	}
 	var v certificatestore.SecretReference
-	err := s.withStore(ctx, func(tx database.Tx, store certificatestore.Store) error {
+	err := s.withStore(ctx, func(tx *postgres.Tx, store postgres.CertificateStore) error {
 		workspaceID, err := store.SecretReferenceResource(ctx, id)
 		if err != nil {
 			return err
@@ -84,7 +84,7 @@ func (s *Service) RotateSecretRef(ctx context.Context, id uuid.UUID, request Sec
 
 func (s *Service) GetSecretRef(ctx context.Context, id uuid.UUID) (SecretRef, error) {
 	var v certificatestore.SecretReference
-	err := s.withStore(ctx, func(_ database.Tx, store certificatestore.Store) error {
+	err := s.withStore(ctx, func(_ *postgres.Tx, store postgres.CertificateStore) error {
 		var err error
 		v, err = store.GetSecretReference(ctx, id)
 		return err
@@ -93,7 +93,7 @@ func (s *Service) GetSecretRef(ctx context.Context, id uuid.UUID) (SecretRef, er
 }
 func (s *Service) SecretRefResource(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
 	var workspaceID uuid.UUID
-	err := s.withStore(ctx, func(_ database.Tx, store certificatestore.Store) error {
+	err := s.withStore(ctx, func(_ *postgres.Tx, store postgres.CertificateStore) error {
 		var err error
 		workspaceID, err = store.SecretReferenceResource(ctx, id)
 		return err

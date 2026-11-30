@@ -15,6 +15,7 @@ import (
 	"github.com/GentleKingson/ocservia/control-plane/internal/commandauth"
 	"github.com/GentleKingson/ocservia/control-plane/internal/configprofile"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database"
+	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	operationstore "github.com/GentleKingson/ocservia/control-plane/internal/operations/store"
 	"github.com/GentleKingson/ocservia/control-plane/internal/releasecatalog"
 	"github.com/google/uuid"
@@ -30,7 +31,6 @@ var (
 	ErrUpgradeActive       = errors.New("an agent upgrade is already active for this node")
 	ErrCapabilityMissing   = errors.New("node capability is unavailable")
 	ErrTargetNotObserved   = errors.New("target is not present in observed state")
-	ErrBacklogExceeded     = operationstore.ErrBacklogExceeded
 )
 
 const (
@@ -117,7 +117,7 @@ const defaultAgentUpgradeReconcileTimeout = 30 * time.Minute
 
 type Service struct {
 	lastSummary               atomic.Pointer[cachedSummary]
-	backend                   database.Backend
+	backend                   postgres.Database
 	now                       func() time.Time
 	commandLimit              int
 	signer                    *commandauth.Signer
@@ -127,7 +127,7 @@ type Service struct {
 }
 
 // New supplies the common operation and background Worker lifecycle.
-func New(backend database.Backend, commandLimit int, signer *commandauth.Signer) *Service {
+func New(backend postgres.Database, commandLimit int, signer *commandauth.Signer) *Service {
 	return &Service{
 		backend:                   backend,
 		now:                       func() time.Time { return time.Now().UTC() },
@@ -187,16 +187,12 @@ func (s *Service) Create(ctx context.Context, request CreateRequest) (Operation,
 	}
 	now := s.now().UTC()
 	digest := requestDigest(request)
-	tx, err := s.backend.Begin(ctx, database.ReadCommitted)
+	tx, err := postgres.Begin(ctx, s.backend, database.ReadCommitted)
 	if err != nil {
 		return Operation{}, false, fmt.Errorf("begin operation transaction: %w", err)
 	}
-	defer func() {
-		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = tx.Rollback(cleanup)
-	}()
-	intentStore := operationstore.FromTransaction(tx)
+	defer tx.Cleanup()
+	intentStore := tx.OperationStore()
 
 	upgrade, _ := request.Payload.(AgentUpgradePayload)
 	var fromVersion string
@@ -224,7 +220,7 @@ func (s *Service) Create(ctx context.Context, request CreateRequest) (Operation,
 			return Operation{}, false, err
 		}
 	}
-	if existing, err := ReplayTx(ctx, tx, intentStore, workspaceID, request.IdempotencyKey, digest); err != nil || existing.ID != "" {
+	if existing, err := ReplayTx(ctx, tx, workspaceID, request.IdempotencyKey, digest); err != nil || existing.ID != "" {
 		return existing, err == nil, err
 	}
 	if upgrade.RolloutID != uuid.Nil {
@@ -275,7 +271,7 @@ func (s *Service) Create(ctx context.Context, request CreateRequest) (Operation,
 	if payload, ok := request.Payload.(CertificateRevokePayload); ok && payload.HoldDispatch {
 		availableAt = expiresAt
 	}
-	operation, err := s.EnqueueTx(ctx, tx, intentStore, QueueIntent{
+	operation, err := s.EnqueueTx(ctx, tx, QueueIntent{
 		WorkspaceID: workspaceID, NodeID: request.NodeID, Key: request.IdempotencyKey, RequestID: request.RequestID,
 		Traceparent: request.Traceparent, Digest: digest, Now: now, Expires: expiresAt, Available: availableAt,
 		ExpectedVersion: request.ExpectedVersion,
@@ -313,8 +309,8 @@ func (s *Service) ListEventsWithState(ctx context.Context, operationID, after uu
 	}
 	var events []Event
 	var state string
-	err := database.Within(ctx, s.backend, database.ReadCommitted, func(tx database.Tx) (err error) {
-		store := operationstore.FromTransaction(tx)
+	err := postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) (err error) {
+		store := tx.OperationStore()
 		events, err = store.Events(ctx, operationID, after, limit)
 		if err != nil {
 			return err
@@ -339,8 +335,8 @@ func (s *Service) EventSequence(ctx context.Context, operationID, eventID uuid.U
 		return 0, false, nil
 	}
 	var sequence int64
-	err := database.Within(ctx, s.backend, database.ReadCommitted, func(tx database.Tx) (err error) {
-		sequence, err = operationstore.FromTransaction(tx).EventSequence(ctx, operationID, eventID)
+	err := postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) (err error) {
+		sequence, err = tx.OperationStore().EventSequence(ctx, operationID, eventID)
 		return err
 	})
 	if errors.Is(err, database.ErrNotFound) {
@@ -353,8 +349,8 @@ func (s *Service) EventSequence(ctx context.Context, operationID, eventID uuid.U
 }
 
 func (s *Service) Expire(ctx context.Context) error {
-	return database.Within(ctx, s.backend, database.ReadCommitted, func(tx database.Tx) error {
-		return operationstore.FromTransaction(tx).ExpireQueued(ctx)
+	return postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) error {
+		return tx.OperationStore().ExpireQueued(ctx)
 	})
 }
 

@@ -1203,7 +1203,7 @@ Session handling:
 
 Workspace discovery:
 
-- `api/workspace.ts` discovers and caches the single management workspace (`getWorkspace`, `getWorkspaceId`, `cachedWorkspaceId`) with coalesced in-flight discovery. Running the independent authentication probe never alters cached workspace state.
+- `api/workspace.ts` coalesces discovery of the single management workspace, clears its cache on return to login, and never chooses arbitrarily if discovery returns multiple workspaces. The console uses the workspace for display and explicit payload fields such as installation-token creation; the Controller resolves scope for normal collection, object, and production event-stream requests. The independent authentication probe does not write the cache.
 
 Unconfirmed operations:
 
@@ -1282,6 +1282,8 @@ Development authentication is for local development only and is off by default. 
 
 The development principal has no persisted identity, session, or `workspace_admins` row, so workspace/resource checks are bypassed for it (though `/api/v1/events/stream` still requires a valid UUIDv7 `workspace_id`). `/api/v1/auth/change-password` rejects it outright. It cannot execute identity-bound administrative mutations, which require a persisted active identity and session; test those flows with local administrator authentication. The simulation and development runtime routes also require the development principal and a loopback, `localhost`, or `web` Host header, so a rebound browser origin cannot reach them.
 
+The Vite dev console passes its discovered workspace ID on the event-stream URL in both loopback and bearer development modes. It never puts a bearer token in the URL. The production bundle leaves event-stream workspace resolution to the Controller.
+
 ## Database
 
 The Controller is a modular Go binary backed by a single PostgreSQL 18.x relational database (deployment: `bundled` or `external`). `OCSERV_DATABASE_BACKEND` has been removed, non-PostgreSQL DSNs fail startup immediately without fallback, and unverified cross-engine automatic migration is unsupported. For production database admission and deployment-profile protection rules, consult [Database support](../operations/production-deployment.md#database-support).
@@ -1310,9 +1312,9 @@ for release checks.
 
 ### Transactions and stores
 
-Business stores coordinate transaction ownership, atomic audit and domain writes, bounded cleanup, and fencing through `internal/database`. PostgreSQL implements business locks with transaction advisory locks. A commit acknowledgement error leaves the transaction outcome unknown, so callers must not blindly replay writes.
+Business services own a `postgres.Tx` and obtain their concrete stores from that transaction. PostgreSQL implements business locks with transaction advisory locks. A commit acknowledgement error leaves the transaction outcome unknown, so callers must not blindly replay writes.
 
-Within a single business operation, bind every participating domain Store to the same `database.Tx` inside `database.Within`. Never construct a store from the connection pool inside that callback or split a logical transaction across multiple callbacks. `database.Within` does not retry. For database-only claim, completion, reaping, and lease work, use the opt-in `database.WithinRetry` helper, which makes at most three attempts and retries only when the transaction was a deadlock victim or hit a serialization failure with an acknowledged rollback. Connection loss, lock timeouts, ordinary constraint errors, and unknown commit outcomes return immediately without retry, and callbacks passed to `database.WithinRetry` must never perform transport calls or other external mutations. Store methods translate driver errors into backend-neutral categories such as `database.ErrDeadlock` and `database.ErrSerialization`. Driver types and SQLSTATE codes stay out of business packages.
+Within a single business operation, use the same transaction for all participating stores, including audit and outbox writes. `postgres.Within` provides bounded cleanup and does not retry. For database-only claim, completion, reaping, and lease work, use the opt-in `postgres.WithinRetry` helper, which makes at most three attempts and retries only when the transaction was a deadlock victim or hit a serialization failure with an acknowledged rollback. Connection loss, lock timeouts, ordinary constraint errors, and unknown commit outcomes return without retry. Callbacks passed to `postgres.WithinRetry` must never perform transport calls or other external mutations. The PostgreSQL boundary translates driver errors into shared categories such as `database.ErrDeadlock` and `database.ErrSerialization`.
 
 Node connection ownership is scoped to the node ID, connection ID and monotonic epoch. Replacing a connection advances the epoch, and releasing it marks that exact binding inactive. Outbox and job claim leases retain their own independent deadlines.
 

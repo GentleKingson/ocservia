@@ -7,49 +7,41 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/GentleKingson/ocservia/control-plane/internal/audit"
-	"github.com/GentleKingson/ocservia/control-plane/internal/audit/auditstore"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
+	"github.com/GentleKingson/ocservia/control-plane/internal/testfixture"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5"
 )
 
 func TestAuditControllerIntegration(t *testing.T) {
-	dsn := os.Getenv("OCSERV_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("real PostgreSQL required")
-	}
+	pool, _ := testfixture.OpenIsolated(t, t, "audit")
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pool.Close()
 	workspace, actor := uuid.New(), uuid.New()
 	now := time.Now().UTC().Truncate(time.Microsecond)
-	if _, err = pool.Exec(ctx, `INSERT INTO workspaces(id,name,slug,created_at,updated_at) VALUES($1,$2,$3,$4,$4)`, workspace, "audit", "audit-"+workspace.String(), now); err != nil {
+	if _, err := pool.Exec(ctx, `INSERT INTO workspaces(id,name,slug,created_at,updated_at) VALUES($1,$2,$3,$4,$4)`, workspace, "audit", "audit-"+workspace.String(), now); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = pool.Exec(ctx, `INSERT INTO identities(id,issuer,subject,email,display_name,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$6)`, actor, "audit-test", actor.String(), "", "audit", now); err != nil {
+	if _, err := pool.Exec(ctx, `INSERT INTO identities(id,issuer,subject,email,display_name,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$6)`, actor, "audit-test", actor.String(), "", "audit", now); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = pool.Exec(ctx, `INSERT INTO workspace_admins(workspace_id,identity_id,created_at) VALUES($1,$2,$3)`, workspace, actor, now); err != nil {
+	if _, err := pool.Exec(ctx, `INSERT INTO workspace_admins(workspace_id,identity_id,created_at) VALUES($1,$2,$3)`, workspace, actor, now); err != nil {
 		t.Fatal(err)
 	}
 	runAuditControllerTest(t, postgres.WrapPool(pool), workspace, actor)
 }
 
-func runAuditControllerTest(t *testing.T, b database.Backend, workspace, actor uuid.UUID) {
+func runAuditControllerTest(t *testing.T, b postgres.Database, workspace, actor uuid.UUID) {
 	t.Helper()
 	ctx := context.Background()
 	m := audit.NewManager(b, bytes.Repeat([]byte{7}, 32))
 	appendEvent := func(ctx context.Context, after func() error) error {
-		return database.Within(ctx, b, database.ReadCommitted, func(tx database.Tx) error {
+		return postgres.Within(ctx, b, database.ReadCommitted, func(tx *postgres.Tx) error {
 			if err := audit.AppendChainTx(ctx, tx, audit.ChainRecord{WorkspaceID: workspace, ActorType: "user", ActorID: actor.String(), Action: "audit.workflow", ResourceType: "workspace", ResourceID: workspace, RequestID: uuid.NewString(), BeforeSummary: json.RawMessage(`{ "exact":9007199254740993.125,"null":null,"array":[true,"trailing ",null] }`), AfterSummary: json.RawMessage(" \n null \t")}); err != nil {
 				return err
 			}
@@ -106,7 +98,7 @@ func runAuditControllerTest(t *testing.T, b database.Backend, workspace, actor u
 	}
 	// Commit an append and checkpoint between the verifier's two reads. Both
 	// reads must still see the original repeatable-read snapshot.
-	snapshot := audit.NewManager(snapshotBackend{Backend: b, between: func() {
+	snapshot := audit.NewManager(snapshotBackend{Database: b, between: func() {
 		if err := appendEvent(ctx, nil); err != nil {
 			t.Fatal(err)
 		}
@@ -125,12 +117,12 @@ func runAuditControllerTest(t *testing.T, b database.Backend, workspace, actor u
 }
 
 type snapshotBackend struct {
-	database.Backend
+	postgres.Database
 	between func()
 }
 
-func (b snapshotBackend) Begin(ctx context.Context, isolation database.Isolation) (database.Tx, error) {
-	tx, err := b.Backend.Begin(ctx, isolation)
+func (b snapshotBackend) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
+	tx, err := b.Database.BeginTx(ctx, options)
 	if err != nil {
 		return nil, err
 	}
@@ -138,22 +130,13 @@ func (b snapshotBackend) Begin(ctx context.Context, isolation database.Isolation
 }
 
 type snapshotTx struct {
-	database.Tx
+	pgx.Tx
 	between func()
 }
 
-func (tx snapshotTx) Unwrap() database.Tx { return tx.Tx }
-
-func (tx snapshotTx) AuditStore() auditstore.Store {
-	return snapshotStore{Store: auditstore.Of(tx.Tx), between: tx.between}
-}
-
-type snapshotStore struct {
-	auditstore.Store
-	between func()
-}
-
-func (s snapshotStore) Events(ctx context.Context, workspace uuid.UUID, visit func(auditstore.EventRow) error) error {
-	s.between()
-	return s.Store.Events(ctx, workspace, visit)
+func (tx snapshotTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	if strings.Contains(sql, "FROM audit_events") {
+		tx.between()
+	}
+	return tx.Tx.Query(ctx, sql, args...)
 }

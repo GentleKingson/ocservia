@@ -20,6 +20,7 @@ import (
 	"github.com/GentleKingson/ocservia/control-plane/internal/auth"
 	"github.com/GentleKingson/ocservia/control-plane/internal/commandauth"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database"
+	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	enrollmentstore "github.com/GentleKingson/ocservia/control-plane/internal/enrollment/store"
 	"github.com/GentleKingson/ocservia/control-plane/internal/ownersession"
 	"github.com/google/uuid"
@@ -78,7 +79,7 @@ type NodeTrust struct {
 
 type Service struct {
 	installation         InstallationTrust
-	backend              database.Backend
+	backend              postgres.Database
 	now                  func() time.Time
 	random               io.Reader
 	controllerEndpointID string
@@ -88,11 +89,11 @@ type Service struct {
 	publicKeys           userPasswordPublicKeySource
 }
 
-func New(backend database.Backend, controllerEndpointID, controllerVersion string, signer *commandauth.Signer) *Service {
+func New(backend postgres.Database, controllerEndpointID, controllerVersion string, signer *commandauth.Signer) *Service {
 	return &Service{backend: backend, now: time.Now, random: rand.Reader, controllerEndpointID: controllerEndpointID, controllerVersion: controllerVersion, signer: signer}
 }
 
-func NewWithOwnerSessions(backend database.Backend, controllerEndpointID, controllerVersion string, signer *commandauth.Signer, ownerSessions *ownersession.Manager) *Service {
+func NewWithOwnerSessions(backend postgres.Database, controllerEndpointID, controllerVersion string, signer *commandauth.Signer, ownerSessions *ownersession.Manager) *Service {
 	service := New(backend, controllerEndpointID, controllerVersion, signer)
 	service.ownerSessions = ownerSessions
 	return service
@@ -117,11 +118,12 @@ func (s *Service) createBootstrapToken(ctx context.Context, spec BootstrapTokenS
 	if spec.ExpectedNodeName != "" {
 		expectedName = &spec.ExpectedNodeName
 	}
-	tx, store, err := s.begin(ctx, database.ReadCommitted)
+	tx, err := postgres.Begin(ctx, s.backend, database.ReadCommitted)
 	if err != nil {
 		return Token{}, fmt.Errorf("begin node bootstrap token transaction: %w", err)
 	}
-	defer rollback(tx)
+	defer tx.Cleanup()
+	store := tx.EnrollmentStore()
 	workspaceExists, err := store.WorkspaceExists(ctx, spec.WorkspaceID)
 	if err != nil {
 		return Token{}, fmt.Errorf("check node bootstrap token workspace: %w", err)
@@ -159,11 +161,12 @@ func (s *Service) ValidateEnrollment(ctx context.Context, request *agentv1.Enrol
 	if !ok {
 		return ErrInvalidToken
 	}
-	tx, store, err := s.begin(ctx, database.ReadCommitted)
+	tx, err := postgres.Begin(ctx, s.backend, database.ReadCommitted)
 	if err != nil {
 		return err
 	}
-	defer rollback(tx)
+	defer tx.Cleanup()
+	store := tx.EnrollmentStore()
 	token, err := store.TokenByHash(ctx, digest[:], false)
 	if errors.Is(err, database.ErrNotFound) {
 		return ErrInvalidToken
@@ -190,19 +193,9 @@ func (s *Service) ValidateEnrollment(ctx context.Context, request *agentv1.Enrol
 	return nil
 }
 
-func (s *Service) Enroll(ctx context.Context, request *agentv1.EnrollRequest) (*agentv1.EnrollResponse, error) {
-	if err := validateEnrollment(request); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalidRequest, err)
-	}
-	if err := verifyEnrollmentProof(request); err != nil {
-		return nil, err
-	}
-	return s.enrollBootstrap(ctx, request)
-}
-
 // Recheck expiry after all admission and node/key lock waits. Returning false
 // rolls back the node, key and capability writes in the caller's transaction.
-func (s *Service) consumeToken(ctx context.Context, store enrollmentstore.EnrollmentStore, token enrollmentstore.Token, node uuid.UUID, endpoint []byte) (bool, error) {
+func (s *Service) consumeToken(ctx context.Context, store postgres.EnrollmentStore, token enrollmentstore.Token, node uuid.UUID, endpoint []byte) (bool, error) {
 	now := s.now().UTC()
 	if !tokenUnexpired(token.ExpiresAt, now) {
 		return false, nil
@@ -225,16 +218,23 @@ func bootstrapNodeState(node enrollmentstore.Node) bool {
 	return (node.Status == "active" || node.Status == "offline") && node.EndpointState == "active"
 }
 
-func (s *Service) enrollBootstrap(ctx context.Context, request *agentv1.EnrollRequest) (*agentv1.EnrollResponse, error) {
+func (s *Service) Enroll(ctx context.Context, request *agentv1.EnrollRequest) (*agentv1.EnrollResponse, error) {
+	if err := validateEnrollment(request); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidRequest, err)
+	}
+	if err := verifyEnrollmentProof(request); err != nil {
+		return nil, err
+	}
 	digest, ok := bootstrapTokenDigest(request.GetToken())
 	if !ok {
 		return nil, ErrInvalidToken
 	}
-	tx, store, err := s.begin(ctx, database.ReadCommitted)
+	tx, err := postgres.Begin(ctx, s.backend, database.ReadCommitted)
 	if err != nil {
 		return nil, fmt.Errorf("begin node bootstrap enrollment: %w", err)
 	}
-	defer rollback(tx)
+	defer tx.Cleanup()
+	store := tx.EnrollmentStore()
 	token, err := store.TokenByHash(ctx, digest[:], true)
 	if errors.Is(err, database.ErrNotFound) {
 		return nil, ErrInvalidToken
@@ -328,11 +328,12 @@ func (s *Service) Revoke(ctx context.Context, revocation Revocation) (NodeTrust,
 	if revocation.NodeID == uuid.Nil || revocation.IdentityID == uuid.Nil || revocation.SessionID == uuid.Nil || !validActor(revocation.ActorID, revocation.RequestID, revocation.Reason) {
 		return NodeTrust{}, ErrInvalidRequest
 	}
-	tx, store, err := s.begin(ctx, database.ReadCommitted)
+	tx, err := postgres.Begin(ctx, s.backend, database.ReadCommitted)
 	if err != nil {
 		return NodeTrust{}, fmt.Errorf("begin revocation: %w", err)
 	}
-	defer rollback(tx)
+	defer tx.Cleanup()
+	store := tx.EnrollmentStore()
 	node, err := store.NodeByID(ctx, revocation.NodeID, enrollmentstore.ForUpdate)
 	if errors.Is(err, database.ErrNotFound) {
 		return NodeTrust{}, ErrInvalidTransition
@@ -372,8 +373,8 @@ func (s *Service) Revoke(ctx context.Context, revocation Revocation) (NodeTrust,
 // ownership as delivery.
 func (s *Service) RecordRevocationSynchronized(ctx context.Context, trust NodeTrust, reason string, closed bool) (bool, error) {
 	var recorded bool
-	err := database.Within(ctx, s.backend, database.ReadCommitted, func(tx database.Tx) error {
-		store := enrollmentstore.Trust(tx)
+	err := postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) error {
+		store := tx.TrustConvergenceStore()
 		var err error
 		recorded, err = store.RecordSynchronized(ctx, enrollmentstore.TrustJob{NodeID: trust.NodeID, EndpointID: trust.EndpointID, DesiredState: "revoked", Revision: trust.Revision, Reason: reason}, closed)
 		return err
@@ -389,20 +390,22 @@ func (s *Service) CheckEndpoint(ctx context.Context, request *transportv1.CheckE
 	if !enroll && request.GetAlpn() != "ocserv-platform/agent/1" {
 		return false, nil
 	}
-	tx, store, err := s.begin(ctx, database.ReadCommitted)
+	tx, err := postgres.Begin(ctx, s.backend, database.ReadCommitted)
 	if err != nil {
 		return false, err
 	}
-	defer rollback(tx)
+	defer tx.Cleanup()
+	store := tx.EnrollmentStore()
 	return store.EndpointPermitted(ctx, request.GetEndpointId(), enroll)
 }
 
 func (s *Service) ListNodeTrust(ctx context.Context) ([]*transportv1.NodeTrustBinding, error) {
-	tx, store, err := s.begin(ctx, database.ReadCommitted)
+	tx, err := postgres.Begin(ctx, s.backend, database.ReadCommitted)
 	if err != nil {
 		return nil, err
 	}
-	defer rollback(tx)
+	defer tx.Cleanup()
+	store := tx.EnrollmentStore()
 	nodes, err := store.TrustSnapshot(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list node trust snapshot: %w", err)
@@ -433,64 +436,57 @@ func (s *Service) AuthorizeSession(ctx context.Context, request *transportv1.Aut
 	// Phase 1: short read-only validation transaction. Releasing this DB
 	// connection before OpenSession prevents a two-connection pool deadlock
 	// when concurrent agent handshakes acquire owner leases and call transportd.
-	var (
-		nodeID                uuid.UUID
-		authorizationRevision uint64
-		capabilities          []string
-		earlyResult           agentv1.HandshakeResult
-	)
+	var node enrollmentstore.Node
+	var capabilities []string
 	if err := func() error {
-		tx, store, err := s.begin(ctx, database.ReadCommitted)
+		tx, err := postgres.Begin(ctx, s.backend, database.ReadCommitted)
 		if err != nil {
 			return fmt.Errorf("begin session authorization: %w", err)
 		}
-		defer rollback(tx)
-		node, err := store.NodeByEndpoint(ctx, request.GetRemoteEndpointId(), uuid.Nil, enrollmentstore.Unlocked)
+		defer tx.Cleanup()
+		store := tx.EnrollmentStore()
+		node, err = store.NodeByEndpoint(ctx, request.GetRemoteEndpointId(), uuid.Nil, enrollmentstore.Unlocked)
 		if errors.Is(err, database.ErrNotFound) {
-			earlyResult = agentv1.HandshakeResult_HANDSHAKE_RESULT_REVOKED
+			response.Result = agentv1.HandshakeResult_HANDSHAKE_RESULT_REVOKED
 			return nil
 		}
 		if err != nil {
 			return fmt.Errorf("authorize endpoint: %w", err)
 		}
-		nodeID = node.ID
-		status, endpointState := node.Status, node.EndpointState
-		authorizationRevision = node.AuthorizationRevision
-		if (status != "active" && status != "offline") || endpointState != "active" || authorizationRevision == 0 || !slices.Equal(nodeID[:], handshake.GetNodeId()) {
-			earlyResult = agentv1.HandshakeResult_HANDSHAKE_RESULT_REVOKED
+		if !bootstrapNodeState(node) || node.AuthorizationRevision == 0 || !slices.Equal(node.ID[:], handshake.GetNodeId()) {
+			response.Result = agentv1.HandshakeResult_HANDSHAKE_RESULT_REVOKED
 			return nil
 		}
 		if handshake.GetProtocolMajor() != ProtocolMajor || handshake.GetProtocolMinor() < ProtocolMinor {
-			earlyResult = agentv1.HandshakeResult_HANDSHAKE_RESULT_INCOMPATIBLE_PROTOCOL
+			response.Result = agentv1.HandshakeResult_HANDSHAKE_RESULT_INCOMPATIBLE_PROTOCOL
 			return nil
 		}
 		if handshake.GetProtocolMinor() > ProtocolMinor {
-			earlyResult = agentv1.HandshakeResult_HANDSHAKE_RESULT_UPGRADE_REQUIRED
+			response.Result = agentv1.HandshakeResult_HANDSHAKE_RESULT_UPGRADE_REQUIRED
 			return nil
 		}
 		if handshake.GetTime() == nil || handshake.GetTime().CheckValid() != nil || s.now().Sub(handshake.GetTime().AsTime()).Abs() > MaxClockSkew {
-			earlyResult = agentv1.HandshakeResult_HANDSHAKE_RESULT_CLOCK_SKEW
+			response.Result = agentv1.HandshakeResult_HANDSHAKE_RESULT_CLOCK_SKEW
 			return nil
 		}
 		if !validCapabilities(handshake.GetCapabilities()) {
-			earlyResult = agentv1.HandshakeResult_HANDSHAKE_RESULT_CAPABILITY_REJECTED
+			response.Result = agentv1.HandshakeResult_HANDSHAKE_RESULT_CAPABILITY_REJECTED
 			return nil
 		}
-		matchingSealingKeys, err := sealingKeysMatch(ctx, store, nodeID, handshake.GetSealingKeys())
+		matchingSealingKeys, err := sealingKeysMatch(ctx, store, node.ID, handshake.GetSealingKeys())
 		if err != nil {
 			return fmt.Errorf("verify session sealing keys: %w", err)
 		}
 		if !matchingSealingKeys {
-			earlyResult = agentv1.HandshakeResult_HANDSHAKE_RESULT_CAPABILITY_REJECTED
+			response.Result = agentv1.HandshakeResult_HANDSHAKE_RESULT_CAPABILITY_REJECTED
 			return nil
 		}
-		capabilities, err = store.Capabilities(ctx, nodeID, true)
+		capabilities, err = store.Capabilities(ctx, node.ID, true)
 		return err
 	}(); err != nil {
 		return nil, err
 	}
-	if earlyResult != agentv1.HandshakeResult_HANDSHAKE_RESULT_UNSPECIFIED {
-		response.Result = earlyResult
+	if response.Result != agentv1.HandshakeResult_HANDSHAKE_RESULT_UNSPECIFIED {
 		return response, nil
 	}
 
@@ -507,25 +503,22 @@ func (s *Service) AuthorizeSession(ctx context.Context, request *transportv1.Aut
 	}
 	slices.Sort(negotiated)
 	response.ProtocolMinor = handshake.GetProtocolMinor()
-	response.NegotiatedCapabilities = negotiated
 	if s.signer == nil || s.ownerSessions == nil {
 		return nil, errors.New("controller session authority is unavailable")
 	}
-	var fixedNode [16]byte
-	var fixedEndpoint [32]byte
-	copy(fixedNode[:], nodeID[:])
-	copy(fixedEndpoint[:], request.GetRemoteEndpointId())
+	fixedNode := [16]byte(node.ID)
+	fixedEndpoint := [32]byte(request.GetRemoteEndpointId())
 	opened, err := s.ownerSessions.OpenSession(ctx, fixedNode, connectionID, fixedEndpoint)
 	if err != nil {
 		return nil, fmt.Errorf("open owner session: %w", err)
 	}
 	defer func() {
 		if response.Result != agentv1.HandshakeResult_HANDSHAKE_RESULT_ACCEPTED {
-			s.closeOpenedSession(ctx, nodeID, opened)
+			s.closeOpenedSession(ctx, node.ID, opened)
 		}
 	}()
 	now := s.now().UTC()
-	response.SessionGrant, err = s.signer.IssueSessionGrant(fixedNode, fixedEndpoint, authorizationRevision, opened.SessionEpoch, negotiated, ProtocolMajor, ProtocolMinor, now, now.Add(SessionGrantTTL))
+	grant, err := s.signer.IssueSessionGrant(fixedNode, fixedEndpoint, node.AuthorizationRevision, opened.SessionEpoch, negotiated, ProtocolMajor, ProtocolMinor, now, now.Add(SessionGrantTTL))
 	if err != nil {
 		return nil, fmt.Errorf("issue session grant: %w", err)
 	}
@@ -533,24 +526,25 @@ func (s *Service) AuthorizeSession(ctx context.Context, request *transportv1.Aut
 	// Phase 2: re-verify authority under FOR SHARE so any concurrent revocation
 	// or capability/revision mutation fails closed and immediately releases the
 	// newly opened session term before a session grant can be returned.
-	recheckTx, recheckStore, err := s.begin(ctx, database.ReadCommitted)
+	recheckTx, err := postgres.Begin(ctx, s.backend, database.ReadCommitted)
 	if err != nil {
 		return nil, fmt.Errorf("begin session authority confirmation: %w", err)
 	}
-	defer rollback(recheckTx)
+	defer recheckTx.Cleanup()
+	recheckStore := recheckTx.EnrollmentStore()
 	current, err := recheckStore.NodeByEndpoint(ctx, request.GetRemoteEndpointId(), uuid.Nil, enrollmentstore.ForShare)
 	if err != nil && !errors.Is(err, database.ErrNotFound) {
 		return nil, fmt.Errorf("confirm session authority: %w", err)
 	}
-	if err != nil || (current.Status != "active" && current.Status != "offline") || current.EndpointState != "active" || current.AuthorizationRevision != authorizationRevision || current.ID != nodeID {
-		response.SessionGrant = nil
-		response.NegotiatedCapabilities = nil
+	if err != nil || !bootstrapNodeState(current) || current.AuthorizationRevision != node.AuthorizationRevision || current.ID != node.ID {
 		response.Result = agentv1.HandshakeResult_HANDSHAKE_RESULT_REVOKED
 		return response, nil
 	}
 	if err := recheckTx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("commit session authorization: %w", err)
 	}
+	response.SessionGrant = grant
+	response.NegotiatedCapabilities = negotiated
 	response.Result = agentv1.HandshakeResult_HANDSHAKE_RESULT_ACCEPTED
 	response.MaxMessageSize = min(handshake.GetMaxMessageSize(), MaxMessageSize)
 	return response, nil
@@ -580,7 +574,7 @@ func validateEnrollment(request *agentv1.EnrollRequest) error {
 	return nil
 }
 
-func sealingKeysMatch(ctx context.Context, store enrollmentstore.EnrollmentStore, nodeID uuid.UUID, advertised []*agentv1.SealingKeyDescriptorV1) (bool, error) {
+func sealingKeysMatch(ctx context.Context, store postgres.EnrollmentStore, nodeID uuid.UUID, advertised []*agentv1.SealingKeyDescriptorV1) (bool, error) {
 	keys := slices.Clone(advertised)
 	slices.SortFunc(keys, func(a, b *agentv1.SealingKeyDescriptorV1) int { return int(a.GetPurpose() - b.GetPurpose()) })
 	if err := validateSealingKeys(keys); err != nil {
@@ -602,14 +596,14 @@ func sealingKeysMatch(ctx context.Context, store enrollmentstore.EnrollmentStore
 	return true, nil
 }
 
-func supportedCapabilitiesMatch(ctx context.Context, store enrollmentstore.EnrollmentStore, nodeID uuid.UUID, advertised []string) (bool, error) {
+func supportedCapabilitiesMatch(ctx context.Context, store postgres.EnrollmentStore, nodeID uuid.UUID, advertised []string) (bool, error) {
 	want := normalizedCapabilities(advertised)
 	have, err := store.Capabilities(ctx, nodeID, false)
 	return slices.Equal(have, want), err
 }
 
-func enqueueTrustConvergence(ctx context.Context, tx database.Tx, nodeID uuid.UUID, endpointID []byte, state string, revision uint64, reason string, now time.Time) error {
-	if err := enrollmentstore.Trust(tx).Enqueue(ctx, enrollmentstore.TrustJob{NodeID: nodeID, EndpointID: endpointID, DesiredState: state, Revision: revision, Reason: reason}, now.UTC()); err != nil {
+func enqueueTrustConvergence(ctx context.Context, tx *postgres.Tx, nodeID uuid.UUID, endpointID []byte, state string, revision uint64, reason string, now time.Time) error {
+	if err := tx.TrustConvergenceStore().Enqueue(ctx, enrollmentstore.TrustJob{NodeID: nodeID, EndpointID: endpointID, DesiredState: state, Revision: revision, Reason: reason}, now.UTC()); err != nil {
 		return fmt.Errorf("enqueue node trust convergence: %w", err)
 	}
 	return nil
@@ -654,20 +648,7 @@ func validShort(value string, maximum int) bool {
 func validActor(actor, request, reason string) bool {
 	return validShort(actor, 256) && validShort(request, 128) && validShort(reason, 1024)
 }
-func rollback(tx database.Tx) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	_ = tx.Rollback(ctx)
-}
 
 func tokenUnexpired(expires time.Time, now time.Time) bool {
 	return !expires.IsZero() && expires.After(now)
-}
-
-func (s *Service) begin(ctx context.Context, isolation database.Isolation) (database.Tx, enrollmentstore.EnrollmentStore, error) {
-	tx, err := s.backend.Begin(ctx, isolation)
-	if err != nil {
-		return nil, nil, err
-	}
-	return tx, enrollmentstore.Enrollment(tx), nil
 }

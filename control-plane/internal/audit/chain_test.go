@@ -8,19 +8,20 @@ import (
 	"testing"
 	"time"
 
-	"github.com/GentleKingson/ocservia/control-plane/internal/database"
+	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	"github.com/GentleKingson/ocservia/control-plane/internal/testutil"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 type verificationBackend struct {
-	database.Backend
+	postgres.Database
 	entered, release chan struct{}
 	calls            atomic.Int32
 	err              error
 }
 
-func (b *verificationBackend) Begin(ctx context.Context, _ database.Isolation) (database.Tx, error) {
+func (b *verificationBackend) BeginTx(ctx context.Context, _ pgx.TxOptions) (pgx.Tx, error) {
 	if b.calls.Add(1) == 1 {
 		close(b.entered)
 		select {

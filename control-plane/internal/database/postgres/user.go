@@ -10,36 +10,36 @@ import (
 	"github.com/google/uuid"
 )
 
-type userOperationsStore struct{ *transaction }
+type UserOperationsStore struct{ store }
 
-func (t *transaction) UserOperationsStore() userstore.Store { return userOperationsStore{t} }
+func (t *Tx) UserOperationsStore() UserOperationsStore { return UserOperationsStore{t.store} }
 
-func (s userOperationsStore) LockUser(ctx context.Context, node uuid.UUID, name string) (workspace uuid.UUID, err error) {
+func (s UserOperationsStore) LockUser(ctx context.Context, node uuid.UUID, name string) (workspace uuid.UUID, err error) {
 	err = s.QueryRow(ctx, `SELECT n.workspace_id FROM desired_users u JOIN nodes n ON n.id=u.node_id WHERE u.node_id=$1 AND u.username=$2 AND n.status IN('active','offline') FOR UPDATE OF u`, node, name).Scan(&workspace)
 	return
 }
 
-func (s userOperationsStore) Mutation(ctx context.Context, workspace uuid.UUID, key string) (v userstore.Mutation, err error) {
+func (s UserOperationsStore) Mutation(ctx context.Context, workspace uuid.UUID, key string) (v userstore.Mutation, err error) {
 	err = s.QueryRow(ctx, `SELECT policy_version,request_hash FROM user_policy_mutations WHERE workspace_id=$1 AND idempotency_key=$2`, workspace, key).Scan(&v.Version, &v.Hash)
 	return
 }
 
-func (s userOperationsStore) LockPolicy(ctx context.Context, node uuid.UUID, name string) (version int64, err error) {
+func (s UserOperationsStore) LockPolicy(ctx context.Context, node uuid.UUID, name string) (version int64, err error) {
 	err = s.QueryRow(ctx, `SELECT version FROM desired_user_policies WHERE node_id=$1 AND username=$2 FOR UPDATE`, node, name).Scan(&version)
 	return
 }
 
-func (s userOperationsStore) PutPolicy(ctx context.Context, v userstore.Policy) error {
+func (s UserOperationsStore) PutPolicy(ctx context.Context, v userstore.Policy) error {
 	_, err := s.Exec(ctx, `INSERT INTO desired_user_policies(node_id,username,quota_period,quota_direction,quota_bytes,expires_at,version,created_at,updated_at)VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(node_id,username) DO UPDATE SET quota_period=EXCLUDED.quota_period,quota_direction=EXCLUDED.quota_direction,quota_bytes=EXCLUDED.quota_bytes,expires_at=EXCLUDED.expires_at,version=EXCLUDED.version,updated_at=EXCLUDED.updated_at`, v.NodeID, v.Username, v.QuotaPeriod, v.QuotaDirection, v.QuotaBytes, v.ExpiresAt, v.Version, v.CreatedAt, v.UpdatedAt)
 	return err
 }
 
-func (s userOperationsStore) InsertMutation(ctx context.Context, v userstore.Mutation) error {
+func (s UserOperationsStore) InsertMutation(ctx context.Context, v userstore.Mutation) error {
 	_, err := s.Exec(ctx, `INSERT INTO user_policy_mutations(id,workspace_id,node_id,username,idempotency_key,request_hash,policy_version,created_at)VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, v.ID, v.WorkspaceID, v.NodeID, v.Username, v.IdempotencyKey, v.Hash, v.Version, v.At)
 	return err
 }
 
-func (s userOperationsStore) Policy(ctx context.Context, node uuid.UUID, name string, month time.Time) (v userstore.PolicyState, err error) {
+func (s UserOperationsStore) Policy(ctx context.Context, node uuid.UUID, name string, month time.Time) (v userstore.PolicyState, err error) {
 	v.NodeID, v.Username = node, name
 	err = s.QueryRow(ctx, `SELECT p.quota_period,p.quota_direction,p.quota_bytes,p.expires_at,p.version,p.created_at,p.updated_at,
  CASE WHEN p.quota_period='monthly' THEN $3::timestamptz ELSE '1970-01-01T00:00:00Z'::timestamptz END,
@@ -53,12 +53,12 @@ func (s userOperationsStore) Policy(ctx context.Context, node uuid.UUID, name st
 	return
 }
 
-func (s userOperationsStore) ActiveOperations(ctx context.Context) (count int, err error) {
+func (s UserOperationsStore) ActiveOperations(ctx context.Context) (count int, err error) {
 	err = s.QueryRow(ctx, `SELECT count(*) FROM operations operation JOIN commands command ON command.operation_id=operation.id WHERE operation.state IN('dispatched','accepted','running','unknown')`).Scan(&count)
 	return
 }
 
-func (s userOperationsStore) ResetCandidates(ctx context.Context, now, month time.Time, limit int) ([]userstore.Candidate, error) {
+func (s UserOperationsStore) ResetCandidates(ctx context.Context, now, month time.Time, limit int) ([]userstore.Candidate, error) {
 	return collectRows(ctx, s.store, `SELECT p.node_id,p.username,p.version,u.version,u.enabled,prior.resulting_user_version
  FROM desired_user_policies p JOIN nodes node ON node.id=p.node_id AND node.status IN('active','offline') JOIN desired_users u USING(node_id,username)
  LEFT JOIN observed_user_usage usage ON usage.node_id=p.node_id AND usage.username=p.username AND usage.period='monthly' AND usage.period_start=$1
@@ -76,7 +76,7 @@ func (s userOperationsStore) ResetCandidates(ctx context.Context, now, month tim
 	}, month, now, limit)
 }
 
-func (s userOperationsStore) EnforcementCandidates(ctx context.Context, now, month time.Time, limit int) ([]userstore.Candidate, error) {
+func (s UserOperationsStore) EnforcementCandidates(ctx context.Context, now, month time.Time, limit int) ([]userstore.Candidate, error) {
 	return collectRows(ctx, s.store, `SELECT p.node_id,p.username,p.version,u.version,
  CASE WHEN p.expires_at IS NOT NULL AND p.expires_at<=$1 THEN 'expiry' ELSE 'quota' END,
  CASE WHEN p.quota_period='monthly' THEN $2::timestamptz ELSE '1970-01-01T00:00:00Z'::timestamptz END,u.enabled
@@ -91,36 +91,36 @@ func (s userOperationsStore) EnforcementCandidates(ctx context.Context, now, mon
 	}, now, month, limit)
 }
 
-func (s userOperationsStore) EnsureEnforcement(ctx context.Context, v userstore.Candidate, at time.Time) error {
+func (s UserOperationsStore) EnsureEnforcement(ctx context.Context, v userstore.Candidate, at time.Time) error {
 	_, err := s.Exec(ctx, `INSERT INTO user_policy_enforcements(node_id,username,policy_version,cause,period_start,source_user_version,created_at)VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING`, v.NodeID, v.Username, v.PolicyVersion, v.Cause, v.PeriodStart, v.UserVersion, at)
 	return err
 }
 
-func (s userOperationsStore) DeleteEnforcement(ctx context.Context, v userstore.Candidate, checkSource bool) error {
+func (s UserOperationsStore) DeleteEnforcement(ctx context.Context, v userstore.Candidate, checkSource bool) error {
 	_, err := s.Exec(ctx, `DELETE FROM user_policy_enforcements WHERE node_id=$1 AND username=$2 AND policy_version=$3 AND cause=$4 AND period_start=$5 AND operation_id IS NULL AND (NOT $6::boolean OR source_user_version=$7)`, v.NodeID, v.Username, v.PolicyVersion, v.Cause, v.PeriodStart, checkSource, v.UserVersion)
 	return err
 }
 
-func (s userOperationsStore) CompleteEnforcement(ctx context.Context, v userstore.Candidate, operation uuid.UUID, version int64) error {
+func (s UserOperationsStore) CompleteEnforcement(ctx context.Context, v userstore.Candidate, operation uuid.UUID, version int64) error {
 	_, err := s.Exec(ctx, `UPDATE user_policy_enforcements SET operation_id=$6,resulting_user_version=$7 WHERE node_id=$1 AND username=$2 AND policy_version=$3 AND cause=$4 AND period_start=$5 AND operation_id IS NULL`, v.NodeID, v.Username, v.PolicyVersion, v.Cause, v.PeriodStart, operation, version)
 	return err
 }
 
-func (s userOperationsStore) FindUserOperation(ctx context.Context, node uuid.UUID, name, key, kind string) (id uuid.UUID, err error) {
+func (s UserOperationsStore) FindUserOperation(ctx context.Context, node uuid.UUID, name, key, kind string) (id uuid.UUID, err error) {
 	err = s.QueryRow(ctx, `SELECT op.id FROM operations op JOIN commands command ON command.operation_id=op.id WHERE op.node_id=$1 AND op.idempotency_key=$2 AND command.resource_type='user' AND command.resource_key=$3 AND command.payload_type=$4`, node, key, name, kind).Scan(&id)
 	return
 }
 
-type userStateStore struct{ *transaction }
+type UserStateStore struct{ store }
 
-func (t *transaction) UserStateStore() userstatestore.Store { return userStateStore{t} }
+func (t *Tx) UserStateStore() UserStateStore { return UserStateStore{t.store} }
 
-func (s userStateStore) HasSealingKey(ctx context.Context, node uuid.UUID, version uint32, key string) (v bool, err error) {
+func (s UserStateStore) HasSealingKey(ctx context.Context, node uuid.UUID, version uint32, key string) (v bool, err error) {
 	err = s.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM node_sealing_keys WHERE node_id=$1 AND purpose=1 AND version=$2 AND key_id=$3)`, node, version, key).Scan(&v)
 	return
 }
 
-func (s userStateStore) LockDesired(ctx context.Context, node uuid.UUID, name string, group bool) (version, revision int64, err error) {
+func (s UserStateStore) LockDesired(ctx context.Context, node uuid.UUID, name string, group bool) (version, revision int64, err error) {
 	q := `SELECT version,revision FROM desired_users WHERE node_id=$1 AND username=$2 FOR UPDATE`
 	if group {
 		q = `SELECT version,revision FROM desired_groups WHERE node_id=$1 AND group_name=$2 FOR UPDATE`
@@ -129,12 +129,12 @@ func (s userStateStore) LockDesired(ctx context.Context, node uuid.UUID, name st
 	return
 }
 
-func (s userStateStore) LastRevision(ctx context.Context, node uuid.UUID, resource, key string, expected int64) (v userstatestore.Revision, err error) {
+func (s UserStateStore) LastRevision(ctx context.Context, node uuid.UUID, resource, key string, expected int64) (v userstatestore.Revision, err error) {
 	err = s.QueryRow(ctx, `SELECT c.state,c.payload_type FROM commands c WHERE c.node_id=$1 AND c.resource_type=$2 AND c.resource_key=$3 AND c.expected_version=$4 ORDER BY c.created_at DESC,c.id DESC LIMIT 1`, node, resource, key, expected).Scan(&v.State, &v.Kind)
 	return
 }
 
-func (s userStateStore) CountResources(ctx context.Context, node uuid.UUID, name string, group bool, fresh time.Time) (count int, err error) {
+func (s UserStateStore) CountResources(ctx context.Context, node uuid.UUID, name string, group bool, fresh time.Time) (count int, err error) {
 	if group {
 		err = s.QueryRow(ctx, `SELECT count(*) FROM (SELECT group_name FROM desired_groups WHERE node_id=$1 AND group_name<>$2 UNION SELECT o.group_name FROM observed_groups o JOIN node_observed_snapshots s ON s.node_id=o.node_id WHERE o.node_id=$1 AND o.group_name<>$2 AND s.last_heartbeat_at>=$3) resources`, node, name, fresh).Scan(&count)
 	} else {
@@ -143,12 +143,12 @@ func (s userStateStore) CountResources(ctx context.Context, node uuid.UUID, name
 	return
 }
 
-func (s userStateStore) CountMemberships(ctx context.Context, node uuid.UUID, name string, fresh time.Time) (count int, err error) {
+func (s UserStateStore) CountMemberships(ctx context.Context, node uuid.UUID, name string, fresh time.Time) (count int, err error) {
 	err = s.QueryRow(ctx, `SELECT count(*) FROM (SELECT d.group_name,unnest(d.members) member FROM desired_groups d WHERE d.node_id=$1 AND d.group_name<>$2 UNION SELECT o.group_name,unnest(o.members) member FROM observed_groups o JOIN node_observed_snapshots s ON s.node_id=o.node_id WHERE o.node_id=$1 AND o.group_name<>$2 AND s.last_heartbeat_at>=$3) memberships`, node, name, fresh).Scan(&count)
 	return
 }
 
-func (s userStateStore) WriteDesired(ctx context.Context, v userstatestore.Desired) error {
+func (s UserStateStore) WriteDesired(ctx context.Context, v userstatestore.Desired) error {
 	var n int64
 	var err error
 	switch v.Kind {
@@ -172,7 +172,7 @@ func (s userStateStore) WriteDesired(ctx context.Context, v userstatestore.Desir
 	return err
 }
 
-func (s userStateStore) SupersedePending(ctx context.Context, node uuid.UUID, resource, key, kind string, expected int64, at time.Time) (bool, error) {
+func (s UserStateStore) SupersedePending(ctx context.Context, node uuid.UUID, resource, key, kind string, expected int64, at time.Time) (bool, error) {
 	// Dispatch also locks outbox before command. Recheck eligibility after the
 	// outbox lock so a concurrent claim cannot be superseded while in flight.
 	commands, err := collectColumn[uuid.UUID](ctx, s.store, `SELECT o.command_id FROM outbox_events o WHERE o.locked_by IS NULL AND EXISTS(SELECT 1 FROM commands c WHERE c.id=o.command_id AND c.node_id=$1 AND c.resource_type=$2 AND c.resource_key=$3 AND c.payload_type=$4 AND c.expected_version=$5 AND c.state='queued' AND NOT EXISTS(SELECT 1 FROM node_command_leases l WHERE l.command_id=c.id)) ORDER BY o.id FOR UPDATE`, node, resource, key, kind, expected)
@@ -182,7 +182,7 @@ func (s userStateStore) SupersedePending(ctx context.Context, node uuid.UUID, re
 	return supersedeQueuedCommands(ctx, s.store, commands, at, "superseded by newer desired revision")
 }
 
-func (s userStateStore) List(ctx context.Context, node uuid.UUID) ([]userstatestore.Resource, error) {
+func (s UserStateStore) List(ctx context.Context, node uuid.UUID) ([]userstatestore.Resource, error) {
 	return collectRows(ctx, s.store, `WITH resources AS (
  SELECT 'user' kind,node_id,username name FROM desired_users WHERE node_id=$1
  UNION SELECT 'user',node_id,username FROM observed_users WHERE node_id=$1

@@ -8,22 +8,21 @@ import (
 
 	"github.com/GentleKingson/ocservia/control-plane/internal/audit/auditstore"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database"
-	"github.com/GentleKingson/ocservia/control-plane/internal/historyretention"
 	"github.com/google/uuid"
 )
 
-type auditStore struct{ store }
+type AuditStore struct{ store }
 
-func (b *Backend) AuditStore() auditstore.Store     { return auditStore{b.store} }
-func (t *transaction) AuditStore() auditstore.Store { return auditStore{t.store} }
-func (s auditStore) Lock(ctx context.Context, workspace uuid.UUID) error {
+func (b *Backend) AuditStore() AuditStore { return AuditStore{b.store} }
+func (t *Tx) AuditStore() AuditStore      { return AuditStore{t.store} }
+func (s AuditStore) Lock(ctx context.Context, workspace uuid.UUID) error {
 	_, err := s.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, workspace.String())
 	return err
 }
-func (s auditStore) Clock(ctx context.Context) (time.Time, error) {
+func (s AuditStore) Clock(ctx context.Context) (time.Time, error) {
 	return wallTime(ctx, s.store)
 }
-func (s auditStore) Previous(ctx context.Context, workspace uuid.UUID) ([]byte, error) {
+func (s AuditStore) Previous(ctx context.Context, workspace uuid.UUID) ([]byte, error) {
 	var hash []byte
 	err := s.QueryRow(ctx, `SELECT event_hash FROM audit_events WHERE workspace_id=$1 ORDER BY occurred_at DESC,id DESC LIMIT 1`, workspace).Scan(&hash)
 	return hash, err
@@ -50,7 +49,7 @@ func nullableBytes(raw []byte) any {
 	return raw
 }
 
-func (s auditStore) Append(ctx context.Context, v auditstore.EventRow) error {
+func (s AuditStore) Append(ctx context.Context, v auditstore.EventRow) error {
 	_, err := s.Exec(ctx, `INSERT INTO audit_events (id,workspace_id,occurred_at,actor_type,actor_id,source_session_id,action,resource_type,resource_id,node_id,request_id,trace_id,command_id,result,reason,before_summary,after_summary,error_type,previous_event_hash,event_hash,auth_version,event_key_id,event_mac) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)`,
 		v.ID, v.WorkspaceID, v.At, v.ActorType, v.ActorID, v.SessionID, v.Action, v.ResourceType, nullableUUID(v.ResourceID), v.NodeID, v.RequestID, nullableText(v.TraceID), v.CommandID, v.Result, nullableText(v.Reason), nullableBytes(v.BeforeSummary), nullableBytes(v.AfterSummary), nullableText(v.ErrorType), v.PreviousHash, v.EventHash, v.AuthVersion, v.EventKeyID, v.EventMAC)
 	return err
@@ -81,7 +80,7 @@ func scanAuditEventRow(r Rows, workspace uuid.UUID, includeWorkspace bool) (v au
 	return v, nil
 }
 
-func (s auditStore) walkEventRows(ctx context.Context, workspace uuid.UUID, query string, visit func(auditstore.EventRow) error, args ...any) error {
+func (s AuditStore) walkEventRows(ctx context.Context, workspace uuid.UUID, query string, visit func(auditstore.EventRow) error, args ...any) error {
 	return walkRows(ctx, s.store, query, func(r Rows) error {
 		v, err := scanAuditEventRow(r, workspace, false)
 		if err != nil {
@@ -91,17 +90,17 @@ func (s auditStore) walkEventRows(ctx context.Context, workspace uuid.UUID, quer
 	}, args...)
 }
 
-func (s auditStore) Events(ctx context.Context, workspace uuid.UUID, visit func(auditstore.EventRow) error) error {
+func (s AuditStore) Events(ctx context.Context, workspace uuid.UUID, visit func(auditstore.EventRow) error) error {
 	return s.walkEventRows(ctx, workspace, `SELECT `+auditEventColumns+` FROM audit_events WHERE workspace_id=$1 ORDER BY occurred_at,id`, visit, workspace)
 }
-func (s auditStore) EventsFrom(ctx context.Context, workspace uuid.UUID, afterAt time.Time, afterID uuid.UUID, visit func(auditstore.EventRow) error) error {
+func (s AuditStore) EventsFrom(ctx context.Context, workspace uuid.UUID, afterAt time.Time, afterID uuid.UUID, visit func(auditstore.EventRow) error) error {
 	return s.walkEventRows(ctx, workspace, `SELECT `+auditEventColumns+` FROM audit_events WHERE workspace_id=$1 AND (occurred_at,id)>=($2,$3) ORDER BY occurred_at,id`, visit, workspace, afterAt, afterID)
 }
-func (s auditStore) LatestEvent(ctx context.Context, workspace uuid.UUID) (id uuid.UUID, hash []byte, err error) {
+func (s AuditStore) LatestEvent(ctx context.Context, workspace uuid.UUID) (id uuid.UUID, hash []byte, err error) {
 	err = s.QueryRow(ctx, `SELECT id,event_hash FROM audit_events WHERE workspace_id=$1 ORDER BY occurred_at DESC,id DESC LIMIT 1`, workspace).Scan(&id, &hash)
 	return
 }
-func (s auditStore) VpnAuditRecords(ctx context.Context, q auditstore.VpnAuditFilter) ([]auditstore.VpnAuditRecord, error) {
+func (s AuditStore) VpnAuditRecords(ctx context.Context, q auditstore.VpnAuditFilter) ([]auditstore.VpnAuditRecord, error) {
 	// Every SQL fragment below is constant. User input is bound separately.
 	var table, detail, at string
 	switch q.Kind {
@@ -142,7 +141,7 @@ func (s auditStore) VpnAuditRecords(ctx context.Context, q auditstore.VpnAuditFi
 	}, args...)
 }
 
-func (s auditStore) RecentEvents(ctx context.Context, workspace, cursor uuid.UUID, search, result string, limit int) ([]auditstore.RecentEvent, error) {
+func (s AuditStore) RecentEvents(ctx context.Context, workspace, cursor uuid.UUID, search, result string, limit int) ([]auditstore.RecentEvent, error) {
 	query := `SELECT id,occurred_at,actor_type,actor_id,action,resource_type,resource_id,node_id,request_id,trace_id,command_id,result,reason,error_type,previous_event_hash,event_hash FROM audit_events WHERE workspace_id=$1 AND ($3='' OR result=$3) AND ($4='' OR strpos(lower(concat_ws(' ', action,actor_id,resource_type,resource_id,request_id)),lower($4))>0)`
 	args := []any{workspace, limit, result, search}
 	if cursor != uuid.Nil {
@@ -159,7 +158,7 @@ func (s auditStore) RecentEvents(ctx context.Context, workspace, cursor uuid.UUI
 		return v, nil
 	}, args...)
 }
-func (s auditStore) LatestCheckpoint(ctx context.Context, workspace uuid.UUID) (eventID uuid.UUID, hash, signature []byte, occurredAt time.Time, authVersion int16, err error) {
+func (s AuditStore) LatestCheckpoint(ctx context.Context, workspace uuid.UUID) (eventID uuid.UUID, hash, signature []byte, occurredAt time.Time, authVersion int16, err error) {
 	err = s.QueryRow(ctx, `WITH latest AS (
 		SELECT workspace_id,through_event_id,through_event_hash,signature FROM audit_checkpoints
 		WHERE workspace_id=$1 ORDER BY created_at DESC,id DESC LIMIT 1
@@ -167,20 +166,20 @@ func (s auditStore) LatestCheckpoint(ctx context.Context, workspace uuid.UUID) (
 		FROM latest c LEFT JOIN audit_events e ON e.id=c.through_event_id AND e.workspace_id=c.workspace_id AND e.event_hash=c.through_event_hash`, workspace).Scan(&eventID, &hash, &signature, &occurredAt, &authVersion)
 	return
 }
-func (s auditStore) AddCheckpoint(ctx context.Context, id, workspace, event uuid.UUID, hash, signature []byte) error {
+func (s AuditStore) AddCheckpoint(ctx context.Context, id, workspace, event uuid.UUID, hash, signature []byte) error {
 	_, err := s.Exec(ctx, `INSERT INTO audit_checkpoints(id,workspace_id,through_event_id,through_event_hash,signature,created_at) VALUES($1,$2,$3,$4,$5,now()) ON CONFLICT(workspace_id,through_event_id) DO NOTHING`, id, workspace, event, hash, signature)
 	return err
 }
-func (s auditStore) Workspaces(ctx context.Context) ([]uuid.UUID, error) {
+func (s AuditStore) Workspaces(ctx context.Context) ([]uuid.UUID, error) {
 	return collectColumn[uuid.UUID](ctx, s.store, `SELECT w.id FROM workspaces w WHERE EXISTS (SELECT 1 FROM audit_events e WHERE e.workspace_id=w.id) ORDER BY w.id`)
 }
 
-func (s auditStore) ExpiredDetails(ctx context.Context, cutoff time.Time) ([]auditstore.EventRow, error) {
+func (s AuditStore) ExpiredDetails(ctx context.Context, cutoff time.Time) ([]auditstore.EventRow, error) {
 	return collectRows(ctx, s.store, `SELECT workspace_id,`+auditEventColumns+` FROM audit_events WHERE details_compacted_at IS NULL AND auth_version=1 AND occurred_at<$1 ORDER BY occurred_at,id LIMIT 32 FOR UPDATE SKIP LOCKED`, func(r Rows) (auditstore.EventRow, error) {
 		return scanAuditEventRow(r, uuid.Nil, true)
 	}, cutoff)
 }
-func (s auditStore) CompactDetails(ctx context.Context, id uuid.UUID, hash []byte, key string, mac []byte, at time.Time) error {
+func (s AuditStore) CompactDetails(ctx context.Context, id uuid.UUID, hash []byte, key string, mac []byte, at time.Time) error {
 	var changed bool
 	err := s.QueryRow(ctx, `SELECT audit_compact_detail($1,$2,$3,$4,$5)`, id, hash, key, mac, at).Scan(&changed)
 	if err == nil && !changed {
@@ -189,14 +188,19 @@ func (s auditStore) CompactDetails(ctx context.Context, id uuid.UUID, hash []byt
 	return err
 }
 
-func (s auditStore) CompactSecurity(ctx context.Context, cutoff time.Time) error {
+func (s AuditStore) CompactSecurity(ctx context.Context, cutoff time.Time) error {
 	_, err := s.Exec(ctx, `SELECT security_compact_details($1)`, cutoff)
 	return err
 }
 
-type historyRetentionStore struct{ *transaction }
+type RetainedCommand struct {
+	ID, NodeID uuid.UUID
+	Envelope   []byte
+}
 
-func (t *transaction) HistoryRetentionStore() historyretention.Store { return historyRetentionStore{t} }
+type HistoryRetentionStore struct{ store }
+
+func (t *Tx) HistoryRetentionStore() HistoryRetentionStore { return HistoryRetentionStore{t.store} }
 
 const retentionEligible = `c.details_compacted_at IS NULL AND c.payload_type<>'config_plan' AND c.state IN ('succeeded','failed','rejected','expired','rolled_back','superseded')
  AND p.state IN ('succeeded','failed','rejected','expired','rolled_back','superseded')
@@ -209,14 +213,14 @@ const retentionEligible = `c.details_compacted_at IS NULL AND c.payload_type<>'c
  AND NOT EXISTS(SELECT 1 FROM agent_upgrade_operations u WHERE u.operation_id=p.id AND u.state NOT IN ('succeeded','failed','rolled_back','expired'))
  AND NOT EXISTS(SELECT 1 FROM artifact_operations a WHERE a.operation_id=p.id AND a.state NOT IN ('consumed','expired','revoked','failed'))`
 
-func (s historyRetentionStore) Candidates(ctx context.Context, cutoff time.Time) ([]uuid.UUID, error) {
+func (s HistoryRetentionStore) Candidates(ctx context.Context, cutoff time.Time) ([]uuid.UUID, error) {
 	return collectColumn[uuid.UUID](ctx, s.store, `SELECT c.id FROM outbox_events o JOIN commands c ON c.id=o.command_id JOIN operations p ON p.id=c.operation_id WHERE `+retentionEligible+` ORDER BY c.updated_at,c.id LIMIT 32 FOR UPDATE OF o SKIP LOCKED`, cutoff)
 }
-func (s historyRetentionStore) LockCommand(ctx context.Context, id uuid.UUID, cutoff time.Time) (v historyretention.Command, err error) {
+func (s HistoryRetentionStore) LockCommand(ctx context.Context, id uuid.UUID, cutoff time.Time) (v RetainedCommand, err error) {
 	err = s.QueryRow(ctx, `SELECT c.id,c.node_id,c.envelope FROM outbox_events o JOIN commands c ON c.id=o.command_id JOIN operations p ON p.id=c.operation_id WHERE `+retentionEligible+` AND c.id=$2 FOR UPDATE OF c,p`, cutoff, id).Scan(&v.ID, &v.NodeID, &v.Envelope)
 	return
 }
-func (s historyRetentionStore) Compact(ctx context.Context, c historyretention.Command, header []byte, at time.Time) error {
+func (s HistoryRetentionStore) Compact(ctx context.Context, c RetainedCommand, header []byte, at time.Time) error {
 	if _, err := s.Exec(ctx, `UPDATE commands SET envelope=$2,details_compacted_at=$3 WHERE id=$1`, c.ID, header, at); err != nil {
 		return err
 	}
@@ -226,7 +230,7 @@ func (s historyRetentionStore) Compact(ctx context.Context, c historyretention.C
 	return nil
 }
 
-func (s historyRetentionStore) CompactRetired(ctx context.Context, cutoff time.Time) error {
+func (s HistoryRetentionStore) CompactRetired(ctx context.Context, cutoff time.Time) error {
 	ids, err := collectColumn[uuid.UUID](ctx, s.store, `SELECT n.id FROM nodes n JOIN node_endpoint_keys k ON k.node_id=n.id WHERE n.status='revoked' AND k.state='revoked' AND k.revoked_at<$1
  AND NOT EXISTS(SELECT 1 FROM commands c WHERE c.node_id=n.id AND c.state IN ('queued','dispatched','accepted','running','unknown'))
  AND NOT EXISTS(SELECT 1 FROM node_command_leases l WHERE l.node_id=n.id)

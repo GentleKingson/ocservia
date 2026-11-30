@@ -19,6 +19,7 @@ import (
 	certificatestore "github.com/GentleKingson/ocservia/control-plane/internal/certificates/store"
 	"github.com/GentleKingson/ocservia/control-plane/internal/commandauth"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database"
+	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	"github.com/GentleKingson/ocservia/control-plane/internal/operations"
 	"github.com/GentleKingson/ocservia/control-plane/internal/semanticpayload"
 	"github.com/google/uuid"
@@ -43,7 +44,7 @@ func (s *Service) Issue(ctx context.Context, request IssueRequest) (Certificate,
 	result, err := s.signer.Sign(ctx, SignRequest{CertificateID: request.CertificateID, CSRDER: append([]byte(nil), csrDER...)})
 	if err != nil {
 		unavailableCtx := context.WithoutCancel(ctx)
-		_ = s.withStore(unavailableCtx, func(_ database.Tx, store certificatestore.Store) error {
+		_ = s.withStore(unavailableCtx, func(_ *postgres.Tx, store postgres.CertificateStore) error {
 			return store.SignerUnavailable(unavailableCtx, request.CertificateID, issueVersion, s.now())
 		})
 		return Certificate{}, fmt.Errorf("%w: %v", ErrSignerUnavailable, err)
@@ -52,7 +53,7 @@ func (s *Service) Issue(ctx context.Context, request IssueRequest) (Certificate,
 	if err != nil {
 		return Certificate{}, err
 	}
-	err = s.withStore(ctx, func(tx database.Tx, store certificatestore.Store) error {
+	err = s.withStore(ctx, func(tx *postgres.Tx, store postgres.CertificateStore) error {
 		now := s.now()
 		current, err := store.LockReceipt(ctx, request.CertificateID)
 		if err != nil || current.NodeID != nodeID || !current.Current || current.ReceiptKey != approved.ReceiptKey || !bytes.Equal(current.CSR, csrDER) || !bytes.Equal(current.ReceiptDigest, approved.ReceiptDigest) || !bytes.Equal(current.CSRDigest, approved.CSRDigest) || current.IssueVersion != issueVersion {
@@ -78,7 +79,7 @@ func (s *Service) Issue(ctx context.Context, request IssueRequest) (Certificate,
 }
 
 func (s *Service) prepareIssue(ctx context.Context, request *IssueRequest) (workspaceID, nodeID uuid.UUID, csrDER []byte, issueVersion int64, err error) {
-	err = s.withStore(ctx, func(tx database.Tx, store certificatestore.Store) error {
+	err = s.withStore(ctx, func(tx *postgres.Tx, store postgres.CertificateStore) error {
 		stored, err := store.LockIssue(ctx, request.CertificateID)
 		if errors.Is(err, database.ErrNotFound) {
 			return ErrNotReady
@@ -191,7 +192,7 @@ func (s *Service) Revoke(ctx context.Context, request RevokeRequest) (operations
 
 func (s *Service) signingReceipt(ctx context.Context, certificateID, nodeID uuid.UUID, csrDER []byte, issueVersion int64) (certificatestore.IssueReceipt, error) {
 	var approved certificatestore.IssueReceipt
-	err := s.withStore(ctx, func(_ database.Tx, store certificatestore.Store) error {
+	err := s.withStore(ctx, func(_ *postgres.Tx, store postgres.CertificateStore) error {
 		var err error
 		approved, err = store.SigningReceipt(ctx, certificateID)
 		return err
@@ -204,7 +205,7 @@ func (s *Service) signingReceipt(ctx context.Context, certificateID, nodeID uuid
 
 func (s *Service) pendingRevocations(ctx context.Context, operationID *uuid.UUID) ([]certificatestore.PendingRevocation, error) {
 	var pending []certificatestore.PendingRevocation
-	err := s.withStore(ctx, func(_ database.Tx, store certificatestore.Store) error {
+	err := s.withStore(ctx, func(_ *postgres.Tx, store postgres.CertificateStore) error {
 		var err error
 		pending, err = store.PendingRevocations(ctx, operationID)
 		return err
@@ -233,7 +234,7 @@ func (s *Service) reconcileRevocations(ctx context.Context) error {
 
 func (s *Service) reconcileExpiredRevocations(ctx context.Context) error {
 	var pending []certificatestore.PendingRevocation
-	err := s.withStore(ctx, func(_ database.Tx, store certificatestore.Store) error {
+	err := s.withStore(ctx, func(_ *postgres.Tx, store postgres.CertificateStore) error {
 		var err error
 		pending, err = store.ExpiredRevocations(ctx)
 		return err
@@ -249,7 +250,7 @@ func (s *Service) reconcileExpiredRevocations(ctx context.Context) error {
 		} else {
 			version = envelope.GetCertificateRevoke().GetCertificateVersion()
 		}
-		if err := s.withStore(ctx, func(_ database.Tx, store certificatestore.Store) error {
+		if err := s.withStore(ctx, func(_ *postgres.Tx, store postgres.CertificateStore) error {
 			return store.ExpireRevocation(ctx, item.CommandID, certificateID, version, item.Envelope, s.now())
 		}); err != nil {
 			if ctx.Err() != nil {
@@ -302,7 +303,7 @@ func (s *Service) revokeAtSigner(ctx context.Context, item certificatestore.Pend
 	callCtx, stopCall := context.WithDeadline(ctx, envelope.GetExpiresAt().AsTime())
 	defer stopCall()
 	var serialNumber string
-	if err := s.withStore(callCtx, func(_ database.Tx, store certificatestore.Store) error {
+	if err := s.withStore(callCtx, func(_ *postgres.Tx, store postgres.CertificateStore) error {
 		var err error
 		serialNumber, err = store.RevocationSerial(callCtx, certificateID, item.WorkspaceID, item.NodeID, revoke.GetCertificateVersion())
 		return err
@@ -316,7 +317,7 @@ func (s *Service) revokeAtSigner(ctx context.Context, item certificatestore.Pend
 	settle, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	if err != nil {
-		if updateErr := s.withStore(settle, func(_ database.Tx, store certificatestore.Store) error {
+		if updateErr := s.withStore(settle, func(_ *postgres.Tx, store postgres.CertificateStore) error {
 			return store.RevocationUnknown(settle, item.OperationID, certificateID, s.now())
 		}); updateErr != nil {
 			slog.WarnContext(ctx, "record failed Signer revocation", "operation_id", item.OperationID, "error", updateErr)

@@ -15,7 +15,7 @@ import (
 	"github.com/GentleKingson/ocservia/control-plane/internal/auth"
 	"github.com/GentleKingson/ocservia/control-plane/internal/certificates"
 	"github.com/GentleKingson/ocservia/control-plane/internal/configplan"
-	"github.com/GentleKingson/ocservia/control-plane/internal/database"
+	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	"github.com/GentleKingson/ocservia/control-plane/internal/devsim"
 	"github.com/GentleKingson/ocservia/control-plane/internal/enrollment"
 	"github.com/GentleKingson/ocservia/control-plane/internal/eventstream"
@@ -39,7 +39,7 @@ type BuildInfo struct {
 
 type Server struct {
 	http                *http.Server
-	backend             database.Backend
+	backend             postgres.Database
 	build               BuildInfo
 	logger              *slog.Logger
 	accessLogger        *slog.Logger
@@ -115,7 +115,7 @@ type Authorization struct {
 
 // NewServer completes module and SSE construction before registering routes.
 // It owns partial HTTP resources until success; the caller then owns Shutdown.
-func NewServer(config HTTPConfig, backend database.Backend, build BuildInfo, logger *slog.Logger, modules Modules, authorization Authorization) (*Server, error) {
+func NewServer(config HTTPConfig, backend postgres.Database, build BuildInfo, logger *slog.Logger, modules Modules, authorization Authorization) (*Server, error) {
 	if err := config.EventStreams.Validate(); err != nil {
 		return nil, fmt.Errorf("configure SSE admission: %w", err)
 	}

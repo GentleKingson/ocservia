@@ -32,17 +32,10 @@ pub(crate) fn build_result_proof(
     )
         .max((accepted_at.seconds, accepted_at.nanos));
     let completed_at = prost_types::Timestamp { seconds, nanos };
-    let result_kind = privileged_result_kind(result).ok_or(())?;
-    let result_bytes = exact_result_bytes(result).ok_or(())?;
+    let (result_kind, result_bytes, error_code) = receipt_result(result).ok_or(())?;
     let result_cbor_sha256 = result_payload_cbor_hash(result_kind, &result_bytes)
         .map_err(|_| ())?
         .to_vec();
-    let error_code = match result {
-        privd_response::Result::Error(error) => {
-            terminal_result_error_code(error).ok_or(())?.to_owned()
-        }
-        _ => String::new(),
-    };
     let certificate = certificate_binding(command, result)?;
     let receipt = PrivdResultReceiptV1 {
         receipt_version: 1,
@@ -56,12 +49,12 @@ pub(crate) fn build_result_proof(
         semantic_payload_sha256: claims.semantic_payload_sha256.to_vec(),
         command_kind: privileged_command_kind(command).ok_or(())?.into(),
         result_kind: result_kind.into(),
-        terminal_state: match result {
-            privd_response::Result::Error(_) => CommandResultState::Failed.into(),
+        terminal_state: match result_kind {
+            PrivilegedResultKind::Error => CommandResultState::Failed.into(),
             _ => CommandResultState::Succeeded.into(),
         },
         result_cbor_sha256,
-        error_code,
+        error_code: error_code.to_owned(),
         effect_sequence,
         accepted_at: Some(*accepted_at),
         completed_at: Some(completed_at),
@@ -71,40 +64,38 @@ pub(crate) fn build_result_proof(
     sign_receipt_with_key_id(receipt, &ctx.attestation_key, &ctx.attestation_key_id).map_err(|_| ())
 }
 
-fn exact_result_bytes(result: &privd_response::Result) -> Option<Vec<u8>> {
-    match result {
-        privd_response::Result::Mutation(value) if value.applied => Some(Vec::new()),
-        privd_response::Result::ConfigPlan(value) => Some(value.encode_to_vec()),
-        privd_response::Result::ConfigApply(value) => Some(value.encode_to_vec()),
-        privd_response::Result::CertificateCsr(value) => Some(value.encode_to_vec()),
-        privd_response::Result::CertificateP12(value) => Some(value.encode_to_vec()),
-        privd_response::Result::CertificateRevoke(value) => Some(value.encode_to_vec()),
-        privd_response::Result::AgentUpgradeScheduled(value) => Some(value.encode_to_vec()),
-        privd_response::Result::Error(error) if terminal_result_error_code(error).is_some() => {
-            Some(Vec::new())
+fn receipt_result(
+    result: &privd_response::Result,
+) -> Option<(PrivilegedResultKind, Vec<u8>, &'static str)> {
+    use privd_response::Result as Reply;
+    let (kind, bytes) = match result {
+        Reply::Mutation(value) if value.applied => (PrivilegedResultKind::Mutation, Vec::new()),
+        Reply::ConfigPlan(value) => (PrivilegedResultKind::ConfigPlan, value.encode_to_vec()),
+        Reply::ConfigApply(value) => (PrivilegedResultKind::ConfigApply, value.encode_to_vec()),
+        Reply::CertificateCsr(value) => {
+            (PrivilegedResultKind::CertificateCsr, value.encode_to_vec())
         }
-        _ => None,
-    }
-}
-
-fn privileged_result_kind(result: &privd_response::Result) -> Option<PrivilegedResultKind> {
-    match result {
-        privd_response::Result::Mutation(_) => Some(PrivilegedResultKind::Mutation),
-        privd_response::Result::ConfigPlan(_) => Some(PrivilegedResultKind::ConfigPlan),
-        privd_response::Result::ConfigApply(_) => Some(PrivilegedResultKind::ConfigApply),
-        privd_response::Result::CertificateCsr(_) => Some(PrivilegedResultKind::CertificateCsr),
-        privd_response::Result::CertificateP12(_) => Some(PrivilegedResultKind::CertificateP12),
-        privd_response::Result::CertificateRevoke(_) => {
-            Some(PrivilegedResultKind::CertificateRevoke)
+        Reply::CertificateP12(value) => {
+            (PrivilegedResultKind::CertificateP12, value.encode_to_vec())
         }
-        privd_response::Result::AgentUpgradeScheduled(_) => {
-            Some(PrivilegedResultKind::AgentUpgradeScheduled)
+        Reply::CertificateRevoke(value) => (
+            PrivilegedResultKind::CertificateRevoke,
+            value.encode_to_vec(),
+        ),
+        Reply::AgentUpgradeScheduled(value) => (
+            PrivilegedResultKind::AgentUpgradeScheduled,
+            value.encode_to_vec(),
+        ),
+        Reply::Error(error) => {
+            return Some((
+                PrivilegedResultKind::Error,
+                Vec::new(),
+                terminal_result_error_code(error)?,
+            ));
         }
-        privd_response::Result::Error(error) if terminal_result_error_code(error).is_some() => {
-            Some(PrivilegedResultKind::Error)
-        }
-        _ => None,
-    }
+        _ => return None,
+    };
+    Some((kind, bytes, ""))
 }
 
 fn privileged_command_kind(command: &CommandEnvelope) -> Option<PrivilegedCommandKind> {

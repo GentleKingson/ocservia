@@ -16,6 +16,7 @@ import (
 	agentv1 "github.com/GentleKingson/ocservia/control-plane/gen/proto/ocserv/platform/agent/v1"
 	"github.com/GentleKingson/ocservia/control-plane/internal/canonicalcbor"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database"
+	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	"github.com/GentleKingson/ocservia/control-plane/internal/semanticpayload"
 	"github.com/google/uuid"
 	"google.golang.org/protobuf/proto"
@@ -58,7 +59,7 @@ type UpgradeResultVerification struct {
 
 func (v UpgradeResultVerification) Verified() bool { return v.Status == "verified" }
 
-type attestationKeyRecord = VerificationKey
+type attestationKeyRecord = postgres.AttestationVerificationKey
 
 type keyLookup func(context.Context, uuid.UUID, string) (attestationKeyRecord, error)
 
@@ -315,16 +316,16 @@ func recordVerificationMetric(verification Verification) {
 }
 
 // VerifyResultTransaction reads the key inside the caller-owned result transaction.
-func VerifyResultTransaction(ctx context.Context, tx database.Tx, nodeID uuid.UUID, envelope *agentv1.CommandEnvelope, result *agentv1.CommandResult) Verification {
+func VerifyResultTransaction(ctx context.Context, tx *postgres.Tx, nodeID uuid.UUID, envelope *agentv1.CommandEnvelope, result *agentv1.CommandResult) Verification {
 	return verifyResult(ctx, transactionKeyLookup(tx), nodeID, envelope, result)
 }
 
-func transactionKeyLookup(tx database.Tx) keyLookup {
+func transactionKeyLookup(tx *postgres.Tx) keyLookup {
 	return func(ctx context.Context, node uuid.UUID, key string) (attestationKeyRecord, error) {
 		if tx == nil {
 			return attestationKeyRecord{}, database.ErrUnsupported
 		}
-		return StoreFrom(tx).VerificationKey(ctx, node, key)
+		return tx.PrivdAttestationStore().VerificationKey(ctx, node, key)
 	}
 }
 
@@ -411,7 +412,7 @@ func verifyResult(ctx context.Context, lookup keyLookup, nodeID uuid.UUID, envel
 	return verification
 }
 
-func VerifyUpgradeResultTransaction(ctx context.Context, tx database.Tx, nodeID, operationID uuid.UUID, state agentv1.AgentUpgradeOutcomeState, targetVersion string, completedAt time.Time, proof *agentv1.AgentUpgradeResultProof) (UpgradeResultVerification, error) {
+func VerifyUpgradeResultTransaction(ctx context.Context, tx *postgres.Tx, nodeID, operationID uuid.UUID, state agentv1.AgentUpgradeOutcomeState, targetVersion string, completedAt time.Time, proof *agentv1.AgentUpgradeResultProof) (UpgradeResultVerification, error) {
 	return VerifyUpgradeResultWithLookup(ctx, transactionKeyLookup(tx), nodeID, operationID, state, targetVersion, completedAt, proof)
 }
 

@@ -13,6 +13,7 @@ import (
 	certificatestore "github.com/GentleKingson/ocservia/control-plane/internal/certificates/store"
 	configurationstore "github.com/GentleKingson/ocservia/control-plane/internal/configplan/store"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database"
+	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	operationstore "github.com/GentleKingson/ocservia/control-plane/internal/operations/store"
 	tracecontext "github.com/GentleKingson/ocservia/control-plane/internal/platform/telemetry"
 	"github.com/google/uuid"
@@ -20,10 +21,10 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
-func validateConfigurationIntent(ctx context.Context, tx database.Tx, request CreateRequest, workspaceID uuid.UUID, created time.Time) error {
+func validateConfigurationIntent(ctx context.Context, tx *postgres.Tx, request CreateRequest, workspaceID uuid.UUID, created time.Time) error {
 	switch payload := request.Payload.(type) {
 	case ConfigPlanPayload:
-		state, err := configurationstore.FromTransaction(tx).State(ctx, request.NodeID)
+		state, err := tx.ConfigurationStore().State(ctx, request.NodeID)
 		if err != nil {
 			return fmt.Errorf("read configuration revision: %w", err)
 		}
@@ -34,7 +35,7 @@ func validateConfigurationIntent(ctx context.Context, tx database.Tx, request Cr
 			return ErrStaleRevision
 		}
 	case ConfigApplyPayload:
-		configStore := configurationstore.FromTransaction(tx)
+		configStore := tx.ConfigurationStore()
 		plan, err := configStore.Proof(ctx, payload.ApplyMetadata.PlanID)
 		if err != nil {
 			return fmt.Errorf("lock configuration plan: %w", err)
@@ -64,7 +65,7 @@ func validateConfigurationIntent(ctx context.Context, tx database.Tx, request Cr
 	return nil
 }
 
-func validateObservedTarget(ctx context.Context, intentStore operationstore.Store, request CreateRequest) error {
+func validateObservedTarget(ctx context.Context, intentStore postgres.OperationStore, request CreateRequest) error {
 	if sessionID, bootID, ok := sessionTarget(request.Payload); ok {
 		present, err := intentStore.HasSession(ctx, request.NodeID, sessionID, bootID)
 		if err != nil {
@@ -86,18 +87,18 @@ func validateObservedTarget(ctx context.Context, intentStore operationstore.Stor
 	return nil
 }
 
-func insertDomainIntent(ctx context.Context, tx database.Tx, intentStore operationstore.Store, request CreateRequest, workspaceID, operationID uuid.UUID, created, expiry time.Time, fromVersion string) error {
+func insertDomainIntent(ctx context.Context, tx *postgres.Tx, intentStore postgres.OperationStore, request CreateRequest, workspaceID, operationID uuid.UUID, created, expiry time.Time, fromVersion string) error {
 	switch payload := request.Payload.(type) {
 	case ConfigPlanPayload:
 		warnings, err := json.Marshal(payload.PlanMetadata.Warnings)
 		if err != nil {
 			return fmt.Errorf("marshal configuration plan warnings: %w", err)
 		}
-		if err := configurationstore.FromTransaction(tx).InsertPlan(ctx, configurationstore.PendingPlan{ID: operationID, WorkspaceID: workspaceID, NodeID: request.NodeID, TemplateName: payload.PlanMetadata.TemplateName, ExpectedRevision: payload.Candidate.Revision(), CandidateHash: payload.Candidate.Digest(), CandidateRedacted: payload.PlanMetadata.CandidateRedacted, Warnings: warnings, ExpiresAt: expiry, CreatedBy: optionalUUID(payload.PlanMetadata.CreatedBy), CreatedAt: created}); err != nil {
+		if err := tx.ConfigurationStore().InsertPlan(ctx, configurationstore.PendingPlan{ID: operationID, WorkspaceID: workspaceID, NodeID: request.NodeID, TemplateName: payload.PlanMetadata.TemplateName, ExpectedRevision: payload.Candidate.Revision(), CandidateHash: payload.Candidate.Digest(), CandidateRedacted: payload.PlanMetadata.CandidateRedacted, Warnings: warnings, ExpiresAt: expiry, CreatedBy: optionalUUID(payload.PlanMetadata.CreatedBy), CreatedAt: created}); err != nil {
 			return fmt.Errorf("insert configuration plan: %w", err)
 		}
 	case ConfigApplyPayload:
-		configStore := configurationstore.FromTransaction(tx)
+		configStore := tx.ConfigurationStore()
 		if err := configStore.InsertApply(ctx, configurationstore.PendingApply{ID: operationID, WorkspaceID: workspaceID, NodeID: request.NodeID, PlanID: payload.ApplyMetadata.PlanID, ExpectedRevision: payload.Candidate.Revision(), DesiredRevision: payload.DesiredRevision, CandidateHash: payload.Candidate.Digest(), PreviousHash: payload.ExpectedCurrentHash, CreatedAt: created}); err != nil {
 			return fmt.Errorf("insert configuration apply: %w", err)
 		}
@@ -113,16 +114,16 @@ func insertDomainIntent(ctx context.Context, tx database.Tx, intentStore operati
 		if err != nil {
 			return fmt.Errorf("marshal certificate DNS names: %w", err)
 		}
-		if err := certificatestore.FromTransaction(tx).InsertCSR(ctx, certificatestore.PendingCSR{ID: payload.CertificateID, WorkspaceID: workspaceID, NodeID: request.NodeID, OperationID: operationID, CommonName: payload.CommonName, DNSNames: dnsNames, KeyBits: payload.KeyBits, CreatedAt: created}); err != nil {
+		if err := tx.CertificateStore().InsertCSR(ctx, certificatestore.PendingCSR{ID: payload.CertificateID, WorkspaceID: workspaceID, NodeID: request.NodeID, OperationID: operationID, CommonName: payload.CommonName, DNSNames: dnsNames, KeyBits: payload.KeyBits, CreatedAt: created}); err != nil {
 			return fmt.Errorf("insert certificate request: %w", err)
 		}
 	case CertificateP12Payload:
-		if err := certificatestore.FromTransaction(tx).InsertArtifact(ctx, certificatestore.PendingArtifact{ID: payload.ArtifactID, WorkspaceID: workspaceID, NodeID: request.NodeID, CertificateID: payload.CertificateID, CertificateVersion: payload.CertificateVersion, OperationID: operationID, RequesterID: request.ActorIdentityID, TokenSHA256: payload.ArtifactMetadata.TokenSHA256, ExpiresAt: payload.ArtifactMetadata.ExpiresAt.UTC(), CreatedAt: created}); err != nil {
+		if err := tx.CertificateStore().InsertArtifact(ctx, certificatestore.PendingArtifact{ID: payload.ArtifactID, WorkspaceID: workspaceID, NodeID: request.NodeID, CertificateID: payload.CertificateID, CertificateVersion: payload.CertificateVersion, OperationID: operationID, RequesterID: request.ActorIdentityID, TokenSHA256: payload.ArtifactMetadata.TokenSHA256, ExpiresAt: payload.ArtifactMetadata.ExpiresAt.UTC(), CreatedAt: created}); err != nil {
 			return fmt.Errorf("insert certificate artifact operation: %w", err)
 		}
 	case CertificateRevokePayload:
 		if payload.HoldDispatch {
-			reserved, err := certificatestore.FromTransaction(tx).ReserveRevocation(ctx, payload.CertificateID, workspaceID, request.NodeID, payload.CertificateVersion, created)
+			reserved, err := tx.CertificateStore().ReserveRevocation(ctx, payload.CertificateID, workspaceID, request.NodeID, payload.CertificateVersion, created)
 			if err != nil {
 				return err
 			}
@@ -139,7 +140,7 @@ func insertDomainIntent(ctx context.Context, tx database.Tx, intentStore operati
 	return nil
 }
 
-func lockRolloutDispatch(ctx context.Context, intentStore operationstore.Store, request CreateRequest, upgrade AgentUpgradePayload, workspaceID uuid.UUID, now time.Time) error {
+func lockRolloutDispatch(ctx context.Context, intentStore postgres.OperationStore, request CreateRequest, upgrade AgentUpgradePayload, workspaceID uuid.UUID, now time.Time) error {
 	// Serialize generated operation intent, including idempotent replay,
 	// with rollout pause/resume. A cleared claim or non-running rollout
 	// must not create or recover an operation from an older memory claim.
@@ -163,7 +164,7 @@ func lockRolloutDispatch(ctx context.Context, intentStore operationstore.Store, 
 	return nil
 }
 
-func (s *Service) lockRolloutObservation(ctx context.Context, intentStore operationstore.Store, request CreateRequest, upgrade AgentUpgradePayload, nodeStatus string, now time.Time) (*rolloutNodeObservation, error) {
+func (s *Service) lockRolloutObservation(ctx context.Context, intentStore postgres.OperationStore, request CreateRequest, upgrade AgentUpgradePayload, nodeStatus string, now time.Time) (*rolloutNodeObservation, error) {
 	if s.releaseCatalog == nil {
 		return nil, ErrRolloutState
 	}
@@ -207,7 +208,7 @@ func (s *Service) lockRolloutObservation(ctx context.Context, intentStore operat
 
 }
 
-func appendIntentAudit(ctx context.Context, tx database.Tx, request CreateRequest, workspaceID, operationID, commandID, auditID uuid.UUID, fromVersion string, now time.Time) error {
+func appendIntentAudit(ctx context.Context, tx *postgres.Tx, request CreateRequest, workspaceID, operationID, commandID, auditID uuid.UUID, fromVersion string, now time.Time) error {
 	actorID, action, reason := normalizedAuditIntent(request)
 	var auditSummary json.RawMessage
 	switch payload := request.Payload.(type) {
@@ -229,7 +230,7 @@ func appendIntentAudit(ctx context.Context, tx database.Tx, request CreateReques
 	return nil
 }
 
-func bindCommandCapability(ctx context.Context, intentStore operationstore.Store, request *CreateRequest) error {
+func bindCommandCapability(ctx context.Context, intentStore postgres.OperationStore, request *CreateRequest) error {
 	if capability := requestCapability(*request); capability != "" {
 		approved, err := intentStore.HasCapability(ctx, request.NodeID, capability)
 		if err != nil {

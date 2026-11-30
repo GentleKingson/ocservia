@@ -174,10 +174,8 @@ func checkSmokeTransactions(t *testing.T, ctx context.Context, store *postgres.B
 		if !commit {
 			name = "rolled back workspace"
 		}
-		err := database.Within(ctx, store, database.ReadCommitted, func(tx database.Tx) error {
-			q := tx.(interface {
-				Exec(context.Context, string, ...any) (int64, error)
-			})
+		err := postgres.Within(ctx, store, database.ReadCommitted, func(tx *postgres.Tx) error {
+			q := tx
 			if _, err := q.Exec(ctx, `UPDATE workspaces SET name=$1 WHERE id=$2`, name, workspace); err != nil {
 				return err
 			}
@@ -210,10 +208,8 @@ func checkSessionAuditObservations(t *testing.T, ctx context.Context, store *pos
 			{SessionId: "reported", Username: "alice", ClientIp: "192.0.2.2", ConnectedAt: timestamppb.New(at.Add(-time.Minute)), BytesOutMissing: true},
 		},
 	}
-	err = database.Within(ctx, store, database.ReadCommitted, func(tx database.Tx) error {
-		q := tx.(interface {
-			Exec(context.Context, string, ...any) (int64, error)
-		})
+	err = postgres.Within(ctx, store, database.ReadCommitted, func(tx *postgres.Tx) error {
+		q := tx
 		_, err := q.Exec(ctx, `SELECT id FROM nodes WHERE id=$1 FOR NO KEY UPDATE`, node)
 		testutil.NoError(t, err)
 		svc := telemetry.New(store)
@@ -234,8 +230,8 @@ func checkSessionAuditObservations(t *testing.T, ctx context.Context, store *pos
 	_, err = store.Exec(ctx, `INSERT INTO vpn_session_history(node_id,session_id,username,client_ip,connected_at,last_seen_at)
 		VALUES($1,'historical','alice','192.0.2.3',$2,$3)`, node, at.Add(-2*time.Minute), at)
 	testutil.NoError(t, err)
-	err = database.Within(ctx, store, database.ReadCommitted, func(tx database.Tx) error {
-		sessions, err := telemetrystore.FromTransaction(tx).Sessions(ctx, node, telemetrystore.SessionQuery{Limit: 10})
+	err = postgres.Within(ctx, store, database.ReadCommitted, func(tx *postgres.Tx) error {
+		sessions, err := tx.TelemetryStore().Sessions(ctx, node, telemetrystore.SessionQuery{Limit: 10})
 		testutil.NoError(t, err)
 		if len(sessions) != 2 || sessions[0].StartEstimated == nil || !*sessions[0].StartEstimated ||
 			sessions[1].StartEstimated == nil || *sessions[1].StartEstimated {
@@ -275,7 +271,7 @@ func checkSnapshotReconciliation(t *testing.T, ctx context.Context, store *postg
 		wire.Snapshot.ObservedAt = timestamppb.New(observed)
 		payload, err := proto.Marshal(wire)
 		testutil.NoError(t, err)
-		testutil.NoError(t, database.Within(ctx, store, database.ReadCommitted, func(tx database.Tx) error {
+		testutil.NoError(t, postgres.Within(ctx, store, database.ReadCommitted, func(tx *postgres.Tx) error {
 			inserted, err := svc.IngestWireTransaction(ctx, tx, node, payload)
 			if err == nil && inserted != wantInserted {
 				t.Errorf("inserted=%t, want %t", inserted, wantInserted)

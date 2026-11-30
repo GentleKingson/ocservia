@@ -4,16 +4,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/GentleKingson/ocservia/control-plane/internal/database"
-	"github.com/GentleKingson/ocservia/control-plane/internal/vpnaudit"
 	"net"
 	"os"
 	"path/filepath"
 	"syscall"
 	"time"
 
+	"github.com/GentleKingson/ocservia/control-plane/internal/database"
+	"github.com/GentleKingson/ocservia/control-plane/internal/vpnaudit"
+
 	agentv1 "github.com/GentleKingson/ocservia/control-plane/gen/proto/ocserv/platform/agent/v1"
 	transportv1 "github.com/GentleKingson/ocservia/control-plane/gen/proto/ocserv/platform/transport/v1"
+	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	"github.com/GentleKingson/ocservia/control-plane/internal/enrollment"
 	"github.com/GentleKingson/ocservia/control-plane/internal/udssecurity"
 	"google.golang.org/grpc"
@@ -24,10 +26,10 @@ import (
 type Handler struct {
 	transportv1.UnimplementedTrustServiceServer
 	service *enrollment.Service
-	backend database.Backend
+	backend postgres.Database
 }
 
-func NewHandler(service *enrollment.Service, backend database.Backend) *Handler {
+func NewHandler(service *enrollment.Service, backend postgres.Database) *Handler {
 	return &Handler{service: service, backend: backend}
 }
 

@@ -17,6 +17,7 @@ import (
 	"github.com/GentleKingson/ocservia/control-plane/internal/auth"
 	"github.com/GentleKingson/ocservia/control-plane/internal/canonicalcbor"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database"
+	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	"github.com/GentleKingson/ocservia/control-plane/internal/operations"
 	tracecontext "github.com/GentleKingson/ocservia/control-plane/internal/platform/telemetry"
 	userstore "github.com/GentleKingson/ocservia/control-plane/internal/useroperations/store"
@@ -89,18 +90,18 @@ type userMutator interface {
 var _ userMutator = (*userstate.Service)(nil)
 
 type Service struct {
-	backend   database.Backend
+	backend   postgres.Database
 	users     userMutator
 	now       func() time.Time
 	newID     func() uuid.UUID
 	batchSize int
 }
 
-func New(backend database.Backend, users userMutator) *Service {
+func New(backend postgres.Database, users userMutator) *Service {
 	return &Service{backend: backend, users: users, now: func() time.Time { return time.Now().UTC() }, newID: func() uuid.UUID { return uuid.Must(uuid.NewV7()) }, batchSize: DefaultGlobalConcurrency}
 }
 
-func NewWithConcurrency(backend database.Backend, users userMutator, concurrency int) *Service {
+func NewWithConcurrency(backend postgres.Database, users userMutator, concurrency int) *Service {
 	service := New(backend, users)
 	if concurrency > 0 {
 		service.batchSize = concurrency
@@ -114,12 +115,12 @@ func (s *Service) SetPolicy(ctx context.Context, request PolicyRequest) (Policy,
 	}
 	request.Username = strings.TrimSpace(request.Username)
 	digest := policyDigest(request)
-	tx, err := s.backend.Begin(ctx, database.ReadCommitted)
+	tx, err := postgres.Begin(ctx, s.backend, database.ReadCommitted)
 	if err != nil {
 		return Policy{}, false, err
 	}
-	defer rollback(tx)
-	store := userstore.From(tx)
+	defer tx.Cleanup()
+	store := tx.UserOperationsStore()
 	workspaceID, err := store.LockUser(ctx, request.NodeID, request.Username)
 	if err != nil {
 		if errors.Is(err, database.ErrNotFound) {
@@ -179,14 +180,14 @@ func (s *Service) SetPolicy(ctx context.Context, request PolicyRequest) (Policy,
 
 func (s *Service) GetPolicy(ctx context.Context, nodeID uuid.UUID, username string) (Policy, error) {
 	var policy Policy
-	err := s.withStore(ctx, func(store userstore.Store) (err error) {
+	err := s.withStore(ctx, func(store postgres.UserOperationsStore) (err error) {
 		policy, err = readPolicy(ctx, store, nodeID, username, s.now())
 		return
 	})
 	return policy, err
 }
 
-func readPolicy(ctx context.Context, store userstore.Store, nodeID uuid.UUID, username string, now time.Time) (Policy, error) {
+func readPolicy(ctx context.Context, store postgres.UserOperationsStore, nodeID uuid.UUID, username string, now time.Time) (Policy, error) {
 	month := monthStart(now)
 	v, err := store.Policy(ctx, nodeID, username, month)
 	if errors.Is(err, database.ErrNotFound) {
@@ -219,7 +220,10 @@ func readPolicy(ctx context.Context, store userstore.Store, nodeID uuid.UUID, us
 // configured global command limit.
 func (s *Service) RunOnce(ctx context.Context) error {
 	var active int
-	if err := s.withStore(ctx, func(store userstore.Store) (err error) { active, err = store.ActiveOperations(ctx); return }); err != nil {
+	if err := s.withStore(ctx, func(store postgres.UserOperationsStore) (err error) {
+		active, err = store.ActiveOperations(ctx)
+		return
+	}); err != nil {
 		return err
 	}
 	remaining := max(0, s.batchSize-active)
@@ -241,7 +245,7 @@ type policyTransition struct {
 	kind             userstate.MutationKind
 	reason           string
 	alreadySatisfied func(userstore.Candidate) bool
-	candidates       func(userstore.Store, context.Context, time.Time, time.Time, int) ([]userstore.Candidate, error)
+	candidates       func(postgres.UserOperationsStore, context.Context, time.Time, time.Time, int) ([]userstore.Candidate, error)
 	idempotencyKey   func(userstore.Candidate, time.Time) string
 }
 
@@ -251,7 +255,7 @@ func (s *Service) resetMonthlyPolicies(ctx context.Context, limit int) (int, err
 		kind:             userstate.UserEnable,
 		reason:           "monthly quota reset",
 		alreadySatisfied: func(item userstore.Candidate) bool { return item.Enabled },
-		candidates: func(store userstore.Store, ctx context.Context, now, month time.Time, limit int) ([]userstore.Candidate, error) {
+		candidates: func(store postgres.UserOperationsStore, ctx context.Context, now, month time.Time, limit int) ([]userstore.Candidate, error) {
 			return store.ResetCandidates(ctx, now, month, limit)
 		},
 		idempotencyKey: func(item userstore.Candidate, month time.Time) string {
@@ -260,14 +264,14 @@ func (s *Service) resetMonthlyPolicies(ctx context.Context, limit int) (int, err
 	})
 }
 
-func (s *Service) withStore(ctx context.Context, change func(userstore.Store) error) error {
-	return database.Within(ctx, s.backend, database.ReadCommitted, func(tx database.Tx) error {
-		return change(userstore.From(tx))
+func (s *Service) withStore(ctx context.Context, change func(postgres.UserOperationsStore) error) error {
+	return postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) error {
+		return change(tx.UserOperationsStore())
 	})
 }
 
 func (s *Service) cleanupEnforcement(ctx context.Context, item userstore.Candidate, checkSource bool) error {
-	if err := s.withStore(ctx, func(store userstore.Store) error {
+	if err := s.withStore(ctx, func(store postgres.UserOperationsStore) error {
 		return store.DeleteEnforcement(ctx, item, checkSource)
 	}); err != nil {
 		return &EnforcementCleanupError{NodeID: item.NodeID, Username: item.Username, PolicyVersion: item.PolicyVersion, Cause: item.Cause, PeriodStart: item.PeriodStart, Err: err}
@@ -281,7 +285,7 @@ func (s *Service) enforcePolicies(ctx context.Context, limit int) (int, error) {
 		kind:             userstate.UserDisable,
 		reason:           "quota or expiry policy enforcement",
 		alreadySatisfied: func(item userstore.Candidate) bool { return !item.Enabled },
-		candidates: func(store userstore.Store, ctx context.Context, now, month time.Time, limit int) ([]userstore.Candidate, error) {
+		candidates: func(store postgres.UserOperationsStore, ctx context.Context, now, month time.Time, limit int) ([]userstore.Candidate, error) {
 			return store.EnforcementCandidates(ctx, now, month, limit)
 		},
 		idempotencyKey: func(item userstore.Candidate, _ time.Time) string {
@@ -297,7 +301,7 @@ func (s *Service) runPolicyTransition(ctx context.Context, limit int, spec polic
 	now := s.now().UTC()
 	month := monthStart(now)
 	var candidates []userstore.Candidate
-	err := s.withStore(ctx, func(store userstore.Store) (err error) {
+	err := s.withStore(ctx, func(store postgres.UserOperationsStore) (err error) {
 		candidates, err = spec.candidates(store, ctx, now, month, limit)
 		return
 	})
@@ -307,7 +311,7 @@ func (s *Service) runPolicyTransition(ctx context.Context, limit int, spec polic
 	processed := 0
 	for _, item := range candidates {
 		key := spec.idempotencyKey(item, month)
-		if err := s.withStore(ctx, func(store userstore.Store) error { return store.EnsureEnforcement(ctx, item, now) }); err != nil {
+		if err := s.withStore(ctx, func(store postgres.UserOperationsStore) error { return store.EnsureEnforcement(ctx, item, now) }); err != nil {
 			return 0, err
 		}
 		if spec.alreadySatisfied(item) {
@@ -321,7 +325,7 @@ func (s *Service) runPolicyTransition(ctx context.Context, limit int, spec polic
 				}
 				continue
 			}
-			if err := s.withStore(ctx, func(store userstore.Store) error {
+			if err := s.withStore(ctx, func(store postgres.UserOperationsStore) error {
 				return store.CompleteEnforcement(ctx, item, operationID, item.UserVersion)
 			}); err != nil {
 				return 0, err
@@ -350,7 +354,7 @@ func (s *Service) runPolicyTransition(ctx context.Context, limit int, spec polic
 		if parseErr != nil {
 			return 0, parseErr
 		}
-		if err := s.withStore(ctx, func(store userstore.Store) error {
+		if err := s.withStore(ctx, func(store postgres.UserOperationsStore) error {
 			return store.CompleteEnforcement(ctx, item, operationID, item.UserVersion+1)
 		}); err != nil {
 			return 0, err
@@ -362,7 +366,7 @@ func (s *Service) runPolicyTransition(ctx context.Context, limit int, spec polic
 
 func (s *Service) findUserOperation(ctx context.Context, nodeID uuid.UUID, username, key string, kind userstate.MutationKind) (uuid.UUID, bool, error) {
 	var operationID uuid.UUID
-	err := s.withStore(ctx, func(store userstore.Store) (err error) {
+	err := s.withStore(ctx, func(store postgres.UserOperationsStore) (err error) {
 		operationID, err = store.FindUserOperation(ctx, nodeID, username, key, string(kind))
 		return
 	})
@@ -432,10 +436,4 @@ func optionalUUID(id uuid.UUID) *uuid.UUID {
 		return nil
 	}
 	return &id
-}
-
-func rollback(tx database.Tx) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	_ = tx.Rollback(ctx)
 }

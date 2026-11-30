@@ -13,17 +13,16 @@ import (
 	"unicode/utf8"
 
 	agentv1 "github.com/GentleKingson/ocservia/control-plane/gen/proto/ocserv/platform/agent/v1"
-	"github.com/GentleKingson/ocservia/control-plane/internal/database"
+	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	"github.com/GentleKingson/ocservia/control-plane/internal/privdattestation"
 	"github.com/GentleKingson/ocservia/control-plane/internal/semanticpayload"
 	telemetrystore "github.com/GentleKingson/ocservia/control-plane/internal/telemetry/store"
-	userstore "github.com/GentleKingson/ocservia/control-plane/internal/useroperations/store"
 	"github.com/google/uuid"
 	"google.golang.org/protobuf/proto"
 )
 
 // IngestWireTransaction stores telemetry in the transaction that locked node and endpoint trust.
-func (s *Service) IngestWireTransaction(ctx context.Context, tx database.Tx, expectedNodeID uuid.UUID, payload []byte) (bool, error) {
+func (s *Service) IngestWireTransaction(ctx context.Context, tx *postgres.Tx, expectedNodeID uuid.UUID, payload []byte) (bool, error) {
 	batch, err := decodeWire(payload)
 	if err != nil {
 		return false, fmt.Errorf("%w: %v", ErrInvalidTelemetry, err)
@@ -185,18 +184,10 @@ func decodeWire(payload []byte) (Batch, error) {
 	return batch, nil
 }
 
-func (s *Service) ingestTx(ctx context.Context, tx database.Tx, batch Batch, payloadBytes int) (bool, error) {
-	store := telemetrystore.FromTransaction(tx)
-	events := make([]telemetrystore.SecurityEvent, 0, len(batch.Security))
-	for _, e := range batch.Security {
-		events = append(events, telemetrystore.SecurityEvent{ID: e.ID, ObservedAt: e.ObservedAt.UTC(), Severity: e.Severity, Type: e.Type, Detail: e.Detail})
-	}
+func (s *Service) ingestTx(ctx context.Context, tx *postgres.Tx, batch Batch, payloadBytes int) (bool, error) {
+	store := tx.TelemetryStore()
 	snap := batch.Snapshot
-	inserted, updated, err := store.InsertObservation(ctx, batch.ID, batch.NodeID, batch.Sequence, batch.Kind, payloadBytes, telemetrystore.Snapshot{
-		ObservedAt: snap.ObservedAt, BootID: snap.BootID, AgentInstance: snap.AgentInstance,
-		AgentVersion: snap.AgentVersion, OcservVersion: snap.OcservVersion, OSRelease: snap.OSRelease, Architecture: snap.Architecture,
-		Ocserv: snap.Ocserv, System: snap.System, Path: snap.Path, Security: snap.Dropped.Security, Health: snap.Dropped.Health, Aggregate: snap.Dropped.Aggregate, Raw: snap.Dropped.Raw,
-	}, events)
+	inserted, updated, err := store.InsertObservation(ctx, batch.ID, batch.NodeID, batch.Sequence, batch.Kind, payloadBytes, snap, batch.Security)
 	if errors.Is(err, telemetrystore.ErrInvalidJSON) {
 		return false, fmt.Errorf("%w: %v", ErrInvalidTelemetry, err)
 	}
@@ -207,17 +198,8 @@ func (s *Service) ingestTx(ctx context.Context, tx database.Tx, batch Batch, pay
 		return false, nil
 	}
 	if updated {
-		usage := make([]userstore.UsageSample, 0, len(batch.Sessions))
-		for _, session := range batch.Sessions {
-			usage = append(usage, userstore.UsageSample{
-				SessionID: session.ID, Username: session.Username, Connected: session.ConnectedAt, ObservedAt: snap.ObservedAt,
-				RXBytes: session.BytesIn, TXBytes: session.BytesOut, RXMissing: session.BytesInMissing, TXMissing: session.BytesOutMissing,
-				StartEstimated: session.StartEstimated, Generation: session.Generation,
-				VPNIP: session.VPNIP, BootID: snap.BootID, Instance: snap.AgentInstance,
-			})
-		}
-		if err := userstore.RecordUsageTx(ctx, tx, batch.NodeID, usage); err != nil {
-			if errors.Is(err, userstore.ErrInvalidUsageSample) {
+		if err := RecordUsageTx(ctx, tx, batch.NodeID, snap, batch.Sessions); err != nil {
+			if errors.Is(err, ErrInvalidUsageSample) {
 				return false, fmt.Errorf("%w: session usage identity conflict", ErrInvalidTelemetry)
 			}
 			return false, fmt.Errorf("record observed user usage: %w", err)

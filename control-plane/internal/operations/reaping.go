@@ -11,6 +11,7 @@ import (
 
 	agentv1 "github.com/GentleKingson/ocservia/control-plane/gen/proto/ocserv/platform/agent/v1"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database"
+	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	operationstore "github.com/GentleKingson/ocservia/control-plane/internal/operations/store"
 	"google.golang.org/protobuf/proto"
 )
@@ -19,11 +20,11 @@ func (s *Service) Reap(ctx context.Context, maxAttempts int) error {
 	if maxAttempts < 1 {
 		return ErrInvalidRequest
 	}
-	return database.WithinRetry(ctx, s.backend, database.ReadCommitted, func(tx database.Tx) error {
-		if err := operationstore.LockCommandAdmission(ctx, tx); err != nil {
+	return postgres.WithinRetry(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) error {
+		if err := tx.CommandLimitStore().LockAdmission(ctx); err != nil {
 			return fmt.Errorf("serialize dispatch lease reaping: %w", err)
 		}
-		store := operationstore.FromTransaction(tx)
+		store := tx.OperationStore()
 		if err := s.reconcileExpiredSending(ctx, store, maxAttempts); err != nil {
 			return err
 		}
@@ -56,7 +57,7 @@ func recoveryEnvelope(command operationstore.RecoveryCommand) (*agentv1.CommandE
 
 // A sending lease can expire before or after the network write. Its outcome
 // is always Unknown; automatic follow-up may only observe the Agent journal.
-func (s *Service) reconcileExpiredSending(ctx context.Context, store operationstore.Store, maxAttempts int) error {
+func (s *Service) reconcileExpiredSending(ctx context.Context, store postgres.OperationStore, maxAttempts int) error {
 	ids, err := store.ExpiredSendingCommands(ctx, reconciliationBatchLimit)
 	if err != nil || len(ids) == 0 {
 		return err
@@ -112,7 +113,7 @@ func (s *Service) reconcileExpiredSending(ctx context.Context, store operationst
 	return nil
 }
 
-func (s *Service) reconcileExpiredApplies(ctx context.Context, store operationstore.Store) error {
+func (s *Service) reconcileExpiredApplies(ctx context.Context, store postgres.OperationStore) error {
 	commands, err := store.ExpiredApplyCommands(ctx)
 	if err != nil || len(commands) == 0 {
 		return err
@@ -150,7 +151,7 @@ func (s *Service) reconcileExpiredApplies(ctx context.Context, store operationst
 	return nil
 }
 
-func (s *Service) reconcileMissingResults(ctx context.Context, store operationstore.Store) error {
+func (s *Service) reconcileMissingResults(ctx context.Context, store postgres.OperationStore) error {
 	ids, err := store.StaleSentCommands(ctx, commandResultResponseTimeout, reconciliationBatchLimit)
 	if err != nil || len(ids) == 0 {
 		return err
@@ -217,7 +218,7 @@ func (s *Service) reconcileMissingResults(ctx context.Context, store operationst
 	return nil
 }
 
-func (s *Service) continueReconciliations(ctx context.Context, store operationstore.Store) error {
+func (s *Service) continueReconciliations(ctx context.Context, store postgres.OperationStore) error {
 	commands, err := store.StaleReconciliations(ctx, operationstore.ReconciliationAttemptLimit, commandResultResponseTimeout, reconciliationCandidateScanLimit)
 	if err != nil || len(commands) == 0 {
 		return err

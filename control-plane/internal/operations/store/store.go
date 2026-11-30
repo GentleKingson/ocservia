@@ -1,12 +1,10 @@
 package store
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"time"
 
-	"github.com/GentleKingson/ocservia/control-plane/internal/database"
 	"github.com/google/uuid"
 )
 
@@ -192,87 +190,4 @@ type UpgradeTransition struct {
 	State, OperationState, CommandState string
 	GenericTerminal                     bool
 	At                                  time.Time
-}
-
-type Store interface {
-	DispatchCandidates(context.Context, int, int, time.Time) ([]Dispatch, error)
-	ClaimDispatch(context.Context, Dispatch, uuid.UUID, time.Time, time.Time) (bool, error)
-	LockDispatchOutbox(context.Context, Dispatch) error
-	DispatchStatus(context.Context, Dispatch) (DispatchStatus, error)
-	CompletedDispatch(context.Context, Dispatch) (DispatchStatus, error)
-	PublishDispatch(context.Context, Dispatch, time.Time) error
-	RecordDispatched(context.Context, Dispatch, bool, time.Time) error
-	CloseDispatch(context.Context, Dispatch, time.Time) error
-	FailDispatch(context.Context, Dispatch, string, time.Time) error
-	QueueMetrics(ctx context.Context, workspaceID uuid.UUID, all bool) (QueueMetrics, error)
-	ReconnectAuthority(context.Context, uuid.UUID, uuid.UUID, int64) error
-	AmbiguousDispatches(context.Context, uuid.UUID, int) ([]uuid.UUID, error)
-	LockAmbiguousDispatch(context.Context, uuid.UUID, uuid.UUID) (AmbiguousDispatch, error)
-	UpgradeSchedulingAcked(context.Context, uuid.UUID) (bool, error)
-	MarkRecoveryProjection(context.Context, RecoveryProjection) error
-	ScheduleReconnectRecovery(context.Context, uuid.UUID, uuid.UUID, []byte, time.Time, time.Time) error
-	RecoveryClock(context.Context) (time.Time, error)
-	ExpiredApplyCommands(context.Context) ([]RecoveryCommand, error)
-	ReconcileExpiredApply(context.Context, RecoveryUpdate) error
-	ExpiredSendingCommands(context.Context, int) ([]uuid.UUID, error)
-	LockExpiredSendingCommand(context.Context, uuid.UUID) (RecoveryCommand, error)
-	ReconcileExpiredSending(context.Context, RecoveryUpdate) (bool, error)
-	StaleSentCommands(context.Context, time.Duration, int) ([]uuid.UUID, error)
-	LockStaleSentCommand(context.Context, uuid.UUID, time.Duration) (RecoveryCommand, error)
-	ReconcileMissingResult(context.Context, RecoveryUpdate) (bool, error)
-	StaleReconciliations(context.Context, int, time.Duration, int) ([]RecoveryCommand, error)
-	ContinueReconciliation(context.Context, RecoveryUpdate) (bool, error)
-	DeleteExpiredLeases(context.Context) error
-	Rollout(context.Context, uuid.UUID, bool) (Rollout, error)
-	Rollouts(context.Context, uuid.UUID, int) ([]Rollout, error)
-	RolloutNodes(context.Context, uuid.UUID) ([]RolloutNode, error)
-	RolloutWorkspace(context.Context, uuid.UUID) (uuid.UUID, error)
-	FindRollout(context.Context, uuid.UUID, string) (uuid.UUID, []byte, error)
-	LockRolloutIntent(context.Context, uuid.UUID, string) error
-	InsertRollout(context.Context, PendingRollout) error
-	InsertRolloutNode(context.Context, uuid.UUID, RolloutNode, time.Time) error
-	ResumeRollout(context.Context, uuid.UUID, int, time.Time) (int64, error)
-	ActiveRollouts(context.Context, int) ([]uuid.UUID, error)
-	SetRolloutState(context.Context, uuid.UUID, string, string, time.Time) error
-	SetRolloutBatch(context.Context, uuid.UUID, int, time.Time) error
-	TerminalRolloutNodes(context.Context, uuid.UUID) ([]RolloutTerminalNode, error)
-	SetRolloutNodeOutcome(context.Context, uuid.UUID, uuid.UUID, string, string, time.Time) (bool, error)
-	RolloutNodeVersion(context.Context, uuid.UUID) (int64, error)
-	ClaimRolloutNode(context.Context, uuid.UUID, RolloutNode, time.Time, time.Time) (bool, error)
-	SkipRolloutNode(context.Context, uuid.UUID, RolloutNode, string, time.Time) (bool, error)
-	AttachRolloutOperation(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, string, time.Time) error
-	LockRolloutNode(context.Context, uuid.UUID, uuid.UUID) (RolloutNode, error)
-	ReleaseRolloutClaim(context.Context, uuid.UUID, uuid.UUID, time.Time) error
-	LockNode(context.Context, uuid.UUID) (NodeState, error)
-	HasCapability(context.Context, uuid.UUID, string) (bool, error)
-	AttestationReady(context.Context, uuid.UUID) (bool, error)
-	HasSession(context.Context, uuid.UUID, string, string) (bool, error)
-	HasIPBan(context.Context, uuid.UUID, string) (bool, error)
-	LockRolloutClaim(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) (RolloutClaim, error)
-	UpgradeNode(context.Context, uuid.UUID) (uuid.UUID, string, string, error)
-	LockAgentObservation(context.Context, uuid.UUID) (AgentObservation, error)
-	LockUpgradeCapability(context.Context, uuid.UUID) (bool, error)
-	HasActiveUpgrade(context.Context, uuid.UUID) (bool, error)
-	RolloutObservation(context.Context, uuid.UUID, uuid.UUID) (RolloutObservation, error)
-	InsertUpgrade(context.Context, PendingUpgrade) error
-	PendingUpgrades(context.Context, int) ([]ScheduledUpgrade, error)
-	// ErrNotFound from either transition requires rollback before treating
-	// the lost state fence as a no-op.
-	UpgradeTerminal(context.Context, UpgradeTransition) error
-	UpgradeProgress(context.Context, UpgradeTransition) error
-	InsertIntent(context.Context, QueuedIntent) error
-	EnqueueCommand(context.Context, QueuedCommand) error
-	ExpireQueued(context.Context) error
-	SupersedePending(context.Context, uuid.UUID, string, time.Time) error
-	Get(context.Context, uuid.UUID) (Operation, error)
-	OperationState(context.Context, uuid.UUID) (string, error)
-	ListInWorkspace(context.Context, uuid.UUID, uuid.UUID, int, bool) ([]Operation, error)
-	SummaryInWorkspace(context.Context, uuid.UUID) (Summary, error)
-	FindIdempotent(context.Context, uuid.UUID, string) (Operation, []byte, error)
-	Events(context.Context, uuid.UUID, uuid.UUID, int) ([]Event, error)
-	EventSequence(context.Context, uuid.UUID, uuid.UUID) (int64, error)
-}
-
-func FromTransaction(tx database.Tx) Store {
-	return database.Must[interface{ OperationStore() Store }](tx).OperationStore()
 }

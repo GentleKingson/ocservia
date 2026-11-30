@@ -9,6 +9,7 @@ import (
 	agentv1 "github.com/GentleKingson/ocservia/control-plane/gen/proto/ocserv/platform/agent/v1"
 	"github.com/GentleKingson/ocservia/control-plane/internal/audit"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database"
+	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	devsimstore "github.com/GentleKingson/ocservia/control-plane/internal/devsim/store"
 	"github.com/GentleKingson/ocservia/control-plane/internal/operations"
 	tracecontext "github.com/GentleKingson/ocservia/control-plane/internal/platform/telemetry"
@@ -35,11 +36,11 @@ type SimulationScenario struct {
 type SimulationJob = devsimstore.SimulationJob
 
 type Service struct {
-	backend database.Backend
+	backend postgres.Database
 	now     func() time.Time
 }
 
-func New(backend database.Backend) *Service {
+func New(backend postgres.Database) *Service {
 	return &Service{backend: backend, now: func() time.Time { return time.Now().UTC() }}
 }
 
@@ -66,8 +67,8 @@ func (s *Service) CreateSimulation(ctx context.Context, scenario SimulationScena
 	// A simulator endpoint is a 16-byte namespace followed by the node UUID.
 	// Keep the encoding in sync with transportd-stub.
 	endpoint := append([]byte("ocservia-devsim/"), node[:]...)
-	err = database.Within(ctx, s.backend, database.ReadCommitted, func(tx database.Tx) error {
-		store := devsimstore.FromTransaction(tx)
+	err = postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) error {
+		store := tx.DevSimStore()
 		workspace, err = store.EnsureWorkspace(ctx, workspace, workspaceSlug, now)
 		if err != nil {
 			return fmt.Errorf("ensure simulator workspace: %w", err)
@@ -86,8 +87,8 @@ func (s *Service) CreateSimulation(ctx context.Context, scenario SimulationScena
 
 func (s *Service) ClaimSimulationJobs(ctx context.Context, limit int) ([]SimulationJob, error) {
 	var jobs []SimulationJob
-	err := database.Within(ctx, s.backend, database.ReadCommitted, func(tx database.Tx) (err error) {
-		jobs, err = devsimstore.FromTransaction(tx).ClaimSimulationJobs(ctx, limit)
+	err := postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) (err error) {
+		jobs, err = tx.DevSimStore().ClaimSimulationJobs(ctx, limit)
 		return err
 	})
 	if err != nil {
@@ -97,8 +98,8 @@ func (s *Service) ClaimSimulationJobs(ctx context.Context, limit int) ([]Simulat
 }
 
 func (s *Service) ExpireSimulationJobs(ctx context.Context) error {
-	err := database.Within(ctx, s.backend, database.ReadCommitted, func(tx database.Tx) error {
-		return devsimstore.FromTransaction(tx).ExpireSimulationJobs(ctx)
+	err := postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) error {
+		return tx.DevSimStore().ExpireSimulationJobs(ctx)
 	})
 	if err != nil {
 		return fmt.Errorf("expire simulator jobs: %w", err)
@@ -107,8 +108,8 @@ func (s *Service) ExpireSimulationJobs(ctx context.Context) error {
 }
 
 func (s *Service) MarkSimulationDispatchStarted(ctx context.Context, id uuid.UUID) error {
-	return database.Within(ctx, s.backend, database.ReadCommitted, func(tx database.Tx) error {
-		changed, err := devsimstore.FromTransaction(tx).MarkSimulationDispatchStarted(ctx, id)
+	return postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) error {
+		changed, err := tx.DevSimStore().MarkSimulationDispatchStarted(ctx, id)
 		if err != nil {
 			return fmt.Errorf("mark simulator dispatch started: %w", err)
 		}
@@ -123,8 +124,8 @@ func (s *Service) MarkSimulationDispatchError(ctx context.Context, id uuid.UUID,
 	if len(message) > 512 {
 		message = message[:512]
 	}
-	err := database.Within(ctx, s.backend, database.ReadCommitted, func(tx database.Tx) error {
-		return devsimstore.FromTransaction(tx).MarkSimulationDispatchError(ctx, id, message)
+	err := postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) error {
+		return tx.DevSimStore().MarkSimulationDispatchError(ctx, id, message)
 	})
 	if err != nil {
 		return fmt.Errorf("record simulator dispatch error: %w", err)
@@ -132,7 +133,7 @@ func (s *Service) MarkSimulationDispatchError(ctx context.Context, id uuid.UUID,
 	return nil
 }
 
-func (s *Service) HandleIngress(ctx context.Context, tx database.Tx, nodeID uuid.UUID, eventType, traceparent string, occurredAt time.Time) error {
+func (s *Service) HandleIngress(ctx context.Context, tx *postgres.Tx, nodeID uuid.UUID, eventType, traceparent string, occurredAt time.Time) error {
 	if eventType == "telemetry" || eventType == "path_changed" || eventType == "command_result" {
 		return nil
 	}
@@ -145,16 +146,16 @@ func (s *Service) HandleIngress(ctx context.Context, tx database.Tx, nodeID uuid
 	case "disconnected":
 		operationState = "unknown"
 	}
-	if err := devsimstore.FromTransaction(tx).SimulationOutcome(ctx, nodeID, operationState, traceparent, eventType == "disconnected", occurredAt); err != nil {
+	if err := tx.DevSimStore().SimulationOutcome(ctx, nodeID, operationState, traceparent, eventType == "disconnected", occurredAt); err != nil {
 		return fmt.Errorf("update operation from transport event: %w", err)
 	}
 	return nil
 }
 
-func (s *Service) PrepareEventGap(ctx context.Context, readConnection transportclient.NodeConnectionReader) (func(context.Context, database.Tx) error, error) {
+func (s *Service) PrepareEventGap(ctx context.Context, readConnection transportclient.NodeConnectionReader) (func(context.Context, *postgres.Tx) error, error) {
 	var candidates []devsimstore.GapNode
-	err := database.Within(ctx, s.backend, database.ReadCommitted, func(tx database.Tx) (err error) {
-		candidates, err = devsimstore.FromTransaction(tx).GapNodes(ctx, workspaceSlug)
+	err := postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) (err error) {
+		candidates, err = tx.DevSimStore().GapNodes(ctx, workspaceSlug)
 		return err
 	})
 	if err != nil {
@@ -171,8 +172,8 @@ func (s *Service) PrepareEventGap(ctx context.Context, readConnection transportc
 			disconnected = append(disconnected, node)
 		}
 	}
-	return func(ctx context.Context, tx database.Tx) error {
-		store := devsimstore.FromTransaction(tx)
+	return func(ctx context.Context, tx *postgres.Tx) error {
+		store := tx.DevSimStore()
 		if err := store.UnknownDispatched(ctx); err != nil {
 			return fmt.Errorf("mark operations unknown after transport event gap: %w", err)
 		}

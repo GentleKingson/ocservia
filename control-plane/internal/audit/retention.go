@@ -8,8 +8,8 @@ import (
 	"errors"
 	"time"
 
-	"github.com/GentleKingson/ocservia/control-plane/internal/audit/auditstore"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database"
+	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	"github.com/google/uuid"
 )
 
@@ -54,8 +54,8 @@ func (m *Manager) CompactDetails(ctx context.Context, days int) error {
 	if days < 90 || days > 2555 {
 		return errors.New("audit retention must be 90–2555 days")
 	}
-	return database.Within(ctx, m.backend, database.ReadCommitted, func(tx database.Tx) error {
-		store := auditstore.Of(tx)
+	return postgres.Within(ctx, m.backend, database.ReadCommitted, func(tx *postgres.Tx) error {
+		store := tx.AuditStore()
 		now, err := store.Clock(ctx)
 		if err != nil {
 			return err

@@ -12,6 +12,7 @@ import (
 	transportv1 "github.com/GentleKingson/ocservia/control-plane/gen/proto/ocserv/platform/transport/v1"
 	"github.com/GentleKingson/ocservia/control-plane/internal/connectionowner"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database"
+	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	"github.com/GentleKingson/ocservia/control-plane/internal/operations"
 	tracecontext "github.com/GentleKingson/ocservia/control-plane/internal/platform/telemetry"
 	"github.com/GentleKingson/ocservia/control-plane/internal/telemetry"
@@ -25,8 +26,8 @@ import (
 
 func (s *Service) LastEventID(ctx context.Context) ([]byte, error) {
 	var id uuid.UUID
-	err := database.Within(ctx, s.backend, database.ReadCommitted, func(tx database.Tx) (err error) {
-		id, err = transportstore.Ingress(tx).LastEventID(ctx)
+	err := postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) (err error) {
+		id, err = tx.TransportIngressStore().LastEventID(ctx)
 		return err
 	})
 	if errors.Is(err, database.ErrNotFound) {
@@ -50,8 +51,8 @@ func (s *Service) Ingest(ctx context.Context, event *transportv1.TransportEvent)
 	if err != nil || nodeID.Version() != 7 {
 		return errors.New("transport node_id must be UUIDv7")
 	}
-	return database.Within(ctx, s.backend, database.ReadCommitted, func(tx database.Tx) error {
-		store := transportstore.Ingress(tx)
+	return postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) error {
+		store := tx.TransportIngressStore()
 		if err := store.SaveBusiness(ctx); err != nil {
 			return fmt.Errorf("create transport event savepoint: %w", err)
 		}
@@ -98,8 +99,8 @@ func (s *Service) Ingest(ctx context.Context, event *transportv1.TransportEvent)
 	})
 }
 
-func (s *Service) ingestTransportEventTx(ctx context.Context, tx database.Tx, eventID, nodeID uuid.UUID, event *transportv1.TransportEvent, observedAt time.Time) (uuid.UUID, bool, error) {
-	store := transportstore.Ingress(tx)
+func (s *Service) ingestTransportEventTx(ctx context.Context, tx *postgres.Tx, eventID, nodeID uuid.UUID, event *transportv1.TransportEvent, observedAt time.Time) (uuid.UUID, bool, error) {
+	store := tx.TransportIngressStore()
 	trust, err := store.LockTrust(ctx, nodeID, event.GetEndpointId())
 	if errors.Is(err, database.ErrNotFound) {
 		return uuid.Nil, false, invalidEvent("node_endpoint_not_active", "transport event node and EndpointID are not authoritatively active")
@@ -185,7 +186,7 @@ func (s *Service) ingestTransportEventTx(ctx context.Context, tx database.Tx, ev
 	return workspaceID, true, nil
 }
 
-func quarantineTransportEvent(ctx context.Context, store transportstore.IngressStore, eventID, nodeID uuid.UUID, event *transportv1.TransportEvent, workspaceID uuid.UUID, observedAt time.Time, failure *permanentInvalidEvent) error {
+func quarantineTransportEvent(ctx context.Context, store postgres.TransportIngressStore, eventID, nodeID uuid.UUID, event *transportv1.TransportEvent, workspaceID uuid.UUID, observedAt time.Time, failure *permanentInvalidEvent) error {
 	payloadHash := sha256.Sum256(event.GetPayload())
 	at := observedAt.UTC()
 	v := transportstore.Quarantine{EventID: eventID, NodeID: nodeID, Type: int32(event.GetType()), PayloadHash: payloadHash[:], ReasonCode: failure.reasonCode, ReasonDetail: failure.detail, At: at}
@@ -221,7 +222,7 @@ func quarantineTransportEvent(ctx context.Context, store transportstore.IngressS
 	}
 	return store.AdvanceCursor(ctx, eventID, at)
 }
-func advanceTransportCursor(ctx context.Context, store transportstore.IngressStore, eventID uuid.UUID, observedAt time.Time) error {
+func advanceTransportCursor(ctx context.Context, store postgres.TransportIngressStore, eventID uuid.UUID, observedAt time.Time) error {
 	if err := store.AdvanceCursor(ctx, eventID, observedAt.UTC()); err != nil {
 		return fmt.Errorf("advance durable transport cursor: %w", err)
 	}

@@ -301,8 +301,8 @@ func (s *Server) revalidateEventStream(ctx context.Context, request *http.Reques
 	if err != nil || current.IdentityID != expected.IdentityID || current.SessionID != expected.SessionID {
 		return false
 	}
-	_, err = s.authorizeRoute(copy, current)
-	return err == nil
+	scope, err := s.authorizeRoute(copy, current)
+	return err == nil && scope.workspace == workspace(request)
 }
 
 func (s *Server) writeStreamAdmissionError(w http.ResponseWriter, r *http.Request, config eventstream.Config, err error) {

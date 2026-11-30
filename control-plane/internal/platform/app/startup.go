@@ -9,8 +9,8 @@ import (
 
 	"github.com/GentleKingson/ocservia/control-plane/internal/audit"
 	"github.com/GentleKingson/ocservia/control-plane/internal/auth"
-	"github.com/GentleKingson/ocservia/control-plane/internal/database"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database/connection"
+	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	"github.com/GentleKingson/ocservia/control-plane/internal/platform/config"
 	"github.com/google/uuid"
 )
@@ -163,7 +163,7 @@ func runTelemetryRetentionSchedule(ctx context.Context, interval, retryInterval 
 	}
 }
 
-func newAuditManager(backend database.Backend, cfg config.Config) (*audit.Manager, error) {
+func newAuditManager(backend postgres.Database, cfg config.Config) (*audit.Manager, error) {
 	if len(cfg.AuditEventKey) == 0 {
 		return audit.NewManager(backend, cfg.AuditCheckpointKey), nil
 	}

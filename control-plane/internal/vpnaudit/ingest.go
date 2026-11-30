@@ -13,6 +13,7 @@ import (
 	agent "github.com/GentleKingson/ocservia/control-plane/gen/proto/ocserv/platform/agent/v1"
 	wire "github.com/GentleKingson/ocservia/control-plane/gen/proto/ocserv/platform/transport/v1"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database"
+	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	"github.com/google/uuid"
 )
 
@@ -53,13 +54,7 @@ func valid(r *agent.VpnAuditRecord, now time.Time) bool {
 	return false
 }
 
-type Store interface {
-	LockAuditTrust(context.Context, uuid.UUID, []byte) (string, string, error)
-	CheckAuditFence(context.Context, []byte, []byte, int64) error
-	SaveAuditRecord(context.Context, uuid.UUID, *agent.VpnAuditRecord) error
-}
-
-func Ingest(ctx context.Context, backend database.Backend, req *wire.StoreVpnAuditRequest) (*agent.VpnAuditReceipt, error) {
+func Ingest(ctx context.Context, backend postgres.Database, req *wire.StoreVpnAuditRequest) (*agent.VpnAuditReceipt, error) {
 	node, err := uuid.FromBytes(req.GetNodeId())
 	records := req.GetBatch().GetRecords()
 	if err != nil || node == uuid.Nil || len(req.EndpointId) != 32 || len(req.ConnectionId) != 16 || req.SessionEpoch == 0 || req.SessionEpoch > math.MaxInt64 || len(records) == 0 || len(records) > 32 {
@@ -73,20 +68,19 @@ func Ingest(ctx context.Context, backend database.Backend, req *wire.StoreVpnAud
 		}
 		receipt.EventIds = append(receipt.EventIds, r.EventId)
 	}
-	err = database.Within(ctx, backend, database.ReadCommitted, func(tx database.Tx) error {
-		store := database.Must[Store](tx)
-		endpointState, nodeStatus, e := store.LockAuditTrust(ctx, node, req.EndpointId)
+	err = postgres.Within(ctx, backend, database.ReadCommitted, func(tx *postgres.Tx) error {
+		endpointState, nodeStatus, e := tx.LockAuditTrust(ctx, node, req.EndpointId)
 		if e != nil {
 			return e
 		}
 		if endpointState != "active" || (nodeStatus != "active" && nodeStatus != "offline") {
 			return ErrInactive
 		}
-		if e = store.CheckAuditFence(ctx, req.NodeId, req.ConnectionId, int64(req.SessionEpoch)); e != nil {
+		if e = tx.CheckAuditFence(ctx, req.NodeId, req.ConnectionId, int64(req.SessionEpoch)); e != nil {
 			return e
 		}
 		for _, r := range records {
-			if e = store.SaveAuditRecord(ctx, node, r); e != nil {
+			if e = tx.SaveAuditRecord(ctx, node, r); e != nil {
 				return e
 			}
 		}

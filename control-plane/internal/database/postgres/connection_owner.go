@@ -6,13 +6,18 @@ import (
 	"errors"
 	"math"
 
-	"github.com/GentleKingson/ocservia/control-plane/internal/connectionowner"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database"
 )
 
-type connectionOwnerStore struct{ *transaction }
+type OwnerState struct {
+	ConnectionID [16]byte
+	Epoch        int64
+	Active       bool
+}
 
-func (t *transaction) ConnectionOwnerStore() connectionowner.Store { return connectionOwnerStore{t} }
+type ConnectionOwnerStore struct{ store }
+
+func (t *Tx) ConnectionOwnerStore() ConnectionOwnerStore { return ConnectionOwnerStore{t.store} }
 
 func assertConnectionOwner(ctx context.Context, s store, node, connection []byte, epoch int64) error {
 	var one int
@@ -20,7 +25,7 @@ func assertConnectionOwner(ctx context.Context, s store, node, connection []byte
 		node, connection, epoch).Scan(&one)
 }
 
-func (s connectionOwnerStore) Acquire(ctx context.Context, nodeID, connectionID [16]byte) (int64, error) {
+func (s ConnectionOwnerStore) Acquire(ctx context.Context, nodeID, connectionID [16]byte) (int64, error) {
 	if _, err := s.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, "connection-owner:"+hex.EncodeToString(nodeID[:])); err != nil {
 		return 0, err
 	}
@@ -46,7 +51,7 @@ func (s connectionOwnerStore) Acquire(ctx context.Context, nodeID, connectionID 
 	return next, err
 }
 
-func (s connectionOwnerStore) Release(ctx context.Context, nodeID, connectionID [16]byte, epoch int64) error {
+func (s ConnectionOwnerStore) Release(ctx context.Context, nodeID, connectionID [16]byte, epoch int64) error {
 	n, err := s.Exec(ctx, `UPDATE connection_owner_fencing SET active=false,updated_at=now() WHERE node_id=$1 AND connection_id=$2 AND session_epoch=$3 AND active=true`,
 		nodeID[:], connectionID[:], epoch)
 	if err == nil && n != 1 {
@@ -55,11 +60,11 @@ func (s connectionOwnerStore) Release(ctx context.Context, nodeID, connectionID 
 	return err
 }
 
-func (s connectionOwnerStore) Assert(ctx context.Context, nodeID, connectionID [16]byte, epoch int64) error {
+func (s ConnectionOwnerStore) Assert(ctx context.Context, nodeID, connectionID [16]byte, epoch int64) error {
 	return assertConnectionOwner(ctx, s.store, nodeID[:], connectionID[:], epoch)
 }
 
-func (s connectionOwnerStore) Read(ctx context.Context, nodeID [16]byte) (v connectionowner.OwnerState, err error) {
+func (s ConnectionOwnerStore) Read(ctx context.Context, nodeID [16]byte) (v OwnerState, err error) {
 	var connection []byte
 	err = s.QueryRow(ctx, `SELECT connection_id,session_epoch,active FROM connection_owner_fencing WHERE node_id=$1`, nodeID[:]).
 		Scan(&connection, &v.Epoch, &v.Active)

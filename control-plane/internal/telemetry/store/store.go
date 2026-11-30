@@ -2,12 +2,11 @@
 package store
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"time"
 
-	"github.com/GentleKingson/ocservia/control-plane/internal/database"
+	agentv1 "github.com/GentleKingson/ocservia/control-plane/gen/proto/ocserv/platform/agent/v1"
 	"github.com/google/uuid"
 )
 
@@ -47,12 +46,36 @@ type IPBan struct {
 }
 
 type Snapshot struct {
-	ObservedAt                                           time.Time
-	BootID                                               string
-	AgentInstance                                        uuid.UUID
-	AgentVersion, OcservVersion, OSRelease, Architecture string
-	Ocserv, System, Path                                 json.RawMessage
-	Security, Health, Aggregate, Raw                     uint64
+	ObservedAt     time.Time       `json:"observed_at"`
+	BootID         string          `json:"boot_id"`
+	AgentInstance  uuid.UUID       `json:"agent_instance_id"`
+	AgentVersion   string          `json:"agent_version"`
+	OcservVersion  string          `json:"ocserv_version"`
+	OSRelease      string          `json:"os_release"`
+	Architecture   string          `json:"architecture,omitempty"`
+	Ocserv         json.RawMessage `json:"ocserv"`
+	System         json.RawMessage `json:"system"`
+	Path           json.RawMessage `json:"path"`
+	Dropped        DropCounters    `json:"dropped"`
+	UpgradeResults []UpgradeResult `json:"upgrade_results,omitempty"`
+}
+
+// UpgradeResult is one bounded durable local upgrader outcome reported
+// read-only by the Agent through its heartbeat.
+type UpgradeResult struct {
+	OperationID   uuid.UUID                        `json:"operation_id"`
+	State         agentv1.AgentUpgradeOutcomeState `json:"state"`
+	TargetVersion string                           `json:"target_version"`
+	CompletedAt   time.Time                        `json:"completed_at"`
+	Detail        string                           `json:"detail,omitempty"`
+	Proof         *agentv1.AgentUpgradeResultProof `json:"privileged_result_proof,omitempty"`
+}
+
+type DropCounters struct {
+	Security  uint64 `json:"security"`
+	Health    uint64 `json:"health"`
+	Aggregate uint64 `json:"aggregate"`
+	Raw       uint64 `json:"raw"`
 }
 
 type Session struct {
@@ -131,33 +154,4 @@ type FleetSummary struct {
 	SessionCount int64  `json:"session_count"`
 	Observed     int    `json:"observed"`
 	LastKnown    *int64 `json:"last_known,omitempty"`
-}
-
-type Store interface {
-	Nodes(context.Context, uuid.UUID, NodeQuery, time.Time) ([]Node, error)
-	AgentVersions(context.Context, uuid.UUID) ([]string, error)
-	FleetSummary(context.Context, uuid.UUID, time.Time) (FleetSummary, error)
-	Node(context.Context, uuid.UUID) (Node, error)
-	Sessions(context.Context, uuid.UUID, SessionQuery) ([]ReadSession, error)
-	IPBans(context.Context, uuid.UUID, string, string, int) ([]IPBan, error)
-
-	InsertObservation(context.Context, uuid.UUID, uuid.UUID, uint64, string, int, Snapshot, []SecurityEvent) (inserted, updated bool, err error)
-	ReplaceSessions(context.Context, uuid.UUID, time.Time, []Session) error
-	ReplaceIPBans(context.Context, uuid.UUID, time.Time, []IPBan) error
-	ReplaceUsers(context.Context, uuid.UUID, time.Time, []User) error
-	Activate(context.Context, uuid.UUID, time.Time) error
-	LockOfflineCandidates(context.Context, time.Time) ([]uuid.UUID, error)
-	MarkOffline(context.Context, uuid.UUID, uuid.UUID, time.Time, string) error
-	InsertUpgrade(context.Context, uuid.UUID, Upgrade) error
-
-	InsertHistory(context.Context, uuid.UUID, uuid.UUID, []Sample) error
-	History(context.Context, uuid.UUID, string, string, time.Time, time.Time) ([]Point, error)
-	MaintainHistory(context.Context, time.Time) error
-	EnsureUpcomingPartitions(context.Context) error
-
-	ReplaceGroups(context.Context, uuid.UUID, time.Time, []Group) error
-}
-
-func FromTransaction(tx database.Tx) Store {
-	return database.Must[interface{ TelemetryStore() Store }](tx).TelemetryStore()
 }

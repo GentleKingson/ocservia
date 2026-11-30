@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import AppHeader from "./components/layout/AppHeader.vue";
 import AppSidebar from "./components/layout/AppSidebar.vue";
 import { consumeLoginReturnPath } from "./shared/session";
-import { getWorkspace } from "./api/workspace";
+import { clearWorkspace, getWorkspace } from "./api/workspace";
 import { useReadinessStore } from "./shared/readiness";
 import { useFleetStore } from "./shared/fleet";
 import { reloadableNavigation } from "./shared/routes";
@@ -40,16 +40,24 @@ onMounted(async () => {
   await router.isReady();
   stopLoginWatch = watch(
     isLogin,
-    async (login) => {
+    async (login, _, onCleanup) => {
       foregroundRefresh.stop();
       if (login) {
         fleet.disconnect();
+        clearWorkspace();
+        workspace.value = undefined;
         authenticated.value = false;
         return;
       }
+      const lifecycle = new AbortController();
+      onCleanup(() => {
+        lifecycle.abort();
+      });
       foregroundRefresh.start();
       try {
-        workspace.value = await getWorkspace();
+        const selected = await getWorkspace();
+        if (lifecycle.signal.aborted) return;
+        workspace.value = selected;
         authenticated.value = true;
         const returnTo = consumeLoginReturnPath();
         if (returnTo && returnTo !== router.currentRoute.value.fullPath) {
@@ -58,7 +66,10 @@ onMounted(async () => {
       } catch (cause) {
         // The centralized API handler opens the unified login page on 401;
         // other failures still show the shell so pages report their errors.
-        if (!(cause instanceof ResponseError && cause.response.status === 401))
+        if (
+          !lifecycle.signal.aborted &&
+          !(cause instanceof ResponseError && cause.response.status === 401)
+        )
           authenticated.value = true;
       }
     },

@@ -8,7 +8,6 @@ export function createNodeBootstrapToken(
 ) {
   return read(
     client.POST("/node-bootstrap-tokens", {
-      params: { header: { "X-Workspace-ID": workspaceId } },
       body: {
         workspace_id: workspaceId,
         installation: true,

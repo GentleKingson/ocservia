@@ -16,8 +16,8 @@ import (
 	"github.com/GentleKingson/ocservia/control-plane/internal/canonicalcbor"
 	"github.com/GentleKingson/ocservia/control-plane/internal/commandauth"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database"
+	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	"github.com/GentleKingson/ocservia/control-plane/internal/operations"
-	operationdata "github.com/GentleKingson/ocservia/control-plane/internal/operations/store"
 	tracecontext "github.com/GentleKingson/ocservia/control-plane/internal/platform/telemetry"
 	userstore "github.com/GentleKingson/ocservia/control-plane/internal/userstate/store"
 	"github.com/google/uuid"
@@ -33,7 +33,7 @@ var (
 	ErrNodeUnavailable     = errors.New("node is unavailable")
 	ErrCapabilityMissing   = operations.ErrCapabilityMissing
 	ErrIdempotencyConflict = operations.ErrIdempotencyConflict
-	ErrBacklogExceeded     = operationdata.ErrBacklogExceeded
+	ErrBacklogExceeded     = operations.ErrBacklogExceeded
 )
 
 var namePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
@@ -68,31 +68,20 @@ type SealedSecret struct {
 }
 
 type ResourceState struct {
-	Kind                 string        `json:"kind"`
-	Name                 string        `json:"name"`
-	DesiredEnabled       *bool         `json:"desired_enabled,omitempty"`
-	ObservedEnabled      *bool         `json:"observed_enabled,omitempty"`
-	DesiredMembers       []string      `json:"desired_members,omitempty"`
-	ObservedMembers      []string      `json:"observed_members,omitempty"`
-	DesiredVersion       *int64        `json:"desired_version,omitempty"`
-	DesiredRevision      *int64        `json:"desired_revision,omitempty"`
-	ObservedRevision     *int64        `json:"observed_revision,omitempty"`
+	userstore.Resource
 	Convergence          string        `json:"convergence"`
-	OperationID          *string       `json:"operation_id,omitempty"`
-	OperationState       *string       `json:"operation_state,omitempty"`
 	RecoveryRequired     bool          `json:"recovery_required"`
 	RecoveryMutationKind *MutationKind `json:"recovery_mutation_kind,omitempty"`
-	ObservedAt           *time.Time    `json:"observed_at,omitempty"`
 }
 
 type Service struct {
-	backend database.Backend
+	backend postgres.Database
 	now     func() time.Time
 	signer  *commandauth.Signer
 	queue   *operations.Service
 }
 
-func NewWithOperations(backend database.Backend, signer *commandauth.Signer, queue *operations.Service) *Service {
+func NewWithOperations(backend postgres.Database, signer *commandauth.Signer, queue *operations.Service) *Service {
 	return &Service{backend: backend, signer: signer, queue: queue, now: func() time.Time { return time.Now().UTC() }}
 }
 
@@ -116,13 +105,13 @@ func (s *Service) mutate(ctx context.Context, request MutationRequest, authorize
 	}
 	request.Members = normalizeMembers(request.Members)
 	digest := requestDigest(request)
-	tx, err := s.backend.Begin(ctx, database.ReadCommitted)
+	tx, err := postgres.Begin(ctx, s.backend, database.ReadCommitted)
 	if err != nil {
 		return operations.Operation{}, false, fmt.Errorf("begin desired state transaction: %w", err)
 	}
-	defer rollback(tx)
-	users := userstore.From(tx)
-	operationStore := operationdata.FromTransaction(tx)
+	defer tx.Cleanup()
+	users := tx.UserStateStore()
+	operationStore := tx.OperationStore()
 	node, err := operationStore.LockNode(ctx, request.NodeID)
 	if errors.Is(err, database.ErrNotFound) {
 		return operations.Operation{}, false, ErrNodeUnavailable
@@ -148,7 +137,7 @@ func (s *Service) mutate(ctx context.Context, request MutationRequest, authorize
 			return operations.Operation{}, false, ErrInvalidRequest
 		}
 	}
-	if existing, err := operations.ReplayTx(ctx, tx, operationStore, workspaceID, request.IdempotencyKey, digest); err != nil || existing.ID != "" {
+	if existing, err := operations.ReplayTx(ctx, tx, workspaceID, request.IdempotencyKey, digest); err != nil || existing.ID != "" {
 		return existing, err == nil, err
 	}
 	if err := operations.RequireAttestation(ctx, operationStore, request.NodeID); err != nil {
@@ -192,7 +181,7 @@ func (s *Service) mutate(ctx context.Context, request MutationRequest, authorize
 		commandExpectedRevision = currentRevision - 1
 	}
 	expiresAt := now.Add(request.TTL)
-	op, err := s.queue.EnqueueTx(ctx, tx, operationStore, operations.QueueIntent{
+	op, err := s.queue.EnqueueTx(ctx, tx, operations.QueueIntent{
 		WorkspaceID: workspaceID, NodeID: request.NodeID, Key: request.IdempotencyKey, RequestID: request.RequestID,
 		Traceparent: request.Traceparent, Digest: digest, Now: now, Expires: expiresAt, Available: now,
 		ExpectedVersion: commandExpectedRevision, ResourceType: &resourceType, ResourceKey: &request.Name,
@@ -213,24 +202,18 @@ func (s *Service) mutate(ctx context.Context, request MutationRequest, authorize
 
 func (s *Service) List(ctx context.Context, nodeID uuid.UUID) ([]ResourceState, error) {
 	result := []ResourceState{}
-	err := database.Within(ctx, s.backend, database.ReadCommitted, func(tx database.Tx) error {
-		rows, err := userstore.From(tx).List(ctx, nodeID)
+	err := postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) error {
+		rows, err := tx.UserStateStore().List(ctx, nodeID)
 		if err != nil {
 			return fmt.Errorf("list desired observed state: %w", err)
 		}
-		for _, v := range rows {
-			item := ResourceState{Kind: v.Kind, Name: v.Name, DesiredEnabled: v.DesiredEnabled, ObservedEnabled: v.ObservedEnabled,
-				DesiredMembers: v.DesiredMembers, ObservedMembers: v.ObservedMembers,
-				DesiredVersion: v.DesiredVersion, DesiredRevision: v.DesiredRevision, ObservedRevision: v.ObservedRevision,
-				OperationState: v.OperationState,
-				ObservedAt:     v.ObservedAt}
-			if v.OperationID != nil {
-				id := v.OperationID.String()
-				item.OperationID = &id
-			}
-			item.RecoveryRequired, item.RecoveryMutationKind = recoveryMetadata(v.CommandState, v.PayloadType)
-			item.Convergence = convergence(item, v.NodeStatus)
-			result = append(result, item)
+		result = make([]ResourceState, 0, len(rows))
+		for _, row := range rows {
+			required, kind := recoveryMetadata(row.CommandState, row.PayloadType)
+			result = append(result, ResourceState{
+				Resource: row, Convergence: convergence(row),
+				RecoveryRequired: required, RecoveryMutationKind: kind,
+			})
 		}
 		return nil
 	})
@@ -263,7 +246,7 @@ func validateMutation(request MutationRequest) error {
 	return nil
 }
 
-func lockDesired(ctx context.Context, users userstore.Store, request MutationRequest) (int64, int64, error) {
+func lockDesired(ctx context.Context, users postgres.UserStateStore, request MutationRequest) (int64, int64, error) {
 	version, revision, err := users.LockDesired(ctx, request.NodeID, request.Name, request.Kind == GroupApply)
 	if errors.Is(err, database.ErrNotFound) {
 		if request.Kind == UserCreate || request.Kind == GroupApply {
@@ -281,7 +264,7 @@ func resourceTypeFor(kind MutationKind) string {
 	return "user"
 }
 
-func revisionReplacement(ctx context.Context, users userstore.Store, nodeID uuid.UUID, resourceType, resourceKey string, kind MutationKind, currentRevision int64) (bool, error) {
+func revisionReplacement(ctx context.Context, users postgres.UserStateStore, nodeID uuid.UUID, resourceType, resourceKey string, kind MutationKind, currentRevision int64) (bool, error) {
 	if currentRevision == 0 {
 		return false, nil
 	}
@@ -331,7 +314,7 @@ func recoveryMetadata(commandState, payloadType *string) (bool, *MutationKind) {
 	}
 }
 
-func ensureMutationCapacity(ctx context.Context, users userstore.Store, request MutationRequest, creating bool, now time.Time) error {
+func ensureMutationCapacity(ctx context.Context, users postgres.UserStateStore, request MutationRequest, creating bool, now time.Time) error {
 	fresh := now.Add(-90 * time.Second).UTC()
 	if creating {
 		count, err := users.CountResources(ctx, request.NodeID, request.Name, request.Kind == GroupApply, fresh)
@@ -436,12 +419,12 @@ func actionFor(kind MutationKind) string {
 	}
 }
 
-func convergence(item ResourceState, nodeStatus string) string {
+func convergence(item userstore.Resource) string {
 	if item.DesiredVersion == nil {
 		return "drifted"
 	}
 	if item.OperationState != nil && (*item.OperationState == "queued" || *item.OperationState == "dispatched" || *item.OperationState == "accepted" || *item.OperationState == "running") {
-		if nodeStatus == "offline" {
+		if item.NodeStatus == "offline" {
 			return "offline_pending"
 		}
 		return "pending"
@@ -457,7 +440,7 @@ func convergence(item ResourceState, nodeStatus string) string {
 	return "drifted"
 }
 
-func supersedePending(ctx context.Context, users userstore.Store, nodeID uuid.UUID, resourceType, resourceKey string, kind MutationKind, currentRevision int64, at time.Time) (bool, error) {
+func supersedePending(ctx context.Context, users postgres.UserStateStore, nodeID uuid.UUID, resourceType, resourceKey string, kind MutationKind, currentRevision int64, at time.Time) (bool, error) {
 	switch kind {
 	case UserCreate:
 		return false, nil
@@ -473,10 +456,4 @@ func optionalUUID(id uuid.UUID) *uuid.UUID {
 		return nil
 	}
 	return &id
-}
-
-func rollback(tx database.Tx) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	_ = tx.Rollback(ctx)
 }

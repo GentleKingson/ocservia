@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/GentleKingson/ocservia/control-plane/internal/database"
+	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 )
 
 const AttestationCapability = "privd_result_attestation_v1"
@@ -13,13 +14,13 @@ type KeyStateMetric struct {
 	Total int64  `json:"total"`
 }
 
-func KeyStateMetrics(ctx context.Context, backend database.Backend) ([]KeyStateMetric, error) {
+func KeyStateMetrics(ctx context.Context, backend postgres.Database) ([]KeyStateMetric, error) {
 	metrics := []KeyStateMetric{{State: "pending"}, {State: "active"}, {State: "revoked"}}
 	if backend == nil {
 		return metrics, nil
 	}
-	err := database.Within(ctx, backend, database.ReadCommitted, func(tx database.Tx) error {
-		counts, err := StoreFrom(tx).KeyStateCounts(ctx)
+	err := postgres.Within(ctx, backend, database.ReadCommitted, func(tx *postgres.Tx) error {
+		counts, err := tx.PrivdAttestationStore().KeyStateCounts(ctx)
 		if err != nil {
 			return err
 		}

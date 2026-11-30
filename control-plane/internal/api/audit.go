@@ -31,7 +31,7 @@ func (s *Server) listAuditEvents(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, 400, "https://ocservia.dev/problems/invalid-filter", "Invalid audit filter", "Check cursor, search and result")
 		return
 	}
-	items, err := auditstore.Of(s.backend).RecentEvents(r.Context(), workspace(r), cursor, search, result, limit+1)
+	items, err := s.backend.AuditStore().RecentEvents(r.Context(), workspace(r), cursor, search, result, limit+1)
 	if err != nil {
 		writeProblem(w, r, http.StatusServiceUnavailable, "https://ocservia.dev/problems/database-unavailable", "Audit unavailable", "audit records are temporarily unavailable")
 		return
@@ -149,7 +149,7 @@ func (s *Server) listVpnAuditRecords(w http.ResponseWriter, r *http.Request) {
 		unavailable()
 		return
 	}
-	records, err := auditstore.Of(s.backend).VpnAuditRecords(r.Context(), q)
+	records, err := s.backend.AuditStore().VpnAuditRecords(r.Context(), q)
 	if err != nil {
 		unavailable()
 		return

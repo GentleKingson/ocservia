@@ -2,11 +2,9 @@
 package authstore
 
 import (
-	"context"
 	"errors"
 	"time"
 
-	"github.com/GentleKingson/ocservia/control-plane/internal/database"
 	"github.com/google/uuid"
 )
 
@@ -36,53 +34,4 @@ type Workspace struct {
 	Name    string    `json:"name"`
 	Slug    string    `json:"slug"`
 	Version int64     `json:"version"`
-}
-
-type Store interface {
-	InsertCredential(context.Context, uuid.UUID, string, string, time.Time) error
-	LockCredential(context.Context, uuid.UUID, string, string, string) (uuid.UUID, error)
-	InsertSession(context.Context, uuid.UUID, uuid.UUID, time.Time, bool, time.Time) error
-	Session(context.Context, uuid.UUID, uuid.UUID) (Session, error)
-	RevokeSession(context.Context, uuid.UUID, uuid.UUID) error
-	ReserveAttempt(context.Context, string, uuid.UUID, int, time.Duration, time.Duration) (bool, error)
-	FinishAttempt(context.Context, string, uuid.UUID, bool) error
-	ClearAttempt(context.Context, string, uuid.UUID) (bool, error)
-	ActiveLocalUsername(context.Context, uuid.UUID) (string, error)
-	LockActiveSession(context.Context, uuid.UUID, uuid.UUID, bool) error
-	LockPassword(context.Context, uuid.UUID, string, string) error
-	ManagementWorkspace(context.Context) (uuid.UUID, error)
-	LockBootstrapAdmin(context.Context) (identity, workspace uuid.UUID, username string, err error)
-	SetPassword(context.Context, uuid.UUID, string, time.Time) error
-	RevokeIdentitySessions(context.Context, uuid.UUID, time.Time) error
-	BreakGlassUsed(context.Context, []byte) (bool, error)
-	BreakGlassIdentity(context.Context, uuid.UUID, time.Time) (uuid.UUID, error)
-	RecordBreakGlass(context.Context, []byte, uuid.UUID, uuid.UUID, uuid.UUID, time.Time) error
-	Workspaces(context.Context) ([]uuid.UUID, error)
-	AuthorizedWorkspaces(context.Context, uuid.UUID, bool) ([]Workspace, error)
-	LockManagement(context.Context) error
-	WorkspaceExists(context.Context, uuid.UUID) error
-	NodeWorkspace(context.Context, uuid.UUID) (uuid.UUID, error)
-	OperationWorkspace(context.Context, uuid.UUID) (uuid.UUID, error)
-	Initialized(context.Context) (bool, error)
-	BindWorkspaceAdmin(context.Context, uuid.UUID, uuid.UUID, time.Time) error
-	IsWorkspaceAdmin(context.Context, uuid.UUID, uuid.UUID) (bool, error)
-	IsWorkspaceAdminOrBreakGlass(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) (bool, error)
-	InsertBootstrap(context.Context, uuid.UUID, uuid.UUID, time.Time) error
-	DeleteIdentityAttempts(context.Context, uuid.UUID) error
-}
-
-func HasLocalCredential(ctx context.Context, backend database.Backend, id uuid.UUID) (bool, error) {
-	return database.Must[interface {
-		HasLocalCredential(context.Context, uuid.UUID) (bool, error)
-	}](backend).HasLocalCredential(ctx, id)
-}
-
-func ReadCredential(ctx context.Context, backend database.Backend, username string) (Credential, error) {
-	return database.Must[interface {
-		ReadLocalCredential(context.Context, string) (Credential, error)
-	}](backend).ReadLocalCredential(ctx, username)
-}
-
-func From(tx database.Tx) Store {
-	return database.Must[interface{ AuthenticationStore() Store }](tx).AuthenticationStore()
 }

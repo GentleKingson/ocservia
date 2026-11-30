@@ -11,16 +11,16 @@ import (
 	"github.com/google/uuid"
 )
 
-type operationStore struct{ *transaction }
+type OperationStore struct{ store }
 
-func (t *transaction) OperationStore() operationstore.Store { return operationStore{t} }
+func (t *Tx) OperationStore() OperationStore { return OperationStore{t.store} }
 
-func (s operationStore) LockNode(ctx context.Context, id uuid.UUID) (v operationstore.NodeState, err error) {
+func (s OperationStore) LockNode(ctx context.Context, id uuid.UUID) (v operationstore.NodeState, err error) {
 	err = s.QueryRow(ctx, `SELECT workspace_id,version,authorization_revision,status FROM nodes WHERE id=$1 FOR NO KEY UPDATE`, id).Scan(&v.WorkspaceID, &v.Version, &v.AuthorizationRevision, &v.Status)
 	return
 }
 
-func (s operationStore) HasCapability(ctx context.Context, node uuid.UUID, capability string) (v bool, err error) {
+func (s OperationStore) HasCapability(ctx context.Context, node uuid.UUID, capability string) (v bool, err error) {
 	err = s.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM node_capabilities WHERE node_id=$1 AND capability=$2 AND approved=true)`, node, capability).Scan(&v)
 	return
 }
@@ -28,22 +28,22 @@ func (s operationStore) HasCapability(ctx context.Context, node uuid.UUID, capab
 const attestationReadyForNode = `EXISTS(SELECT 1 FROM node_capabilities WHERE node_id=node.id AND capability='privd_result_attestation_v1' AND approved=true)
 	AND EXISTS(SELECT 1 FROM node_privd_attestation_keys WHERE node_id=node.id AND state='active' AND (valid_until IS NULL OR valid_until>now()))`
 
-func (s operationStore) AttestationReady(ctx context.Context, node uuid.UUID) (v bool, err error) {
+func (s OperationStore) AttestationReady(ctx context.Context, node uuid.UUID) (v bool, err error) {
 	err = s.QueryRow(ctx, `SELECT `+attestationReadyForNode+` FROM (VALUES ($1::uuid)) AS node(id)`, node).Scan(&v)
 	return
 }
 
-func (s operationStore) HasSession(ctx context.Context, node uuid.UUID, session, boot string) (v bool, err error) {
+func (s OperationStore) HasSession(ctx context.Context, node uuid.UUID, session, boot string) (v bool, err error) {
 	err = s.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM node_sessions s JOIN node_observed_snapshots o ON o.node_id=s.node_id WHERE s.node_id=$1 AND s.session_id=$2 AND o.boot_id=$3)`, node, session, boot).Scan(&v)
 	return
 }
 
-func (s operationStore) HasIPBan(ctx context.Context, node uuid.UUID, ip string) (v bool, err error) {
+func (s OperationStore) HasIPBan(ctx context.Context, node uuid.UUID, ip string) (v bool, err error) {
 	err = s.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM node_ip_bans WHERE node_id=$1 AND ip=$2::inet)`, node, ip).Scan(&v)
 	return
 }
 
-func (s operationStore) QueueMetrics(ctx context.Context, workspaceID uuid.UUID, all bool) (v operationstore.QueueMetrics, err error) {
+func (s OperationStore) QueueMetrics(ctx context.Context, workspaceID uuid.UUID, all bool) (v operationstore.QueueMetrics, err error) {
 	if all {
 		err = s.QueryRow(ctx, `SELECT count(*),COALESCE(extract(epoch FROM now()-min(o.created_at)),0),
 			(SELECT count(*) FROM commands WHERE state='queued'),
@@ -64,7 +64,7 @@ func (s operationStore) QueueMetrics(ctx context.Context, workspaceID uuid.UUID,
 	return
 }
 
-func (s operationStore) ExpireQueued(ctx context.Context) error {
+func (s OperationStore) ExpireQueued(ctx context.Context) error {
 	// A leased command has an uncertain dispatch outcome. Only reconciliation
 	// may resolve it, even when its execution deadline has already elapsed.
 	commands, err := collectColumn[uuid.UUID](ctx, s.store, `SELECT c.id FROM commands c
@@ -118,16 +118,16 @@ func scanOperation(row interface{ Scan(...any) error }, hash *[]byte) (v operati
 	return
 }
 
-func (s operationStore) Get(ctx context.Context, id uuid.UUID) (operationstore.Operation, error) {
+func (s OperationStore) Get(ctx context.Context, id uuid.UUID) (operationstore.Operation, error) {
 	return scanOperation(s.QueryRow(ctx, `SELECT `+operationColumns+operationJoins+` WHERE o.id=$1`, id), nil)
 }
 
-func (s operationStore) OperationState(ctx context.Context, id uuid.UUID) (state string, err error) {
+func (s OperationStore) OperationState(ctx context.Context, id uuid.UUID) (state string, err error) {
 	err = s.QueryRow(ctx, `SELECT state FROM operations WHERE id=$1`, id).Scan(&state)
 	return
 }
 
-func (s operationStore) ListInWorkspace(ctx context.Context, workspace, after uuid.UUID, limit int, active bool) ([]operationstore.Operation, error) {
+func (s OperationStore) ListInWorkspace(ctx context.Context, workspace, after uuid.UUID, limit int, active bool) ([]operationstore.Operation, error) {
 	query := `SELECT ` + operationColumns + operationJoins + ` WHERE true`
 	args := []any{limit}
 	if workspace != uuid.Nil {
@@ -147,7 +147,7 @@ func (s operationStore) ListInWorkspace(ctx context.Context, workspace, after uu
 	}, args...)
 }
 
-func (s operationStore) SummaryInWorkspace(ctx context.Context, workspace uuid.UUID) (v operationstore.Summary, err error) {
+func (s OperationStore) SummaryInWorkspace(ctx context.Context, workspace uuid.UUID) (v operationstore.Summary, err error) {
 	if workspace == uuid.Nil {
 		err = s.QueryRow(ctx, `SELECT count(*) FILTER (WHERE `+activeOperation+`),count(*) FILTER (WHERE state='unknown') FROM operations`).Scan(&v.Active, &v.Unknown)
 		return
@@ -156,7 +156,7 @@ func (s operationStore) SummaryInWorkspace(ctx context.Context, workspace uuid.U
 	return
 }
 
-func (s operationStore) FindIdempotent(ctx context.Context, workspace uuid.UUID, key string) (v operationstore.Operation, hash []byte, err error) {
+func (s OperationStore) FindIdempotent(ctx context.Context, workspace uuid.UUID, key string) (v operationstore.Operation, hash []byte, err error) {
 	v, err = scanOperation(s.QueryRow(ctx, `SELECT `+operationColumns+`,o.request_hash`+operationJoins+` WHERE o.workspace_id=$1 AND o.idempotency_key=$2`, workspace, key), &hash)
 	if errors.Is(err, database.ErrNotFound) {
 		return operationstore.Operation{}, nil, nil
@@ -164,7 +164,7 @@ func (s operationStore) FindIdempotent(ctx context.Context, workspace uuid.UUID,
 	return
 }
 
-func (s operationStore) Events(ctx context.Context, id, after uuid.UUID, limit int) ([]operationstore.Event, error) {
+func (s OperationStore) Events(ctx context.Context, id, after uuid.UUID, limit int) ([]operationstore.Event, error) {
 	query := `SELECT id::text,operation_id::text,state,occurred_at,sequence FROM operation_events WHERE operation_id=$1 ORDER BY sequence LIMIT $2`
 	args := []any{id, limit}
 	if after != uuid.Nil {
@@ -177,7 +177,7 @@ func (s operationStore) Events(ctx context.Context, id, after uuid.UUID, limit i
 	}, args...)
 }
 
-func (s operationStore) EventSequence(ctx context.Context, operation, event uuid.UUID) (sequence int64, err error) {
+func (s OperationStore) EventSequence(ctx context.Context, operation, event uuid.UUID) (sequence int64, err error) {
 	err = s.QueryRow(ctx, `SELECT sequence FROM operation_events WHERE id=$1 AND operation_id=$2`, event, operation).Scan(&sequence)
 	return
 }
@@ -216,7 +216,7 @@ func supersedeQueuedCommands(ctx context.Context, s store, commands []uuid.UUID,
 	return changed, nil
 }
 
-func (s operationStore) SupersedePending(ctx context.Context, node uuid.UUID, payload string, at time.Time) error {
+func (s OperationStore) SupersedePending(ctx context.Context, node uuid.UUID, payload string, at time.Time) error {
 	// Dispatch and command result ingestion lock outbox_events before commands.
 	// Lock outbox first and recheck eligibility after acquiring the lock so a
 	// concurrent dispatch claim cannot deadlock or be superseded in flight.
@@ -232,7 +232,7 @@ func (s operationStore) SupersedePending(ctx context.Context, node uuid.UUID, pa
 	return err
 }
 
-func (s operationStore) InsertIntent(ctx context.Context, v operationstore.QueuedIntent) error {
+func (s OperationStore) InsertIntent(ctx context.Context, v operationstore.QueuedIntent) error {
 	n, err := s.Exec(ctx, `INSERT INTO operations(id,workspace_id,node_id,command_id,state,version,request_id,trace_id,idempotency_key,request_hash,expires_at,created_at,updated_at)
 		VALUES($1,$2,$3,$4,'queued',1,$5,$6,$7,$8,$9,$10,$10)
 		ON CONFLICT (workspace_id,idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING`, v.ID, v.WorkspaceID, v.NodeID, v.CommandID, v.RequestID, v.TraceID, v.IdempotencyKey, v.RequestHash, v.ExpiresAt, v.CreatedAt)
@@ -242,7 +242,7 @@ func (s operationStore) InsertIntent(ctx context.Context, v operationstore.Queue
 	return err
 }
 
-func (s operationStore) EnqueueCommand(ctx context.Context, v operationstore.QueuedCommand) error {
+func (s OperationStore) EnqueueCommand(ctx context.Context, v operationstore.QueuedCommand) error {
 	if _, err := s.Exec(ctx, `INSERT INTO commands(id,operation_id,workspace_id,node_id,state,payload_type,envelope,idempotency_key,expected_version,traceparent,expires_at,created_at,updated_at,resource_type,resource_key)
 		VALUES($1,$2,$3,$4,'queued',$5,$6,$7,$8,$9,$10,$11,$11,$12,$13)`, v.ID, v.OperationID, v.WorkspaceID, v.NodeID, v.PayloadType, v.Envelope, v.IdempotencyKey, v.ExpectedVersion, v.Traceparent, v.ExpiresAt, v.CreatedAt, v.ResourceType, v.ResourceKey); err != nil {
 		return fmt.Errorf("insert command: %w", err)
