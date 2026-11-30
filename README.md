@@ -101,7 +101,7 @@ Pin production deployments to official [published releases](https://github.com/G
 
 ## VPN audit history
 
-Open **Audit → VPN audit history** to search the current workspace by node, username, and time. Session events show logins and logouts. Session snapshots show the last counters seen by occtl and the first snapshot where a previously observed session was absent. Network connections also filter by exact destination IP. Each page returns up to 200 matches; **Load older records** continues the query, and **Export results** downloads all loaded rows as JSON with byte counts preserved as decimal strings.
+Open **Audit → VPN audit history** to search the current workspace by node, username, and time. Session events show logins and logouts. Session snapshots show the last counters seen by occtl and the first snapshot where a previously observed session was absent. Network connections also filter by exact destination IP. Each page returns up to 200 matches; **Load older records** continues the query, and **Export results** reads all pages for the submitted filters and downloads them as JSON with byte counts preserved as decimal strings.
 
 Applying the complete configuration enables session hooks. Externally managed configurations must call the packaged hooks. Network auditing is opt-in per node and records connection metadata. The Controller retains session events and closed snapshots for 90 days and network records for 30 days. [Node setup and verification](docs/operations/agent-lifecycle.md#vpn-audit-collection) · [Query and retention contract](docs/reference/stable-contracts.md#vpn-audit-history)
 

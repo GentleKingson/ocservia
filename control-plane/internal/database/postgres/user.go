@@ -190,8 +190,9 @@ func (s userStateStore) List(ctx context.Context, node uuid.UUID) ([]userstatest
  UNION SELECT 'group',node_id,group_name FROM observed_groups WHERE node_id=$1
  ) SELECT r.kind,r.name,n.status,du.enabled,ou.enabled,dg.members,og.members,
  COALESCE(du.version,dg.version),COALESCE(du.revision,dg.revision),COALESCE(ou.revision,og.revision),
- op.id,op.state,c.state,c.payload_type,COALESCE(ou.observed_at,og.observed_at)
+ op.id,op.state,c.state,c.payload_type,CASE WHEN ou.username IS NOT NULL OR og.group_name IS NOT NULL THEN s.observed_at END
  FROM resources r JOIN nodes n ON n.id=r.node_id
+ LEFT JOIN node_observed_snapshots s ON s.node_id=r.node_id
  LEFT JOIN desired_users du ON r.kind='user' AND du.node_id=r.node_id AND du.username=r.name
  LEFT JOIN observed_users ou ON r.kind='user' AND ou.node_id=r.node_id AND ou.username=r.name
  LEFT JOIN desired_groups dg ON r.kind='group' AND dg.node_id=r.node_id AND dg.group_name=r.name

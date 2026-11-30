@@ -236,8 +236,7 @@ pub(crate) fn validate_request<'a>(
                     | privd_request::Operation::SessionList(_)
                     | privd_request::Operation::IpBanList(_)
                     | privd_request::Operation::ConfigFingerprint(_)
-                    | privd_request::Operation::UserList(_)
-                    | privd_request::Operation::GroupList(_)
+                    | privd_request::Operation::UserGroupList(_)
                     | privd_request::Operation::UpgradeResultList(_)
             )
         ) {

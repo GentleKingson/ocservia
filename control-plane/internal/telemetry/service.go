@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -33,6 +34,7 @@ var ErrInvalidTelemetry = errors.New("telemetry payload is permanently invalid")
 var (
 	ErrInvalidMetric     = errors.New("metric is invalid")
 	ErrInvalidResolution = errors.New("resolution is invalid")
+	ErrInvalidRange      = errors.New("telemetry time range is invalid")
 )
 
 var allowedMetrics = map[string]bool{
@@ -79,11 +81,7 @@ type IPBan = telemetrystore.IPBan
 type ReadSession = telemetrystore.ReadSession
 type User = telemetrystore.User
 
-type Group struct {
-	Name     string   `json:"name"`
-	Members  []string `json:"members"`
-	Revision uint64   `json:"revision"`
-}
+type Group = telemetrystore.Group
 
 type Sample = telemetrystore.Sample
 type SecurityEvent = telemetrystore.SecurityEvent
@@ -139,16 +137,16 @@ type Node struct {
 
 type HistoryPoint = telemetrystore.Point
 
-func (s *Service) ListIPBans(ctx context.Context, nodeID uuid.UUID, limit int) ([]IPBan, error) {
-	if nodeID == uuid.Nil || limit < 1 || limit > 200 {
-		return nil, errors.New("IP ban query is invalid")
-	}
+func (s *Service) ListIPBans(ctx context.Context, nodeID uuid.UUID, after, search string, limit int) ([]IPBan, bool, error) {
 	var result []IPBan
 	err := database.Within(ctx, s.backend, database.ReadCommitted, func(tx database.Tx) (err error) {
-		result, err = telemetrystore.FromTransaction(tx).IPBans(ctx, nodeID, limit)
+		result, err = telemetrystore.FromTransaction(tx).IPBans(ctx, nodeID, after, search, limit+1)
 		return err
 	})
-	return result, err
+	if len(result) > limit {
+		return result[:limit], true, err
+	}
+	return result, false, err
 }
 
 type Service struct {
@@ -181,13 +179,37 @@ func (s *Service) applyAgentVersionState(node *Node) {
 	node.AgentVersionState = ClassifyAgentVersion(node.AgentVersion, s.recommendedAgentVersion)
 }
 
-func (s *Service) ListNodesInWorkspace(ctx context.Context, workspaceID, after uuid.UUID, limit int) ([]Node, bool, error) {
-	if limit < 1 || limit > 200 {
-		return nil, false, errors.New("node page size must be between 1 and 200")
+func (s *Service) ListNodesInWorkspace(ctx context.Context, workspaceID uuid.UUID, q telemetrystore.NodeQuery, agentStates []string) ([]Node, bool, error) {
+	isolation := database.ReadCommitted
+	if len(agentStates) != 0 {
+		if _, valid := canonicalSemver(s.recommendedAgentVersion); !valid {
+			if !slices.Contains(agentStates, AgentVersionStateUnknown) {
+				return []Node{}, false, nil
+			}
+			agentStates = nil // Without a recommendation every version is unknown.
+		} else {
+			isolation = database.RepeatableRead
+		}
 	}
+	limit := q.Limit
+	q.Limit++
+	now := s.now()
 	var stored []telemetrystore.Node
-	err := database.Within(ctx, s.backend, database.ReadCommitted, func(tx database.Tx) (err error) {
-		stored, err = telemetrystore.FromTransaction(tx).Nodes(ctx, workspaceID, after, limit+1)
+	err := database.Within(ctx, s.backend, isolation, func(tx database.Tx) (err error) {
+		store := telemetrystore.FromTransaction(tx)
+		if len(agentStates) != 0 {
+			versions, err := store.AgentVersions(ctx, workspaceID)
+			if err != nil {
+				return err
+			}
+			q.AgentVersions = []string{}
+			for _, version := range versions {
+				if slices.Contains(agentStates, ClassifyAgentVersion(version, s.recommendedAgentVersion)) {
+					q.AgentVersions = append(q.AgentVersions, version)
+				}
+			}
+		}
+		stored, err = store.Nodes(ctx, workspaceID, q, now.Add(-OfflineAfter))
 		return err
 	})
 	if err != nil {
@@ -195,7 +217,7 @@ func (s *Service) ListNodesInWorkspace(ctx context.Context, workspaceID, after u
 	}
 	result := []Node{}
 	for _, v := range stored {
-		node := readNode(v, s.now())
+		node := readNode(v, now)
 		s.applyAgentVersionState(&node)
 		s.applyAgentUpgradeEligibility(&node, v.UpgradeEligible)
 		result = append(result, node)
@@ -205,6 +227,15 @@ func (s *Service) ListNodesInWorkspace(ctx context.Context, workspaceID, after u
 		result = result[:limit]
 	}
 	return result, hasMore, nil
+}
+
+func (s *Service) FleetSummary(ctx context.Context, workspaceID uuid.UUID) (telemetrystore.FleetSummary, error) {
+	var summary telemetrystore.FleetSummary
+	err := database.Within(ctx, s.backend, database.ReadCommitted, func(tx database.Tx) (err error) {
+		summary, err = telemetrystore.FromTransaction(tx).FleetSummary(ctx, workspaceID, s.now().Add(-OfflineAfter))
+		return err
+	})
+	return summary, err
 }
 
 func (s *Service) GetNode(ctx context.Context, id uuid.UUID) (Node, error) {
@@ -290,13 +321,12 @@ func readNode(v telemetrystore.Node, now time.Time) Node {
 	return n
 }
 
-func (s *Service) ListSessions(ctx context.Context, nodeID uuid.UUID, after string, limit int) ([]telemetrystore.ReadSession, bool, error) {
-	if limit < 1 || limit > 200 || len(after) > 256 {
-		return nil, false, errors.New("session page is invalid")
-	}
+func (s *Service) ListSessions(ctx context.Context, nodeID uuid.UUID, q telemetrystore.SessionQuery) ([]telemetrystore.ReadSession, bool, error) {
+	limit := q.Limit
+	q.Limit++
 	var result []telemetrystore.ReadSession
 	err := database.Within(ctx, s.backend, database.ReadCommitted, func(tx database.Tx) (err error) {
-		result, err = telemetrystore.FromTransaction(tx).Sessions(ctx, nodeID, after, limit+1)
+		result, err = telemetrystore.FromTransaction(tx).Sessions(ctx, nodeID, q)
 		return err
 	})
 	if err != nil {
@@ -309,19 +339,26 @@ func (s *Service) ListSessions(ctx context.Context, nodeID uuid.UUID, after stri
 	return result, hasMore, nil
 }
 
-func (s *Service) History(ctx context.Context, nodeID uuid.UUID, metric, resolution string, since time.Time) ([]HistoryPoint, error) {
+func (s *Service) History(ctx context.Context, nodeID uuid.UUID, metric, resolution string, since, until time.Time) ([]HistoryPoint, error) {
 	if !allowedMetrics[metric] {
 		return nil, ErrInvalidMetric
-	}
-	if since.IsZero() {
-		since = s.now().Add(-24 * time.Hour)
 	}
 	if resolution != "raw" && resolution != "5m" && resolution != "1h" {
 		return nil, ErrInvalidResolution
 	}
+	now := s.now().UTC()
+	if until.IsZero() {
+		until = now
+	}
+	if since.IsZero() {
+		since = until.Add(-24 * time.Hour)
+	}
+	if !since.Before(until) || until.Sub(since) > 366*24*time.Hour {
+		return nil, ErrInvalidRange
+	}
 	var points []HistoryPoint
 	err := database.Within(ctx, s.backend, database.ReadCommitted, func(tx database.Tx) (err error) {
-		points, err = telemetrystore.FromTransaction(tx).History(ctx, nodeID, metric, resolution, since.UTC())
+		points, err = telemetrystore.FromTransaction(tx).History(ctx, nodeID, metric, resolution, since.UTC(), until.UTC())
 		return err
 	})
 	return points, err

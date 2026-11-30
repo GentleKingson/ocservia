@@ -71,7 +71,7 @@ pub struct PrivdRequest {
     /// One of the permanently fixed operations.
     #[prost(
         oneof = "privd_request::Operation",
-        tags = "10, 11, 12, 13, 14, 15, 16, 19, 43, 44"
+        tags = "10, 11, 12, 13, 14, 19, 43, 44, 45"
     )]
     pub operation: Option<privd_request::Operation>,
 }
@@ -114,12 +114,9 @@ pub mod privd_request {
         /// Fingerprint the fixed ocserv configuration file.
         #[prost(message, tag = "14")]
         ConfigFingerprint(ReadRequest),
-        /// List users from the fixed ocpasswd file without hashes.
-        #[prost(message, tag = "15")]
-        UserList(ReadRequest),
-        /// List groups derived from authoritative ocpasswd records.
-        #[prost(message, tag = "16")]
-        GroupList(ReadRequest),
+        /// Read users and groups from one fixed ocpasswd file image, without hashes.
+        #[prost(message, tag = "45")]
+        UserGroupList(ReadRequest),
         /// Read one bounded chunk under a Controller-signed artifact lease.
         #[prost(message, tag = "19")]
         ArtifactRead(ArtifactReadRequest),
@@ -206,13 +203,6 @@ pub struct ObservedUser {
     pub enabled: bool,
 }
 
-/// Bounded observed user collection.
-#[derive(Clone, PartialEq, Eq, Message)]
-pub struct UserList {
-    #[prost(message, repeated, tag = "1")]
-    pub users: Vec<ObservedUser>,
-}
-
 /// Observed group membership.
 #[derive(Clone, PartialEq, Eq, Message)]
 pub struct ObservedGroup {
@@ -222,10 +212,12 @@ pub struct ObservedGroup {
     pub members: Vec<String>,
 }
 
-/// Bounded observed group collection.
+/// Bounded complete user and group observations from the same file read.
 #[derive(Clone, PartialEq, Eq, Message)]
-pub struct GroupList {
+pub struct UserGroupList {
     #[prost(message, repeated, tag = "1")]
+    pub users: Vec<ObservedUser>,
+    #[prost(message, repeated, tag = "2")]
     pub groups: Vec<ObservedGroup>,
 }
 
@@ -387,7 +379,7 @@ pub struct PrivdResponse {
     /// Exactly one stable result or error.
     #[prost(
         oneof = "privd_response::Result",
-        tags = "10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27"
+        tags = "10, 11, 12, 13, 14, 15, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28"
     )]
     pub result: Option<privd_response::Result>,
 }
@@ -399,8 +391,8 @@ pub mod privd_response {
     use super::{
         AgentUpgradeScheduledResult, ArtifactData, CertificateArtifactResult, CertificateCsrResult,
         CertificateRevokeResult, ConfigApplyResult, ConfigFingerprint, ConfigPlanResult,
-        DesiredEffectObservation, GroupList, IpBanList, MutationResult, OcservVersion, PrivdError,
-        ServiceStatus, SessionList, UpgradeResultList, UserList,
+        DesiredEffectObservation, IpBanList, MutationResult, OcservVersion, PrivdError,
+        ServiceStatus, SessionList, UpgradeResultList, UserGroupList,
     };
 
     /// Result allowlist.
@@ -424,12 +416,9 @@ pub mod privd_response {
         /// Fixed mutation acknowledgement.
         #[prost(message, tag = "15")]
         Mutation(MutationResult),
-        /// Observed users without password material.
-        #[prost(message, tag = "16")]
-        UserList(UserList),
-        /// Observed groups.
-        #[prost(message, tag = "17")]
-        GroupList(GroupList),
+        /// Observed users and groups without password material.
+        #[prost(message, tag = "28")]
+        UserGroupList(UserGroupList),
         /// Non-secret authoritative desired-effect observation.
         #[prost(message, tag = "18")]
         DesiredEffectObservation(DesiredEffectObservation),
@@ -594,31 +583,16 @@ mod tests {
         let decoded = read_result.expect("decode maximum group apply");
         assert_eq!(decoded, request);
 
-        let users = PrivdResponse {
+        let snapshot = PrivdResponse {
             request_id: vec![7; 16],
             privileged_result_proof: None,
-            result: Some(privd_response::Result::UserList(UserList {
+            result: Some(privd_response::Result::UserGroupList(UserGroupList {
                 users: (0..MAX_MANAGED_RESOURCES)
                     .map(|index| ObservedUser {
                         username: maximum_name("u", index),
                         enabled: true,
                     })
                     .collect(),
-            })),
-        };
-        let (mut user_writer, mut user_reader) = tokio::net::UnixStream::pair().expect("pair");
-        let (write_result, read_result) = tokio::join!(
-            write_frame(&mut user_writer, &users),
-            read_frame::<PrivdResponse, _>(&mut user_reader)
-        );
-        write_result.expect("maximum user list frame");
-        let decoded = read_result.expect("decode maximum user list");
-        assert_eq!(decoded, users);
-
-        let groups = PrivdResponse {
-            request_id: vec![7; 16],
-            privileged_result_proof: None,
-            result: Some(privd_response::Result::GroupList(GroupList {
                 groups: (0..MAX_MANAGED_RESOURCES)
                     .map(|index| ObservedGroup {
                         group_name: maximum_name("g", index),
@@ -627,14 +601,14 @@ mod tests {
                     .collect(),
             })),
         };
-        let (mut group_writer, mut group_reader) = tokio::net::UnixStream::pair().expect("pair");
+        let (mut writer, mut reader) = tokio::net::UnixStream::pair().expect("pair");
         let (write_result, read_result) = tokio::join!(
-            write_frame(&mut group_writer, &groups),
-            read_frame::<PrivdResponse, _>(&mut group_reader)
+            write_frame(&mut writer, &snapshot),
+            read_frame::<PrivdResponse, _>(&mut reader)
         );
-        write_result.expect("maximum group list frame");
-        let decoded = read_result.expect("decode maximum group list");
-        assert_eq!(decoded, groups);
+        write_result.expect("maximum user/group list frame");
+        let decoded = read_result.expect("decode maximum user/group list");
+        assert_eq!(decoded, snapshot);
     }
 
     #[tokio::test]

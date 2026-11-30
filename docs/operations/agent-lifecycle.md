@@ -277,7 +277,7 @@ connect-script = /usr/libexec/ocservia/vpn-session-hook
 disconnect-script = /usr/libexec/ocservia/vpn-session-hook
 ```
 
-The wrapper bounds the collector's execution time and returns success to ocserv if accounting fails. The Python 3 collector drops root privileges before writing to SQLite. To verify collection, connect and disconnect a test VPN user, then search **Audit → VPN audit history → Session events** by username and node ID. Check the source IP, assigned VPN IP, and logout counters. **Session snapshots** shows occtl observations. The first snapshot that reports a session absent gives an upper bound on when it ended.
+The wrapper bounds the collector's execution time and returns success to ocserv if accounting fails. The Python 3 collector drops root privileges before writing to SQLite. To verify collection, connect and disconnect a test VPN user, then select the node and search by username under **Audit → VPN audit history → Session events**. Check the source IP, assigned VPN IP, and logout counters. **Session snapshots** shows occtl observations. The first snapshot that reports a session absent gives an upper bound on when it ended.
 
 Network collection is disabled by default. Install the distribution package providing `/usr/sbin/conntrack` (`conntrack` on Debian or Ubuntu). To collect byte counts, enable `net.netfilter.nf_conntrack_acct` before test connections open, then start the service:
 

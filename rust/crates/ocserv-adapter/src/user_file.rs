@@ -1,30 +1,20 @@
 use super::{
     Adapter, AdapterError, AsyncReadExt, AsyncWriteExt, Component, DesiredEffectObservation,
-    EffectIdentity, File, GroupList, HashMap, HashSet, MAX_MANAGED_RESOURCES, MAX_USER_FILE_BYTES,
+    EffectIdentity, File, HashMap, HashSet, MAX_MANAGED_RESOURCES, MAX_USER_FILE_BYTES,
     MetadataExt, MutationResult, ObservedGroup, ObservedUser, OsString, Path, PathBuf,
-    PrepareEffect, StagingFile, USER_FILE_MODE, UserList, Uuid, Zeroizing, valid_key_id,
+    PrepareEffect, StagingFile, USER_FILE_MODE, UserGroupList, Uuid, Zeroizing, valid_key_id,
     validate_effect_identity, validate_name,
 };
 
 impl Adapter {
-    /// Lists fixed ocpasswd identities without returning password hashes.
+    /// Lists fixed ocpasswd identities and memberships from one file image, without hashes.
     ///
     /// # Errors
     ///
     /// Returns a stable adapter error for unreadable or malformed data.
-    pub async fn user_list(&self) -> Result<UserList, AdapterError> {
+    pub async fn user_group_list(&self) -> Result<UserGroupList, AdapterError> {
         let bytes = read_optional_user_file(&self.resources.user_file).await?;
-        parse_user_file(&bytes)
-    }
-
-    /// Lists group membership from the group field in the fixed ocpasswd file.
-    ///
-    /// # Errors
-    ///
-    /// Returns a stable adapter error for unreadable or malformed data.
-    pub async fn group_list(&self) -> Result<GroupList, AdapterError> {
-        let bytes = read_optional_user_file(&self.resources.user_file).await?;
-        parse_groups_from_user_file(&bytes)
+        parse_user_group_file(&bytes)
     }
 
     /// Creates a user only when the authoritative password file has no matching record.
@@ -488,25 +478,9 @@ impl Adapter {
         Ok(())
     }
 }
-/// Parses a bounded ocpasswd file while discarding every hash.
-///
-/// # Errors
-///
-/// Rejects malformed lines, unsafe names, and oversized input.
-pub fn parse_user_file(bytes: &[u8]) -> Result<UserList, AdapterError> {
-    let mut users: Vec<_> = parse_secret_user_records(bytes)?
-        .into_iter()
-        .map(|record| ObservedUser {
-            username: record.username,
-            enabled: !record.hash.starts_with('!'),
-        })
-        .collect();
-    users.sort_by(|left, right| left.username.cmp(&right.username));
-    Ok(UserList { users })
-}
-
-pub(super) fn parse_groups_from_user_file(bytes: &[u8]) -> Result<GroupList, AdapterError> {
+fn parse_user_group_file(bytes: &[u8]) -> Result<UserGroupList, AdapterError> {
     let records = parse_secret_user_records(bytes)?;
+    let mut users = Vec::with_capacity(records.len());
     let mut grouped: HashMap<String, Vec<String>> = HashMap::new();
     for record in records {
         for group in record
@@ -519,7 +493,12 @@ pub(super) fn parse_groups_from_user_file(bytes: &[u8]) -> Result<GroupList, Ada
                 .or_default()
                 .push(record.username.clone());
         }
+        users.push(ObservedUser {
+            username: record.username,
+            enabled: !record.hash.starts_with('!'),
+        });
     }
+    users.sort_by(|left, right| left.username.cmp(&right.username));
     let mut groups: Vec<_> = grouped
         .into_iter()
         .map(|(group_name, mut members)| {
@@ -531,7 +510,7 @@ pub(super) fn parse_groups_from_user_file(bytes: &[u8]) -> Result<GroupList, Ada
         })
         .collect();
     groups.sort_by(|left, right| left.group_name.cmp(&right.group_name));
-    Ok(GroupList { groups })
+    Ok(UserGroupList { users, groups })
 }
 
 #[derive(Debug)]

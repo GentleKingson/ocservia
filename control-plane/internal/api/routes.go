@@ -64,6 +64,7 @@ func (s *Server) registerEnrollmentRoutes(routes *methodRegistrar) {
 
 func (s *Server) registerNodeRoutes(routes *methodRegistrar) {
 	routes.HandleFunc("GET /api/v1/nodes", s.requireOperationAuth(s.listNodes))
+	routes.HandleFunc("GET /api/v1/nodes/summary", s.requireOperationAuth(s.fleetSummary))
 	routes.HandleFunc("GET /api/v1/nodes/{node_id}", s.requireOperationAuth(s.getNode))
 	routes.HandleFunc("GET /api/v1/nodes/{node_id}/sessions", s.requireOperationAuth(s.listNodeSessions))
 	routes.HandleFunc("GET /api/v1/nodes/{node_id}/ip-bans", s.requireOperationAuth(s.listNodeIPBans))

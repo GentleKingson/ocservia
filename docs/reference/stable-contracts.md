@@ -931,6 +931,12 @@ measurements are omitted. Historical samples use the Agent observation time.
   and client IP attributes belong only to the node session read model and are
   never attached as metric labels.
 - In PostgreSQL, raw telemetry samples land in monthly table partitions.
+- Accepted snapshots reconcile sessions, IP bans, users and groups atomically:
+  absent entries are removed and unchanged current rows are not rewritten. The
+  accepted snapshot supplies the observation time for unchanged rows. Session
+  history still advances the last sighting, and VPN usage is recorded before
+  reconciling the current rows. The owner initialization grants the Controller
+  column-level update access to the mutable ban, observed user and group fields.
 - Ingestion marks changed five-minute buckets, including late samples. Maintenance
   recomputes up to 4,096 dirty buckets per pass and derives affected hours from
   five-minute rollups weighted by sample count. Five-minute and hourly retention
@@ -961,14 +967,24 @@ raises a high-severity security alert for each quarantined event. This keeps a
 malformed payload from one node from stalling ingestion for the rest of the
 fleet.
 
-Clients read current fleet and node state from `GET /api/v1/nodes`,
-`GET /api/v1/nodes/{node_id}`, and the node `sessions` resource.
+Clients read workspace fleet totals from `GET /api/v1/nodes/summary` and
+node detail from `GET /api/v1/nodes/{node_id}`. `GET /api/v1/nodes` pages by
+ID, name or heartbeat and accepts name/ID search and trust, connection,
+freshness, path and Agent-version filters. The node `sessions` resource pages
+by session ID or connection start and searches session ID, username and IP
+addresses. The node `ip-bans` resource pages by IP address and searches its
+canonical text. Continue a cursor with the same search, filters and sort;
+pagination reads live data, not a point-in-time snapshot.
+Migration 0005 indexes node name and session start pagination. It replaces the
+unused per-session observation-time index, since current observation time is
+read from the node snapshot.
 
 Historical series are queried from the node `telemetry` resource with a
-required metric name, a resolution of `raw`, `5m` (default), or `1h`, and an
-optional RFC 3339 `since` timestamp (defaulting to 24 hours ago). The resource
-returns up to 2,000 data points, ordered from oldest to newest starting at
-`since`.
+required metric name, a resolution of `raw`, `5m` (default), or `1h`, and RFC
+3339 bounds `since` (inclusive) and `until` (exclusive). The default range is
+the 24 hours ending now, or ending at `until` if specified. Ranges are limited
+to 366 days. Rollups are selected by bucket start. The resource returns the
+latest 2,000 points in the range, ordered from oldest to newest.
 
 The SSE stream is only an invalidation signal, so clients fetch authoritative
 state via REST after connecting or reconnecting. A reconnecting client may
@@ -997,7 +1013,7 @@ the old quota path. It does not rewrite VPN session history or usage totals.
 Unknown rows omit `start_estimated` and must not be used to calculate connection
 duration. Audit filtering and pagination still use the stored start timestamp.
 
-Results are newest first. The API defaults to 100 rows. Set `page_size` from 1 to 200 and pass `next_cursor` as `cursor` with the same filters for the next page. The Web console requests 200 rows at a time and exports the loaded rows as JSON. Byte counters are decimal strings to preserve precision. Maintenance removes expired records in bounded batches. Management events use their own hash chain, verification endpoint and compaction policy.
+Results are newest first. The API defaults to 100 rows. Set `page_size` from 1 to 200 and pass `next_cursor` as `cursor` with the same filters for the next page. The Web console lets operators pick a workspace node and exports JSON by reading all pages for the submitted filters, not only the visible rows. The export follows the live query; it does not lock a point-in-time snapshot. Byte counters are decimal strings to preserve precision. Maintenance removes expired records in bounded batches. Management events use their own hash chain, verification endpoint and compaction policy.
 
 ### Telemetry upgrade and recovery
 

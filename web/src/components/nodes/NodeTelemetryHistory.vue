@@ -3,6 +3,8 @@ import { computed, onBeforeUnmount, ref, shallowRef, watch } from "vue";
 import type { Schemas } from "@/api/models";
 import { bytes, metricValue } from "@/shared/metrics";
 import { listNodeTelemetry } from "@/api/nodes";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { NativeSelect } from "@/components/ui/native-select";
 import {
   Table,
@@ -19,13 +21,17 @@ import { createReadRequest } from "@/shared/read-request";
 const props = defineProps<{ nodeId: string }>();
 const resolution = ref<Schemas["TelemetryPointPage"]["resolution"]>("raw");
 const minutes = ref(10);
+const from = ref("");
+const before = ref("");
+const fixed = shallowRef<{ since: string; until: string }>();
+const invalidRange = ref(false);
 const ranges: Record<typeof resolution.value, [number, ...number[]]> = {
   raw: [10, 60, 360],
   "5m": [60, 1440, 7200],
   "1h": [1440, 10080, 43200],
 };
 const windowMinutes = computed(() =>
-  ranges[resolution.value].includes(minutes.value)
+  minutes.value === 0 || ranges[resolution.value].includes(minutes.value)
     ? minutes.value
     : ranges[resolution.value][0],
 );
@@ -53,49 +59,68 @@ function setMetric(value: unknown): void {
 }
 
 const reads = createReadRequest();
-const refresh = createForegroundRefresh(
-  async () => {
-    const request = reads.begin();
-    try {
-      const since = new Date(
-        Date.now() - windowMinutes.value * 60_000,
-      ).toISOString();
-      const page = await listNodeTelemetry(
-        props.nodeId,
-        metric.value,
-        resolution.value,
-        since,
-        request.signal,
-      );
-      if (!request.current()) return;
-      samples.value = page.items;
-      updatedAt.value = new Date().toISOString();
-      failed.value = false;
-    } catch {
-      if (request.current()) failed.value = true;
-    } finally {
-      request.finish();
+async function readHistory() {
+  const now = Date.now();
+  const range =
+    windowMinutes.value === 0
+      ? fixed.value
+      : {
+          since: new Date(now - windowMinutes.value * 60_000).toISOString(),
+          until: new Date(now).toISOString(),
+        };
+  if (!range) return;
+  const request = reads.begin();
+  try {
+    const page = await listNodeTelemetry(
+      props.nodeId,
+      metric.value,
+      resolution.value,
+      range.since,
+      range.until,
+      request.signal,
+    );
+    if (!request.current()) return;
+    samples.value = page.items;
+    updatedAt.value = new Date().toISOString();
+    failed.value = false;
+  } catch {
+    if (request.current()) failed.value = true;
+  } finally {
+    request.finish();
+  }
+}
+const refresh = createForegroundRefresh(readHistory, 30_000, reads.cancel);
+watch(
+  [open, () => props.nodeId, metric, resolution, windowMinutes, fixed],
+  () => {
+    reads.cancel();
+    samples.value = [];
+    updatedAt.value = undefined;
+    failed.value = false;
+    if (open.value && windowMinutes.value !== 0) {
+      refresh.start(false);
+      refresh.request();
+    } else {
+      refresh.stop();
+      if (open.value && fixed.value) void readHistory();
     }
   },
-  30_000,
-  reads.cancel,
 );
-watch(
-  open,
-  (expanded) => {
-    if (expanded) refresh.start();
-    else refresh.stop();
-  },
-  { flush: "sync" },
-);
-watch([() => props.nodeId, metric, resolution, windowMinutes], () => {
+onBeforeUnmount(() => {
+  refresh.stop();
   reads.cancel();
-  samples.value = [];
-  updatedAt.value = undefined;
-  failed.value = false;
-  refresh.request();
 });
-onBeforeUnmount(refresh.stop);
+
+function applyRange() {
+  const start = Date.parse(from.value);
+  const end = Date.parse(before.value);
+  invalidRange.value = !(start < end && end - start <= 366 * 86_400_000);
+  if (!invalidRange.value)
+    fixed.value = {
+      since: new Date(start).toISOString(),
+      until: new Date(end).toISOString(),
+    };
+}
 
 const counter = computed(
   () =>
@@ -233,10 +258,42 @@ const formatTrend = (value: number) =>
                   ? $t("telemetryRangeHours", { n: m / 60 })
                   : $t("telemetryRangeDays", { n: m / 1440 })
             }}
+          </option>
+          <option :value="0">
+            {{ $t("telemetryCustomRange") }}
           </option></NativeSelect
         ></label
       >
     </div>
+    <form
+      v-if="windowMinutes === 0"
+      class="mb-3 flex flex-wrap items-end gap-3"
+      @submit.prevent="applyRange"
+    >
+      <label
+        >{{ $t("vpnAuditFrom")
+        }}<Input v-model="from" required type="datetime-local"
+      /></label>
+      <label
+        >{{ $t("vpnAuditBefore")
+        }}<Input v-model="before" required type="datetime-local"
+      /></label>
+      <Button type="submit" variant="outline">{{
+        $t("vpnAuditSearch")
+      }}</Button>
+      <p v-if="invalidRange" role="alert" class="text-destructive m-0 w-full">
+        {{ $t("telemetryInvalidRange") }}
+      </p>
+    </form>
+    <p v-if="resolution !== 'raw'" class="text-muted-foreground mb-2 text-xs">
+      {{ $t("telemetryBucketRange") }}
+    </p>
+    <p
+      v-if="samples.length === 2000"
+      class="text-muted-foreground mb-2 text-xs"
+    >
+      {{ $t("telemetryPointLimit") }}
+    </p>
     <p
       v-if="updatedAt"
       class="text-muted-foreground mb-2 text-xs"
@@ -247,7 +304,12 @@ const formatTrend = (value: number) =>
     <p v-if="failed" role="status" class="text-destructive mb-2">
       {{ $t(updatedAt ? "telemetryRefreshFailed" : "unavailable") }}
     </p>
-    <p v-else-if="!updatedAt || !samples.length" role="status">
+    <p
+      v-else-if="
+        (windowMinutes !== 0 || fixed) && (!updatedAt || !samples.length)
+      "
+      role="status"
+    >
       {{ $t(updatedAt ? "telemetryEmpty" : "loading") }}
     </p>
     <figure v-if="trend" class="m-0 mb-3">

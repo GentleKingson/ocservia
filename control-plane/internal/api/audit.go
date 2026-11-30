@@ -84,7 +84,9 @@ func parseVpnAuditFilter(r *http.Request) (auditstore.VpnAuditFilter, bool) {
 	}
 	if raw := query.Get("cursor"); raw != "" {
 		var c auditstore.VpnAuditCursor
-		if len(raw) > 2048 {
+		// JSON escaping can expand an accepted 256-byte session ID sixfold,
+		// before the whole cursor is base64 encoded.
+		if len(raw) > 4096 {
 			return auditstore.VpnAuditFilter{}, false
 		}
 		b, err := base64.RawURLEncoding.DecodeString(raw)

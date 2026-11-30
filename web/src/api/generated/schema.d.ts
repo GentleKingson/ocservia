@@ -342,6 +342,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/nodes/summary": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Summarize workspace node connectivity and observed sessions */
+    get: operations["getFleetSummary"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/nodes/{node_id}": {
     parameters: {
       query?: never;
@@ -1858,6 +1875,22 @@ export interface components {
     } & {
       [key: string]: unknown;
     };
+    FleetSummary: {
+      online: number;
+      offline: number;
+      /**
+       * Format: int64
+       * @description Sessions from currently online nodes.
+       */
+      session_count: number;
+      /** @description Number of nodes contributing current session observations. */
+      observed: number;
+      /**
+       * Format: int64
+       * @description Last known sessions from offline nodes with prior observations; omitted if none were observed.
+       */
+      last_known?: number;
+    };
     NodePage: {
       items: components["schemas"]["NodeObservedState"][];
       page: components["schemas"]["PageInfo"];
@@ -1896,6 +1929,7 @@ export interface components {
     };
     NodeIpBanPage: {
       items: components["schemas"]["NodeIpBan"][];
+      page: components["schemas"]["PageInfo"];
     };
     /** @enum {string} */
     TelemetryMetric:
@@ -2618,6 +2652,19 @@ export interface operations {
         /** @description Opaque cursor returned by the previous page. */
         cursor?: components["parameters"]["Cursor"];
         page_size?: components["parameters"]["PageSize"];
+        /** @description Case-insensitive substring of node name or ID. */
+        q?: string;
+        sort?: "id" | "name" | "heartbeat";
+        /** @description Comma-separated values: pending, active, revoked. */
+        trust?: string;
+        /** @description Comma-separated values: online, offline. */
+        connection?: string;
+        /** @description Comma-separated values: fresh, stale, never. */
+        freshness?: string;
+        /** @description Comma-separated values: direct, relay, unknown. */
+        path?: string;
+        /** @description Comma-separated values: current, upgrade_available, ahead, unsupported, unknown. */
+        agent?: string;
       };
       header?: {
         /** @description Required when the principal can access more than one workspace; otherwise the sole authorized workspace is inferred. */
@@ -2628,7 +2675,7 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Nodes ordered by stable ID. */
+      /** @description A page of matching nodes. Name is ascending; heartbeat is newest first with missing values last. Node ID breaks ties. */
       200: {
         headers: {
           [name: string]: unknown;
@@ -2638,6 +2685,31 @@ export interface operations {
         };
       };
       400: components["responses"]["Problem"];
+      default: components["responses"]["Problem"];
+    };
+  };
+  getFleetSummary: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description Required when the principal can access more than one workspace; otherwise the sole authorized workspace is inferred. */
+        "X-Workspace-ID"?: components["parameters"]["WorkspaceId"];
+      };
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Fleet totals without individual node or session records. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["FleetSummary"];
+        };
+      };
+      401: components["responses"]["Problem"];
       default: components["responses"]["Problem"];
     };
   };
@@ -2671,6 +2743,9 @@ export interface operations {
         /** @description Opaque cursor returned by the previous page. */
         cursor?: components["parameters"]["Cursor"];
         page_size?: components["parameters"]["PageSize"];
+        /** @description Case-insensitive substring of username or session ID or textual client/VPN IP. */
+        q?: string;
+        sort?: "id" | "connected";
       };
       header?: never;
       path: {
@@ -2680,7 +2755,7 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Current observed sessions ordered by stable session ID. */
+      /** @description A page of matching current sessions. Connected sorts newest first with session ID breaking ties. */
       200: {
         headers: {
           [name: string]: unknown;
@@ -2782,7 +2857,13 @@ export interface operations {
   };
   listNodeIpBans: {
     parameters: {
-      query?: never;
+      query?: {
+        /** @description Opaque cursor returned by the previous page. */
+        cursor?: components["parameters"]["Cursor"];
+        page_size?: number;
+        /** @description Substring of the canonical IP address. */
+        q?: string;
+      };
       header?: never;
       path: {
         node_id: components["parameters"]["NodeId"];
@@ -2791,7 +2872,7 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description At most 200 current typed ban observations. */
+      /** @description A page of matching current ban observations ordered by IP address. */
       200: {
         headers: {
           [name: string]: unknown;
@@ -2866,7 +2947,10 @@ export interface operations {
       query: {
         metric: components["schemas"]["TelemetryMetric"];
         resolution?: "raw" | "5m" | "1h";
+        /** @description Inclusive lower bound for the sample timestamp or rollup bucket start. */
         since?: string;
+        /** @description Exclusive upper bound for the sample timestamp or rollup bucket start. The range may span at most 366 days. */
+        until?: string;
       };
       header?: never;
       path: {
@@ -2876,7 +2960,7 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description At most 2000 chronological telemetry points. */
+      /** @description The newest 2000 matching telemetry points at most, returned in chronological order. */
       200: {
         headers: {
           [name: string]: unknown;

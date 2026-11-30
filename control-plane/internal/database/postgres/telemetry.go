@@ -30,40 +30,79 @@ func scanTelemetryNode(row Row) (telemetrystore.Node, error) {
 	return n, err
 }
 
-func (s telemetryStore) Nodes(ctx context.Context, workspace, after uuid.UUID, limit int) ([]telemetrystore.Node, error) {
-	var suffix string
-	var args []any
-	switch {
-	case workspace == uuid.Nil && after == uuid.Nil:
-		suffix, args = ` ORDER BY n.id LIMIT $1`, []any{limit}
-	case workspace == uuid.Nil:
-		suffix, args = ` WHERE n.id>$1 ORDER BY n.id LIMIT $2`, []any{after, limit}
-	case after == uuid.Nil:
-		suffix, args = ` WHERE n.workspace_id=$1 ORDER BY n.id LIMIT $2`, []any{workspace, limit}
+const nodeOnline = `(COALESCE(o.last_heartbeat_at >= $2,false) AND f.active IS NOT FALSE)`
+const nodeWorkspace = `(n.workspace_id=$1 OR $1='00000000-0000-0000-0000-000000000000')`
+
+func (s telemetryStore) Nodes(ctx context.Context, workspace uuid.UUID, q telemetrystore.NodeQuery, freshSince time.Time) ([]telemetrystore.Node, error) {
+	query := telemetryNodeSelect + ` WHERE ` + nodeWorkspace + `
+		AND ($3='' OR strpos(lower(n.name),lower($3))>0 OR strpos(n.id::text,lower($3))>0)
+		AND ($4::text[] IS NULL OR (CASE WHEN n.status='offline' THEN 'active' ELSE n.status END)=ANY($4))
+		AND ($5::text[] IS NULL OR (CASE WHEN ` + nodeOnline + ` THEN 'online' ELSE 'offline' END)=ANY($5))
+		AND ($6::text[] IS NULL OR (CASE WHEN o.last_heartbeat_at IS NULL THEN 'never' WHEN o.last_heartbeat_at >= $2 THEN 'fresh' ELSE 'stale' END)=ANY($6))
+		AND ($7::text[] IS NULL OR (CASE WHEN o.path->>'mode' IN ('direct','relay') THEN o.path->>'mode' ELSE 'unknown' END)=ANY($7))
+		AND ($8::text[] IS NULL OR COALESCE(o.agent_version,'')=ANY($8))`
+	args := []any{workspace, freshSince, q.Search, q.Trust, q.Connection, q.Freshness, q.Path, q.AgentVersions, q.After, q.Limit}
+	switch q.Sort {
+	case "name":
+		query += ` AND ($9::uuid='00000000-0000-0000-0000-000000000000' OR (lower(n.name),n.id)>(lower($11),$9)) ORDER BY lower(n.name),n.id LIMIT $10`
+		args = append(args, q.Name)
+	case "heartbeat":
+		query += ` AND ($9::uuid='00000000-0000-0000-0000-000000000000' OR o.last_heartbeat_at<$11::timestamptz
+			OR ($11 IS NOT NULL AND o.last_heartbeat_at IS NULL)
+			OR (o.last_heartbeat_at IS NOT DISTINCT FROM $11 AND n.id>$9)) ORDER BY o.last_heartbeat_at DESC NULLS LAST,n.id LIMIT $10`
+		args = append(args, q.Heartbeat)
 	default:
-		suffix, args = ` WHERE n.workspace_id=$1 AND n.id>$2 ORDER BY n.id LIMIT $3`, []any{workspace, after, limit}
+		query += ` AND n.id>$9 ORDER BY n.id LIMIT $10`
 	}
-	return collectRows(ctx, s.tx.store, telemetryNodeSelect+suffix, func(r Rows) (telemetrystore.Node, error) {
+	return collectRows(ctx, s.tx.store, query, func(r Rows) (telemetrystore.Node, error) {
 		return scanTelemetryNode(Row{r})
 	}, args...)
+}
+
+func (s telemetryStore) AgentVersions(ctx context.Context, workspace uuid.UUID) ([]string, error) {
+	return collectColumn[string](ctx, s.tx.store, `SELECT DISTINCT COALESCE(o.agent_version,'') FROM nodes n LEFT JOIN node_observed_snapshots o ON o.node_id=n.id WHERE `+nodeWorkspace, workspace)
+}
+
+func (s telemetryStore) FleetSummary(ctx context.Context, workspace uuid.UUID, freshSince time.Time) (v telemetrystore.FleetSummary, err error) {
+	err = s.tx.QueryRow(ctx, `WITH fleet AS (
+		SELECT n.id, `+nodeOnline+` AS online, o.last_heartbeat_at IS NOT NULL AS observed
+		FROM nodes n LEFT JOIN connection_owner_fencing f ON f.node_id=uuid_send(n.id)
+		LEFT JOIN node_observed_snapshots o ON o.node_id=n.id WHERE `+nodeWorkspace+`
+	) SELECT count(*) FILTER (WHERE online),count(*) FILTER (WHERE NOT online),
+		COALESCE(sum(s.total) FILTER (WHERE online),0)::bigint,count(*) FILTER (WHERE online),
+		(sum(s.total) FILTER (WHERE NOT online AND observed))::bigint
+	FROM fleet CROSS JOIN LATERAL (SELECT count(*) AS total FROM node_sessions WHERE node_id=fleet.id) s`, workspace, freshSince).
+		Scan(&v.Online, &v.Offline, &v.SessionCount, &v.Observed, &v.LastKnown)
+	return
 }
 
 func (s telemetryStore) Node(ctx context.Context, id uuid.UUID) (telemetrystore.Node, error) {
 	return scanTelemetryNode(s.tx.QueryRow(ctx, telemetryNodeSelect+` WHERE n.id=$1`, id))
 }
 
-func (s telemetryStore) Sessions(ctx context.Context, id uuid.UUID, after string, limit int) ([]telemetrystore.ReadSession, error) {
-	return collectRows(ctx, s.tx.store, `SELECT session_id,username,host(client_ip),host(vpn_ip),observed_at,connected_at,start_estimated,COALESCE(bytes_in,0),COALESCE(bytes_out,0),bytes_in IS NULL,bytes_out IS NULL FROM node_sessions WHERE node_id=$1 AND session_id>$2 ORDER BY session_id LIMIT $3`, func(r Rows) (v telemetrystore.ReadSession, err error) {
+func (s telemetryStore) Sessions(ctx context.Context, id uuid.UUID, q telemetrystore.SessionQuery) ([]telemetrystore.ReadSession, error) {
+	query := `SELECT session_id,username,host(client_ip),host(vpn_ip),o.observed_at,connected_at,start_estimated,COALESCE(bytes_in,0),COALESCE(bytes_out,0),bytes_in IS NULL,bytes_out IS NULL
+	FROM node_sessions s JOIN node_observed_snapshots o USING(node_id) WHERE s.node_id=$1
+	AND ($4='' OR strpos(lower(username),lower($4))>0 OR strpos(lower(session_id),lower($4))>0 OR strpos(host(client_ip),lower($4))>0 OR strpos(host(vpn_ip),lower($4))>0)`
+	args := []any{id, q.After, q.Limit, q.Search}
+	if q.Sort == "connected" {
+		query += ` AND ($2='' OR (connected_at,session_id)<($5,$2)) ORDER BY connected_at DESC, session_id DESC LIMIT $3`
+		args = append(args, q.ConnectedAt)
+	} else {
+		query += ` AND session_id>$2 ORDER BY session_id LIMIT $3`
+	}
+	return collectRows(ctx, s.tx.store, query, func(r Rows) (v telemetrystore.ReadSession, err error) {
 		err = r.Scan(&v.ID, &v.Username, &v.ClientIP, &v.VPNIP, &v.ObservedAt, &v.ConnectedAt, &v.StartEstimated, &v.BytesIn, &v.BytesOut, &v.BytesInMissing, &v.BytesOutMissing)
 		return
-	}, id, after, limit)
+	}, args...)
 }
 
-func (s telemetryStore) IPBans(ctx context.Context, id uuid.UUID, limit int) ([]telemetrystore.IPBan, error) {
-	return collectRows(ctx, s.tx.store, `SELECT host(ip),seconds_remaining FROM node_ip_bans WHERE node_id=$1 ORDER BY ip LIMIT $2`, func(r Rows) (v telemetrystore.IPBan, err error) {
+func (s telemetryStore) IPBans(ctx context.Context, id uuid.UUID, after, search string, limit int) ([]telemetrystore.IPBan, error) {
+	return collectRows(ctx, s.tx.store, `SELECT host(ip),seconds_remaining FROM node_ip_bans WHERE node_id=$1
+	AND ($2='' OR ip>NULLIF($2,'')::inet) AND ($3='' OR strpos(host(ip),lower($3))>0) ORDER BY ip LIMIT $4`, func(r Rows) (v telemetrystore.IPBan, err error) {
 		err = r.Scan(&v.IP, &v.SecondsRemaining)
 		return
-	}, id, limit)
+	}, id, after, search, limit)
 }
 
 // InsertObservation writes documents through their JSONB input types. PostgreSQL
@@ -115,12 +154,6 @@ func (s telemetryStore) InsertObservation(ctx context.Context, id, node uuid.UUI
 }
 
 func (s telemetryStore) ReplaceSessions(ctx context.Context, node uuid.UUID, observed time.Time, sessions []telemetrystore.Session) error {
-	if _, err := s.tx.Exec(ctx, `DELETE FROM node_sessions WHERE node_id=$1`, node); err != nil {
-		return err
-	}
-	if len(sessions) == 0 {
-		return s.closeAbsentSessions(ctx, node, observed)
-	}
 	ids := make([]string, len(sessions))
 	usernames := make([]string, len(sessions))
 	ips := make([]string, len(sessions))
@@ -143,40 +176,38 @@ func (s telemetryStore) ReplaceSessions(ctx context.Context, node uuid.UUID, obs
 		}
 		estimated[i] = session.StartEstimated
 	}
-	_, err := s.tx.Exec(ctx, `INSERT INTO node_sessions (node_id,session_id,username,client_ip,connected_at,bytes_in,bytes_out,observed_at,vpn_ip,start_estimated)
-		SELECT $1,u.session_id,u.username,u.client_ip::inet,u.connected_at,u.bytes_in,u.bytes_out,$8,NULLIF(u.vpn_ip,'')::inet,u.estimated
-		FROM unnest($2::text[],$3::text[],$4::text[],$5::timestamptz[],$6::bigint[],$7::bigint[],$9::text[],$10::bool[]) AS u(session_id,username,client_ip,connected_at,bytes_in,bytes_out,vpn_ip,estimated)`,
-		node, ids, usernames, ips, connectedAt, bytesIn, bytesOut, observed, vpnIPs, estimated)
-	if err != nil {
-		return err
-	}
-	_, err = s.tx.Exec(ctx, `INSERT INTO vpn_session_history
+	// The accepted node snapshot serializes writes. Its timestamp is shared by
+	// unchanged current rows too; the history still records every last sighting.
+	_, err := s.tx.Exec(ctx, `WITH incoming AS (
+		SELECT session_id,username,client_ip::inet,connected_at,bytes_in,bytes_out,NULLIF(vpn_ip,'')::inet AS vpn_ip,estimated
+		FROM unnest($2::text[],$3::text[],$4::text[],$5::timestamptz[],$6::bigint[],$7::bigint[],$9::text[],$10::bool[]) AS u(session_id,username,client_ip,connected_at,bytes_in,bytes_out,vpn_ip,estimated)
+	), removed AS (
+		DELETE FROM node_sessions s WHERE s.node_id=$1 AND NOT EXISTS (SELECT 1 FROM incoming u WHERE u.session_id=s.session_id)
+	), current_rows AS (
+		INSERT INTO node_sessions (node_id,session_id,username,client_ip,connected_at,bytes_in,bytes_out,observed_at,vpn_ip,start_estimated)
+		SELECT $1,u.session_id,u.username,u.client_ip,u.connected_at,u.bytes_in,u.bytes_out,$8::timestamptz,u.vpn_ip,u.estimated
+		FROM incoming u LEFT JOIN node_sessions s ON s.node_id=$1 AND s.session_id=u.session_id
+		WHERE (s.username,s.client_ip,s.connected_at,s.bytes_in,s.bytes_out,s.vpn_ip,s.start_estimated)
+			IS DISTINCT FROM (u.username,u.client_ip,u.connected_at,u.bytes_in,u.bytes_out,u.vpn_ip,u.estimated)
+		ON CONFLICT (node_id,session_id) DO UPDATE SET username=EXCLUDED.username,client_ip=EXCLUDED.client_ip,
+			connected_at=EXCLUDED.connected_at,bytes_in=EXCLUDED.bytes_in,bytes_out=EXCLUDED.bytes_out,
+			observed_at=EXCLUDED.observed_at,vpn_ip=EXCLUDED.vpn_ip,start_estimated=EXCLUDED.start_estimated
+	), closed AS (
+		UPDATE vpn_session_history h SET absent_at=$8 WHERE h.node_id=$1 AND h.absent_at IS NULL AND h.last_seen_at<$8
+		AND NOT EXISTS (SELECT 1 FROM incoming u WHERE (u.session_id,u.connected_at)=(h.session_id,h.connected_at))
+	)
+	INSERT INTO vpn_session_history
 		(node_id, session_id, username, client_ip, connected_at, last_seen_at, bytes_in, bytes_out,vpn_ip,start_estimated)
-		SELECT node_id, session_id, username, client_ip, connected_at, observed_at, bytes_in, bytes_out,vpn_ip,start_estimated
-		FROM node_sessions WHERE node_id=$1
+		SELECT $1, session_id, username, client_ip, connected_at, $8, bytes_in, bytes_out,vpn_ip,estimated
+		FROM incoming WHERE true
 		ON CONFLICT (node_id, session_id, connected_at) DO UPDATE SET
 		last_seen_at=excluded.last_seen_at, absent_at=NULL, client_ip=excluded.client_ip, vpn_ip=COALESCE(excluded.vpn_ip,vpn_session_history.vpn_ip),
-		bytes_in=excluded.bytes_in, bytes_out=excluded.bytes_out, start_estimated=excluded.start_estimated`, node)
-	if err != nil {
-		return err
-	}
-	return s.closeAbsentSessions(ctx, node, observed)
-}
-
-// absent_at bounds when the session disappeared. A snapshot cannot establish its exact logout time.
-func (s telemetryStore) closeAbsentSessions(ctx context.Context, node uuid.UUID, observed time.Time) error {
-	_, err := s.tx.Exec(ctx, `UPDATE vpn_session_history SET absent_at=$2
-		WHERE node_id=$1 AND absent_at IS NULL AND last_seen_at<$2`, node, observed)
+		bytes_in=excluded.bytes_in, bytes_out=excluded.bytes_out, start_estimated=excluded.start_estimated`,
+		node, ids, usernames, ips, connectedAt, bytesIn, bytesOut, observed, vpnIPs, estimated)
 	return err
 }
 
 func (s telemetryStore) ReplaceIPBans(ctx context.Context, node uuid.UUID, observed time.Time, bans []telemetrystore.IPBan) error {
-	if _, err := s.tx.Exec(ctx, `DELETE FROM node_ip_bans WHERE node_id=$1`, node); err != nil {
-		return err
-	}
-	if len(bans) == 0 {
-		return nil
-	}
 	ips := make([]string, len(bans))
 	seconds := make([]*int64, len(bans))
 	for i, ban := range bans {
@@ -189,20 +220,20 @@ func (s telemetryStore) ReplaceIPBans(ctx context.Context, node uuid.UUID, obser
 			seconds[i] = &v
 		}
 	}
-	_, err := s.tx.Exec(ctx, `INSERT INTO node_ip_bans (node_id,ip,seconds_remaining,observed_at)
-		SELECT $1,u.ip::inet,u.seconds_remaining,$4
-		FROM unnest($2::text[],$3::bigint[]) AS u(ip,seconds_remaining)`,
+	_, err := s.tx.Exec(ctx, `WITH incoming AS (
+		SELECT ip::inet,seconds_remaining FROM unnest($2::text[],$3::bigint[]) AS u(ip,seconds_remaining)
+	), removed AS (
+		DELETE FROM node_ip_bans b WHERE b.node_id=$1 AND NOT EXISTS (SELECT 1 FROM incoming u WHERE u.ip=b.ip)
+	)
+	INSERT INTO node_ip_bans (node_id,ip,seconds_remaining,observed_at)
+	SELECT $1,u.ip,u.seconds_remaining,$4 FROM incoming u LEFT JOIN node_ip_bans b ON b.node_id=$1 AND b.ip=u.ip
+	WHERE b.ip IS NULL OR u.seconds_remaining IS DISTINCT FROM b.seconds_remaining
+	ON CONFLICT (node_id,ip) DO UPDATE SET seconds_remaining=EXCLUDED.seconds_remaining,observed_at=EXCLUDED.observed_at`,
 		node, ips, seconds, observed)
 	return err
 }
 
 func (s telemetryStore) ReplaceUsers(ctx context.Context, node uuid.UUID, observed time.Time, users []telemetrystore.User) error {
-	if _, err := s.tx.Exec(ctx, `DELETE FROM observed_users WHERE node_id=$1`, node); err != nil {
-		return err
-	}
-	if len(users) == 0 {
-		return nil
-	}
 	usernames := make([]string, len(users))
 	enabled := make([]bool, len(users))
 	revisions := make([]int64, len(users))
@@ -214,9 +245,15 @@ func (s telemetryStore) ReplaceUsers(ctx context.Context, node uuid.UUID, observ
 		enabled[i] = user.Enabled
 		revisions[i] = int64(user.Revision)
 	}
-	_, err := s.tx.Exec(ctx, `INSERT INTO observed_users(node_id,username,enabled,revision,observed_at)
-		SELECT $1,u.username,u.enabled,u.revision,$5
-		FROM unnest($2::text[],$3::boolean[],$4::bigint[]) AS u(username,enabled,revision)`,
+	_, err := s.tx.Exec(ctx, `WITH incoming AS (
+		SELECT * FROM unnest($2::text[],$3::boolean[],$4::bigint[]) AS u(username,enabled,revision)
+	), removed AS (
+		DELETE FROM observed_users o WHERE o.node_id=$1 AND NOT EXISTS (SELECT 1 FROM incoming u WHERE u.username=o.username)
+	)
+	INSERT INTO observed_users(node_id,username,enabled,revision,observed_at)
+	SELECT $1,u.username,u.enabled,u.revision,$5 FROM incoming u LEFT JOIN observed_users o ON o.node_id=$1 AND o.username=u.username
+	WHERE (u.enabled,u.revision) IS DISTINCT FROM (o.enabled,o.revision)
+	ON CONFLICT (node_id,username) DO UPDATE SET enabled=EXCLUDED.enabled,revision=EXCLUDED.revision,observed_at=EXCLUDED.observed_at`,
 		node, usernames, enabled, revisions, observed)
 	return err
 }
@@ -246,31 +283,22 @@ func (s telemetryStore) InsertUpgrade(ctx context.Context, node uuid.UUID, r tel
 	return err
 }
 
-func (s telemetryStore) ReplaceGroups(ctx context.Context, node uuid.UUID, groups []telemetrystore.Group) error {
-	if _, err := s.tx.Exec(ctx, `DELETE FROM observed_groups WHERE node_id=$1`, node); err != nil {
+func (s telemetryStore) ReplaceGroups(ctx context.Context, node uuid.UUID, observed time.Time, groups []telemetrystore.Group) error {
+	data, err := json.Marshal(groups)
+	if err != nil {
 		return err
 	}
-	const chunkSize = 100
-	for start := 0; start < len(groups); start += chunkSize {
-		chunk := groups[start:min(start+chunkSize, len(groups))]
-		var query strings.Builder
-		query.Grow(72 + len(chunk)*24)
-		query.WriteString(`INSERT INTO observed_groups(node_id,group_name,members,revision,observed_at) VALUES `)
-		args := make([]any, 1, 1+len(chunk)*4)
-		args[0] = node
-		for i, g := range chunk {
-			if i > 0 {
-				query.WriteByte(',')
-			}
-			base := 2 + i*4
-			fmt.Fprintf(&query, "($1,$%d,$%d,$%d,$%d)", base, base+1, base+2, base+3)
-			args = append(args, g.Name, g.Members, g.Revision, g.ObservedAt)
-		}
-		if _, err := s.tx.Exec(ctx, query.String(), args...); err != nil {
-			return err
-		}
-	}
-	return nil
+	_, err = s.tx.Exec(ctx, `WITH incoming AS (
+		SELECT name,COALESCE(members,'{}') AS members,revision
+		FROM jsonb_to_recordset(COALESCE(NULLIF($2::jsonb,'null'),'[]')) AS u(name text,members text[],revision bigint)
+	), removed AS (
+		DELETE FROM observed_groups o WHERE o.node_id=$1 AND NOT EXISTS (SELECT 1 FROM incoming u WHERE u.name=o.group_name)
+	)
+	INSERT INTO observed_groups(node_id,group_name,members,revision,observed_at)
+	SELECT $1,u.name,u.members,u.revision,$3 FROM incoming u LEFT JOIN observed_groups o ON o.node_id=$1 AND o.group_name=u.name
+	WHERE (u.members,u.revision) IS DISTINCT FROM (o.members,o.revision)
+	ON CONFLICT (node_id,group_name) DO UPDATE SET members=EXCLUDED.members,revision=EXCLUDED.revision,observed_at=EXCLUDED.observed_at`, node, data, observed)
+	return err
 }
 
 func (s telemetryStore) InsertHistory(ctx context.Context, nodeID, batchID uuid.UUID, samples []telemetrystore.Sample) error {
@@ -294,22 +322,26 @@ func (s telemetryStore) InsertHistory(ctx context.Context, nodeID, batchID uuid.
 	return nil
 }
 
-func (s telemetryStore) History(ctx context.Context, nodeID uuid.UUID, metric, resolution string, since time.Time) ([]telemetrystore.Point, error) {
+func (s telemetryStore) History(ctx context.Context, nodeID uuid.UUID, metric, resolution string, since, until time.Time) ([]telemetrystore.Point, error) {
 	if since.IsZero() {
 		return nil, database.ErrConstraint
 	}
-	query := `SELECT sampled_at,metric,1,value,value,value FROM telemetry_samples WHERE node_id=$1 AND metric=$2 AND sampled_at>=$3 ORDER BY sampled_at LIMIT 2000`
+	query := `SELECT sampled_at,metric,1,value,value,value FROM telemetry_samples WHERE node_id=$1 AND metric=$2 AND sampled_at>=$3 AND sampled_at<$4 ORDER BY sampled_at DESC,batch_id DESC LIMIT 2000`
 	switch resolution {
 	case "raw":
 	case "5m", "1h":
-		query = fmt.Sprintf(`SELECT bucket_at,metric,sample_count,min_value,max_value,avg_value FROM telemetry_rollups_%s WHERE node_id=$1 AND metric=$2 AND bucket_at >= $3 ORDER BY bucket_at LIMIT 2000`, resolution)
+		query = fmt.Sprintf(`SELECT bucket_at,metric,sample_count,min_value,max_value,avg_value FROM telemetry_rollups_%s WHERE node_id=$1 AND metric=$2 AND bucket_at >= $3 AND bucket_at < $4 ORDER BY bucket_at DESC LIMIT 2000`, resolution)
 	default:
 		return nil, database.ErrConstraint
 	}
-	return collectRows(ctx, s.tx.store, query, func(r Rows) (p telemetrystore.Point, err error) {
+	points, err := collectRows(ctx, s.tx.store, query, func(r Rows) (p telemetrystore.Point, err error) {
 		err = r.Scan(&p.At, &p.Metric, &p.Count, &p.Minimum, &p.Maximum, &p.Average)
 		return
-	}, nodeID, metric, since)
+	}, nodeID, metric, since, until)
+	for left, right := 0, len(points)-1; left < right; left, right = left+1, right-1 {
+		points[left], points[right] = points[right], points[left]
+	}
+	return points, err
 }
 
 func (s telemetryStore) EnsureUpcomingPartitions(ctx context.Context) error {

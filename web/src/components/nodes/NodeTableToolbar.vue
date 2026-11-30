@@ -26,9 +26,7 @@ import {
 
 const props = defineProps<{
   state: NodeListState;
-  counts: Record<NodeFilterGroup, Record<string, number>>;
   shown: number;
-  total: number;
 }>();
 const emit = defineEmits<{ update: [state: NodeListState] }>();
 
@@ -89,6 +87,7 @@ function keepOpen(event: Event): void {
         />
         <Input
           type="search"
+          maxlength="64"
           class="h-9 pl-9"
           :aria-label="$t('searchNodes')"
           :placeholder="$t('searchNodesPlaceholder')"
@@ -134,9 +133,6 @@ function keepOpen(event: Event): void {
               @update:model-value="toggleFilter(group, value)"
             >
               {{ $t(value) }}
-              <span class="text-muted-foreground ml-auto tabular-nums">{{
-                counts[group][value] ?? 0
-              }}</span>
             </DropdownMenuCheckboxItem>
           </template>
         </DropdownMenuContent>
@@ -236,7 +232,7 @@ function keepOpen(event: Event): void {
         {{ $t("clearFilters") }}
       </Button>
       <p class="text-muted-foreground m-0 mr-auto text-xs" aria-live="polite">
-        {{ $t("showingNodes", { shown, total }) }}
+        {{ $t("showingNodes", { shown }) }}
       </p>
       <slot />
     </div>

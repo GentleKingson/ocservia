@@ -250,7 +250,7 @@ impl PrivdClient {
         }
     }
 
-    /// Reads all seven routine observations with at most four active tasks.
+    /// Reads the routine observations with at most four active tasks.
     ///
     /// # Errors
     ///
@@ -262,9 +262,9 @@ impl PrivdClient {
             privd_request::Operation::SessionList(ReadRequest {}),
             privd_request::Operation::IpBanList(ReadRequest {}),
             privd_request::Operation::ConfigFingerprint(ReadRequest {}),
-            privd_request::Operation::UserList(ReadRequest {}),
-            privd_request::Operation::GroupList(ReadRequest {}),
+            privd_request::Operation::UserGroupList(ReadRequest {}),
         ];
+        let mut responses = Vec::with_capacity(operations.len());
         let permits = std::sync::Arc::new(tokio::sync::Semaphore::new(MAX_READ_CONCURRENCY));
         let mut tasks = tokio::task::JoinSet::new();
         for operation in operations {
@@ -278,7 +278,6 @@ impl PrivdClient {
                 client.call(operation).await
             });
         }
-        let mut responses = Vec::with_capacity(7);
         while let Some(result) = tasks.join_next().await {
             responses.push(result.map_err(|_| io::Error::other("read task failed"))??);
         }

@@ -371,19 +371,12 @@ async fn execute_read(
                 .await
                 .map(privd_response::Result::ConfigFingerprint),
         ),
-        privd_request::Operation::UserList(_) => (
-            "user_list",
+        privd_request::Operation::UserGroupList(_) => (
+            "user_group_list",
             ctx.adapter
-                .user_list()
+                .user_group_list()
                 .await
-                .map(privd_response::Result::UserList),
-        ),
-        privd_request::Operation::GroupList(_) => (
-            "group_list",
-            ctx.adapter
-                .group_list()
-                .await
-                .map(privd_response::Result::GroupList),
+                .map(privd_response::Result::UserGroupList),
         ),
         privd_request::Operation::UpgradeResultList(_) => {
             let root = ctx.upgrades.operations_root().to_path_buf();
