@@ -2606,10 +2606,11 @@ components:
     ConnectionPathState:
       type: object
       additionalProperties: true
-      required: [mode]
+      required: [mode, rtt_ms]
       properties:
         mode: { type: string, enum: [direct, relay, unknown] }
         rtt_ms: { type: number, minimum: 0 }
+        rtt_missing: { type: boolean, description: When true the required rtt_ms is a compatibility placeholder rather than a measurement. }
         relay_url: { type: string, format: uri }
     NodePage:
       type: object
@@ -2624,7 +2625,7 @@ components:
     NodeSession:
       type: object
       additionalProperties: false
-      required: [id, username, client_ip, connected_at]
+      required: [id, username, client_ip, connected_at, bytes_in, bytes_out]
       properties:
         start_estimated: { type: boolean, description: Start is the first observation rather than a reported connection time. }
         vpn_ip: { type: string, format: ip }
@@ -2635,6 +2636,8 @@ components:
         connected_at: { type: string, format: date-time }
         bytes_in: { type: integer, format: int64, minimum: 0 }
         bytes_out: { type: integer, format: int64, minimum: 0 }
+        bytes_in_missing: { type: boolean, description: When true bytes_in is a compatibility placeholder. }
+        bytes_out_missing: { type: boolean, description: When true bytes_out is a compatibility placeholder. }
     NodeSessionPage:
       type: object
       additionalProperties: false

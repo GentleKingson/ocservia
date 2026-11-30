@@ -28,15 +28,17 @@ type Node struct {
 }
 
 type ReadSession struct {
-	ID             string    `json:"id"`
-	Username       string    `json:"username"`
-	ClientIP       string    `json:"client_ip"`
-	VPNIP          *string   `json:"vpn_ip,omitempty"`
-	ObservedAt     time.Time `json:"observed_at"`
-	ConnectedAt    time.Time `json:"connected_at"`
-	StartEstimated bool      `json:"start_estimated,omitempty"`
-	BytesIn        *int64    `json:"bytes_in,omitempty"`
-	BytesOut       *int64    `json:"bytes_out,omitempty"`
+	ID              string    `json:"id"`
+	Username        string    `json:"username"`
+	ClientIP        string    `json:"client_ip"`
+	VPNIP           *string   `json:"vpn_ip,omitempty"`
+	ObservedAt      time.Time `json:"observed_at"`
+	ConnectedAt     time.Time `json:"connected_at"`
+	StartEstimated  bool      `json:"start_estimated,omitempty"`
+	BytesIn         int64     `json:"bytes_in"`
+	BytesOut        int64     `json:"bytes_out"`
+	BytesInMissing  bool      `json:"bytes_in_missing,omitempty"`
+	BytesOutMissing bool      `json:"bytes_out_missing,omitempty"`
 }
 
 type IPBan struct {

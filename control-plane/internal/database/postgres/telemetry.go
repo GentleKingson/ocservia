@@ -20,7 +20,9 @@ type telemetryStore struct{ tx *transaction }
 
 func (t *transaction) TelemetryStore() telemetrystore.Store { return telemetryStore{t} }
 
-const telemetryNodeSelect = `SELECT n.id,n.name,n.version,n.status,f.active,o.observed_at,o.last_heartbeat_at,COALESCE(o.boot_id,''),COALESCE(o.agent_instance_id::text,''),COALESCE(o.agent_version,''),COALESCE(o.ocserv_version,''),COALESCE(o.os_release,''),COALESCE(o.architecture,''),o.ocserv,o.system,o.path,COALESCE(o.dropped_security,0),COALESCE(o.dropped_health,0),COALESCE(o.dropped_aggregate,0),COALESCE(o.dropped_raw,0),(SELECT count(*) FROM node_sessions ss WHERE ss.node_id=n.id),COALESCE(c.revision,0),(EXISTS(SELECT 1 FROM node_capabilities nc WHERE nc.node_id=n.id AND nc.capability='ocserv.agent.upgrade.v2' AND nc.approved=true) AND NOT EXISTS(SELECT 1 FROM agent_upgrade_operations auo WHERE auo.node_id=n.id AND auo.completed_at IS NULL AND auo.state IN ('queued','accepted','running','unknown'))) FROM nodes n LEFT JOIN connection_owner_fencing f ON f.node_id=uuid_send(n.id) LEFT JOIN node_observed_snapshots o ON o.node_id=n.id LEFT JOIN node_config_state c ON c.node_id=n.id`
+const telemetryNodeSelect = `SELECT n.id,n.name,n.version,n.status,f.active,o.observed_at,o.last_heartbeat_at,COALESCE(o.boot_id,''),COALESCE(o.agent_instance_id::text,''),COALESCE(o.agent_version,''),COALESCE(o.ocserv_version,''),COALESCE(o.os_release,''),COALESCE(o.architecture,''),o.ocserv,o.system,
+ CASE WHEN o.path->>'rtt_ms' IS NULL OR o.path @> '{"mode":"unknown","rtt_ms":0}' THEN '{"mode":"unknown"}'::jsonb || o.path || '{"rtt_ms":0,"rtt_missing":true}' ELSE o.path END,
+ COALESCE(o.dropped_security,0),COALESCE(o.dropped_health,0),COALESCE(o.dropped_aggregate,0),COALESCE(o.dropped_raw,0),(SELECT count(*) FROM node_sessions ss WHERE ss.node_id=n.id),COALESCE(c.revision,0),(EXISTS(SELECT 1 FROM node_capabilities nc WHERE nc.node_id=n.id AND nc.capability='ocserv.agent.upgrade.v2' AND nc.approved=true) AND NOT EXISTS(SELECT 1 FROM agent_upgrade_operations auo WHERE auo.node_id=n.id AND auo.completed_at IS NULL AND auo.state IN ('queued','accepted','running','unknown'))) FROM nodes n LEFT JOIN connection_owner_fencing f ON f.node_id=uuid_send(n.id) LEFT JOIN node_observed_snapshots o ON o.node_id=n.id LEFT JOIN node_config_state c ON c.node_id=n.id`
 
 func scanTelemetryNode(row Row) (telemetrystore.Node, error) {
 	var n telemetrystore.Node
@@ -51,8 +53,8 @@ func (s telemetryStore) Node(ctx context.Context, id uuid.UUID) (telemetrystore.
 }
 
 func (s telemetryStore) Sessions(ctx context.Context, id uuid.UUID, after string, limit int) ([]telemetrystore.ReadSession, error) {
-	return collectRows(ctx, s.tx.store, `SELECT session_id,username,host(client_ip),host(vpn_ip),observed_at,connected_at,start_estimated,bytes_in,bytes_out FROM node_sessions WHERE node_id=$1 AND session_id>$2 ORDER BY session_id LIMIT $3`, func(r Rows) (v telemetrystore.ReadSession, err error) {
-		err = r.Scan(&v.ID, &v.Username, &v.ClientIP, &v.VPNIP, &v.ObservedAt, &v.ConnectedAt, &v.StartEstimated, &v.BytesIn, &v.BytesOut)
+	return collectRows(ctx, s.tx.store, `SELECT session_id,username,host(client_ip),host(vpn_ip),observed_at,connected_at,start_estimated,COALESCE(bytes_in,0),COALESCE(bytes_out,0),bytes_in IS NULL,bytes_out IS NULL FROM node_sessions WHERE node_id=$1 AND session_id>$2 ORDER BY session_id LIMIT $3`, func(r Rows) (v telemetrystore.ReadSession, err error) {
+		err = r.Scan(&v.ID, &v.Username, &v.ClientIP, &v.VPNIP, &v.ObservedAt, &v.ConnectedAt, &v.StartEstimated, &v.BytesIn, &v.BytesOut, &v.BytesInMissing, &v.BytesOutMissing)
 		return
 	}, id, after, limit)
 }

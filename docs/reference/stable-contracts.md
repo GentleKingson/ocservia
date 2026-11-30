@@ -916,7 +916,7 @@ measurements are omitted. Historical samples use the Agent observation time.
 ### Data classes and limits
 
 - The fleet counts current sessions only on online nodes with fresh observations. Other observed sessions are last known; never-observed nodes do not establish a count. `trust_status` (`pending`, `active`, `revoked`) reflects enrollment, not connectivity: a disconnect does not revoke trust. Connection ownership, observation age and the ocserv service state are independent.
-- Host RX/TX are cumulative counters. The console derives rates from adjacent raw samples only, leaving gaps for missing intervals and counter resets. Neither host counters nor their rollups measure VPN quota usage. Unmeasured path RTT is omitted.
+- Host RX/TX are cumulative counters. The console derives rates from adjacent raw samples only, leaving gaps for missing intervals and counter resets. Neither host counters nor their rollups measure VPN quota usage. The Agent omits unmeasured path RTT. For HTTP compatibility, node path and session responses keep their required numeric fields. A true `rtt_missing`, `bytes_in_missing`, or `bytes_out_missing` marks its corresponding zero as a placeholder, not a measurement; it does not change stored telemetry or quota accounting.
 - Telemetry separates security observations, current health snapshots,
   aggregate metrics, and raw history into distinct priority tiers.
 - The local Agent buffer is capped at 64 MiB, and buffered telemetry is

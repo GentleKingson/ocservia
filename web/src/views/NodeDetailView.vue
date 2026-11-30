@@ -339,8 +339,18 @@ function openPolicy(username: string): void {
                   at observation</span
                 >
                 <span class="text-muted-foreground text-xs"
-                  >VPN RX: {{ bytes(session.bytes_in) }} · TX:
-                  {{ bytes(session.bytes_out) }}</span
+                  >VPN RX:
+                  {{
+                    bytes(
+                      session.bytes_in_missing ? undefined : session.bytes_in,
+                    )
+                  }}
+                  · TX:
+                  {{
+                    bytes(
+                      session.bytes_out_missing ? undefined : session.bytes_out,
+                    )
+                  }}</span
                 >
               </span>
               <span class="flex shrink-0 gap-1">

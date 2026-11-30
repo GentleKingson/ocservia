@@ -1850,7 +1850,9 @@ export interface components {
     ConnectionPathState: {
       /** @enum {string} */
       mode: "direct" | "relay" | "unknown";
-      rtt_ms?: number;
+      rtt_ms: number;
+      /** @description When true the required rtt_ms is a compatibility placeholder rather than a measurement. */
+      rtt_missing?: boolean;
       /** Format: uri */
       relay_url?: string;
     } & {
@@ -1874,9 +1876,13 @@ export interface components {
       /** Format: date-time */
       connected_at: string;
       /** Format: int64 */
-      bytes_in?: number;
+      bytes_in: number;
       /** Format: int64 */
-      bytes_out?: number;
+      bytes_out: number;
+      /** @description When true bytes_in is a compatibility placeholder. */
+      bytes_in_missing?: boolean;
+      /** @description When true bytes_out is a compatibility placeholder. */
+      bytes_out_missing?: boolean;
     };
     NodeSessionPage: {
       items: components["schemas"]["NodeSession"][];

@@ -37,7 +37,9 @@ export function metricValue(
 export function pathLatency(path: NodeObservedState["path"]): string {
   return metricValue(
     "connection_rtt_ms",
-    path?.mode === "unknown" && path.rtt_ms === 0 ? undefined : path?.rtt_ms,
+    path?.rtt_missing || (path?.mode === "unknown" && path.rtt_ms === 0)
+      ? undefined
+      : path?.rtt_ms,
   );
 }
 
