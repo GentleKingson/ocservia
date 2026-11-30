@@ -1,57 +1,26 @@
 <script setup lang="ts">
 import { ListChecks, Users, Workflow } from "@lucide/vue";
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import type { OperationSummary } from "@/api/models";
-import { operationSummary } from "@/api/operations";
-import { platformEventsEvent } from "@/api/events";
+import { computed, onMounted } from "vue";
 import PageHeader from "@/components/common/PageHeader.vue";
 import MetricCard from "@/components/overview/MetricCard.vue";
 import { sourceState, sourceValue } from "@/features/overview/source-state";
 import { useFleetStore } from "@/shared/fleet";
-import { createForegroundRefresh } from "@/shared/foreground-refresh";
-import { createReadRequest } from "@/shared/read-request";
 
 const fleet = useFleetStore();
-const summary = ref<OperationSummary>();
-const failed = ref(false);
-const summaryAt = ref<Date>();
-const reads = createReadRequest();
+const summary = computed(() => fleet.operations);
+const failed = computed(() => fleet.operationsUnavailable);
+const summaryAt = computed(() => fleet.operationsAt);
+const nodeCount = computed(
+  () => (fleet.stats?.online ?? 0) + (fleet.stats?.offline ?? 0),
+);
 const operationsState = computed(() =>
   sourceState(!!summary.value, failed.value),
 );
 const fleetState = computed(() =>
   sourceState(fleet.initialized, fleet.unavailable),
 );
-const refresh = createForegroundRefresh(
-  async () => {
-    const request = reads.begin();
-    try {
-      const counts = await operationSummary(request.signal);
-      if (!request.current()) return;
-      summary.value = counts;
-      summaryAt.value = new Date();
-      failed.value = false;
-    } catch {
-      if (request.current()) failed.value = true;
-    } finally {
-      request.finish();
-    }
-  },
-  () => (fleet.streamConnected && !failed.value ? 60_000 : 15_000),
-  reads.cancel,
-);
-function onEvent() {
-  refresh.request(5_000);
-}
-watch(() => fleet.streamConnected, refresh.reschedule);
 onMounted(() => {
-  fleet.start();
-  refresh.start();
-  window.addEventListener(platformEventsEvent, onEvent);
-});
-onBeforeUnmount(() => {
-  window.removeEventListener(platformEventsEvent, onEvent);
-  refresh.stop();
+  fleet.start("overview");
 });
 </script>
 
@@ -83,10 +52,10 @@ onBeforeUnmount(() => {
         to="/nodes"
         :icon="Workflow"
         value-testid="overview-nodes"
-        :value="sourceValue(fleetState, fleet.nodes.length)"
+        :value="sourceValue(fleetState, nodeCount)"
         :source="$t('overviewSourceNodes')"
       >
-        <template v-if="fleet.initialized"
+        <template v-if="fleet.stats && fleet.initialized"
           >{{ fleet.stats.online }} {{ $t("online") }} ·
           {{ fleet.stats.offline }} {{ $t("offline") }}</template
         >
@@ -97,13 +66,14 @@ onBeforeUnmount(() => {
         :icon="Users"
         value-testid="overview-sessions"
         :value="
-          fleet.initialized && fleet.nodes.length && !fleet.stats.observed
+          fleet.initialized && nodeCount && !fleet.stats?.observed
             ? '—'
-            : sourceValue(fleetState, fleet.stats.sessionCount)
+            : sourceValue(fleetState, fleet.stats?.session_count ?? 0)
         "
         :source="$t('overviewSourceSessions')"
-        ><template v-if="fleet.stats.lastKnown !== undefined"
-          >{{ $t("lastKnownSessions") }}: {{ fleet.stats.lastKnown }}</template
+        ><template
+          v-if="fleet.initialized && fleet.stats?.last_known !== undefined"
+          >{{ $t("lastKnownSessions") }}: {{ fleet.stats.last_known }}</template
         ></MetricCard
       >
       <MetricCard

@@ -232,7 +232,7 @@ func (s *Service) ingestTx(ctx context.Context, tx database.Tx, batch Batch, pay
 		if err := store.ReplaceUsers(ctx, batch.NodeID, snap.ObservedAt, batch.Users); err != nil {
 			return false, err
 		}
-		if err := replaceObservedGroups(ctx, store, batch); err != nil {
+		if err := store.ReplaceGroups(ctx, batch.NodeID, snap.ObservedAt, batch.Groups); err != nil {
 			return false, fmt.Errorf("replace observed groups: %w", err)
 		}
 

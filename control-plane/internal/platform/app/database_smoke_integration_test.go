@@ -235,7 +235,7 @@ func checkSessionAuditObservations(t *testing.T, ctx context.Context, store *pos
 		VALUES($1,'historical','alice','192.0.2.3',$2,$3)`, node, at.Add(-2*time.Minute), at)
 	testutil.NoError(t, err)
 	err = database.Within(ctx, store, database.ReadCommitted, func(tx database.Tx) error {
-		sessions, err := telemetrystore.FromTransaction(tx).Sessions(ctx, node, "", 10)
+		sessions, err := telemetrystore.FromTransaction(tx).Sessions(ctx, node, telemetrystore.SessionQuery{Limit: 10})
 		testutil.NoError(t, err)
 		if len(sessions) != 2 || sessions[0].StartEstimated == nil || !*sessions[0].StartEstimated ||
 			sessions[1].StartEstimated == nil || *sessions[1].StartEstimated {
@@ -258,5 +258,64 @@ func checkSessionAuditObservations(t *testing.T, ctx context.Context, store *pos
 	}
 	if historical.SessionID != "historical" || historical.StartEstimated != nil {
 		t.Fatalf("historical start source must remain unknown: %+v", historical)
+	}
+	checkSnapshotReconciliation(t, ctx, store, workspace, node, wire, at)
+}
+
+// Keep the current view, last-seen history and quota input aligned when a
+// complete replacement snapshot leaves a session unchanged or removes it.
+func checkSnapshotReconciliation(t *testing.T, ctx context.Context, store *postgres.Backend, workspace, node uuid.UUID, wire *agentv1.TelemetryBatch, at time.Time) {
+	t.Helper()
+	svc := telemetry.New(store)
+	ingest := func(observed time.Time, newBatch bool, wantInserted bool) {
+		if newBatch {
+			id := uuid.Must(uuid.NewV7())
+			wire.BatchId, wire.Sequence = id[:], wire.Sequence+1
+		}
+		wire.Snapshot.ObservedAt = timestamppb.New(observed)
+		payload, err := proto.Marshal(wire)
+		testutil.NoError(t, err)
+		testutil.NoError(t, database.Within(ctx, store, database.ReadCommitted, func(tx database.Tx) error {
+			inserted, err := svc.IngestWireTransaction(ctx, tx, node, payload)
+			if err == nil && inserted != wantInserted {
+				t.Errorf("inserted=%t, want %t", inserted, wantInserted)
+			}
+			return err
+		}))
+	}
+	next := at.Add(time.Second)
+	wire.Sessions = wire.Sessions[1:]
+	wire.Sessions[0].BytesIn = 17
+	wire.IpBans = []*agentv1.IpBanObservation{{Ip: "2001:db8::1"}, {Ip: "2001:db8::2"}}
+	wire.Users = []*agentv1.UserObservation{{Username: "alice", Enabled: true}}
+	wire.Groups = []*agentv1.GroupObservation{{GroupName: "vpn", Members: []string{"alice"}}}
+	ingest(next, true, true)
+	ingest(next, false, false)
+	readAt := next.Add(time.Second)
+	wire.IpBans, wire.Users[0].Enabled, wire.Groups[0].Members = wire.IpBans[1:], false, nil
+	ingest(readAt, true, true)
+	wire.Sessions, wire.IpBans, wire.Users, wire.Groups = nil, nil, nil, nil
+	ingest(at, true, true) // A delayed batch must not clear the newer snapshot.
+	sessions, _, err := svc.ListSessions(ctx, node, telemetrystore.SessionQuery{Limit: 1, Sort: "connected", Search: "ALICE"})
+	testutil.NoError(t, err)
+	if len(sessions) != 1 || sessions[0].ID != "reported" || !sessions[0].ObservedAt.Equal(readAt) {
+		t.Fatalf("unchanged session did not follow the accepted snapshot: %+v", sessions)
+	}
+	bans, _, err := svc.ListIPBans(ctx, node, "2001:db8::1", "DB8", 1)
+	testutil.NoError(t, err)
+	if len(bans) != 1 || bans[0].IP != "2001:db8::2" {
+		t.Fatalf("unexpected current bans: %+v", bans)
+	}
+	var rx int64
+	testutil.NoError(t, store.QueryRow(ctx, `SELECT rx_bytes FROM observed_user_usage WHERE node_id=$1 AND username='alice' AND period='lifetime'`, node).Scan(&rx))
+	if rx != 17 {
+		t.Fatalf("replayed or unchanged observations altered cumulative usage: %d", rx)
+	}
+	ingest(readAt.Add(time.Second), true, true)
+	rows, err := store.AuditStore().VpnAuditRecords(ctx, auditstore.VpnAuditFilter{Kind: "observations", Workspace: workspace, Node: &node, Limit: 10})
+	testutil.NoError(t, err)
+	if len(rows) != 3 || rows[0].AbsentAt == nil || !rows[0].AbsentAt.Equal(next) ||
+		rows[1].AbsentAt == nil || !rows[1].AbsentAt.Equal(readAt.Add(time.Second)) || !rows[1].LastSeenAt.Equal(readAt) {
+		t.Fatalf("session history did not preserve last-seen and first-absence bounds: %+v", rows)
 	}
 }

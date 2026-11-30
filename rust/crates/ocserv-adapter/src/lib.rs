@@ -16,7 +16,6 @@ pub use parsing::{
     AdapterError, parse_ip_bans, parse_service_status, parse_sessions, parse_version,
 };
 use user_file::authoritative_user_owner;
-pub use user_file::parse_user_file;
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
@@ -33,9 +32,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use ocservia_agent_protocol::{
     ArtifactData, CertificateArtifactResult, CertificateCsrResult, CertificateRevokeResult,
     ConfigApplyResult, ConfigFingerprint, ConfigPlanResult, DesiredEffectObservation,
-    DesiredEffectState, GroupList, IpBanList, MAX_FRAME_BYTES, MAX_MANAGED_RESOURCES,
-    MutationResult, ObservedGroup, ObservedUser, OcservVersion, ServiceStatus, SessionList,
-    UserList,
+    DesiredEffectState, IpBanList, MAX_FRAME_BYTES, MAX_MANAGED_RESOURCES, MutationResult,
+    ObservedGroup, ObservedUser, OcservVersion, ServiceStatus, SessionList, UserGroupList,
 };
 use ocservia_contracts::generated::ocserv::platform::agent::v1::{
     SealedSecretPurpose, SealedSecretV1,
@@ -589,12 +587,9 @@ impl Adapter {
     /// # Errors
     /// Returns the first failing check's name and its bounded resource or parser error.
     pub async fn host_preflight(&self) -> Result<(), (&'static str, AdapterError)> {
-        self.user_list()
+        self.user_group_list()
             .await
-            .map_err(|error| ("ocpasswd.users", error))?;
-        self.group_list()
-            .await
-            .map_err(|error| ("ocpasswd.groups", error))?;
+            .map_err(|error| ("ocpasswd.users-groups", error))?;
         self.ocserv_version()
             .await
             .map_err(|error| ("ocserv.version", error))?;

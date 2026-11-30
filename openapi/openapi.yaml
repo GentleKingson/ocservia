@@ -473,14 +473,39 @@ paths:
         - $ref: "#/components/parameters/WorkspaceId"
         - $ref: "#/components/parameters/Cursor"
         - $ref: "#/components/parameters/PageSize"
+        - { in: query, name: q, description: Case-insensitive substring of node name or ID., schema: { type: string, maxLength: 256 } }
+        - { in: query, name: sort, schema: { type: string, enum: [id, name, heartbeat], default: id } }
+        - { in: query, name: trust, description: 'Comma-separated values: pending, active, revoked.', schema: { type: string } }
+        - { in: query, name: connection, description: 'Comma-separated values: online, offline.', schema: { type: string } }
+        - { in: query, name: freshness, description: 'Comma-separated values: fresh, stale, never.', schema: { type: string } }
+        - { in: query, name: path, description: 'Comma-separated values: direct, relay, unknown.', schema: { type: string } }
+        - { in: query, name: agent, description: 'Comma-separated values: current, upgrade_available, ahead, unsupported, unknown.', schema: { type: string } }
       responses:
         "200":
-          description: Nodes ordered by stable ID.
+          description: A page of matching nodes. Name is ascending; heartbeat is newest first with missing values last. Node ID breaks ties.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/NodePage"
         "400":
+          $ref: "#/components/responses/Problem"
+        default:
+          $ref: "#/components/responses/Problem"
+  /nodes/summary:
+    get:
+      operationId: getFleetSummary
+      summary: Summarize workspace node connectivity and observed sessions
+      tags: [nodes]
+      parameters:
+        - $ref: "#/components/parameters/WorkspaceId"
+      responses:
+        "200":
+          description: Fleet totals without individual node or session records.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FleetSummary"
+        "401":
           $ref: "#/components/responses/Problem"
         default:
           $ref: "#/components/responses/Problem"
@@ -511,9 +536,11 @@ paths:
         - $ref: "#/components/parameters/NodeId"
         - $ref: "#/components/parameters/Cursor"
         - $ref: "#/components/parameters/PageSize"
+        - { in: query, name: q, description: Case-insensitive substring of username or session ID or textual client/VPN IP., schema: { type: string, maxLength: 256 } }
+        - { in: query, name: sort, schema: { type: string, enum: [id, connected], default: id } }
       responses:
         "200":
-          description: Current observed sessions ordered by stable session ID.
+          description: A page of matching current sessions. Connected sorts newest first with session ID breaking ties.
           content:
             application/json:
               schema:
@@ -628,9 +655,12 @@ paths:
       tags: [nodes]
       parameters:
         - $ref: "#/components/parameters/NodeId"
+        - $ref: "#/components/parameters/Cursor"
+        - { in: query, name: page_size, schema: { type: integer, minimum: 1, maximum: 200, default: 200 } }
+        - { in: query, name: q, description: Substring of the canonical IP address., schema: { type: string, maxLength: 64 } }
       responses:
         "200":
-          description: At most 200 current typed ban observations.
+          description: A page of matching current ban observations ordered by IP address.
           content:
             application/json:
               schema:
@@ -732,12 +762,20 @@ paths:
         - name: since
           in: query
           required: false
+          description: Inclusive lower bound for the sample timestamp or rollup bucket start.
+          schema:
+            type: string
+            format: date-time
+        - name: until
+          in: query
+          required: false
+          description: Exclusive upper bound for the sample timestamp or rollup bucket start. The range may span at most 366 days.
           schema:
             type: string
             format: date-time
       responses:
         "200":
-          description: At most 2000 chronological telemetry points.
+          description: The newest 2000 matching telemetry points at most, returned in chronological order.
           content:
             application/json:
               schema:
@@ -1499,7 +1537,7 @@ paths:
       parameters:
         - { $ref: "#/components/parameters/WorkspaceId" }
         - { $ref: "#/components/parameters/PageSize" }
-        - { in: query, name: cursor, schema: { type: string, maxLength: 2048 } }
+        - { in: query, name: cursor, schema: { type: string, maxLength: 4096 } }
         - { in: query, name: kind, schema: { type: string, enum: [sessions, observations, network], default: sessions } }
         - { in: query, name: destination_ip, schema: { type: string } }
         - { in: query, name: username, schema: { type: string, maxLength: 128 } }
@@ -2612,6 +2650,16 @@ components:
         rtt_ms: { type: number, minimum: 0 }
         rtt_missing: { type: boolean, description: When true the required rtt_ms is a compatibility placeholder rather than a measurement. }
         relay_url: { type: string, format: uri }
+    FleetSummary:
+      type: object
+      additionalProperties: false
+      required: [online, offline, session_count, observed]
+      properties:
+        online: { type: integer, minimum: 0 }
+        offline: { type: integer, minimum: 0 }
+        session_count: { type: integer, format: int64, minimum: 0, description: Sessions from currently online nodes. }
+        observed: { type: integer, minimum: 0, description: Number of nodes contributing current session observations. }
+        last_known: { type: integer, format: int64, minimum: 0, description: Last known sessions from offline nodes with prior observations; omitted if none were observed. }
     NodePage:
       type: object
       additionalProperties: false
@@ -2660,12 +2708,13 @@ components:
     NodeIpBanPage:
       type: object
       additionalProperties: false
-      required: [items]
+      required: [items, page]
       properties:
         items:
           type: array
           maxItems: 200
           items: { $ref: "#/components/schemas/NodeIpBan" }
+        page: { $ref: "#/components/schemas/PageInfo" }
     TelemetryMetric:
       type: string
       enum: [cpu_usage_ratio, memory_used_bytes, network_rx_bytes, network_tx_bytes, session_count, connection_rtt_ms]

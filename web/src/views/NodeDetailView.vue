@@ -20,6 +20,9 @@ import {
 import { useRoute } from "vue-router";
 import { useI18n } from "vue-i18n";
 import { Button } from "../components/ui/button";
+import { Input } from "../components/ui/input";
+import { NativeSelect } from "../components/ui/native-select";
+import CursorNavigation from "../components/common/CursorNavigation.vue";
 import DataState from "../components/common/DataState.vue";
 import SectionCard from "../components/common/SectionCard.vue";
 import StatusBadge from "../components/common/StatusBadge.vue";
@@ -59,6 +62,15 @@ const routeNodeId = computed(() => {
 const currentNode = computed<NodeObservedState | undefined>(() =>
   fleet.selected?.id === routeNodeId.value ? fleet.selected : undefined,
 );
+const sessionSearch = ref("");
+const sessionSort = ref<"id" | "connected">("id");
+const ipBanSearch = ref("");
+function submitSessionQuery() {
+  fleet.setSessionQuery({
+    q: sessionSearch.value.trim(),
+    sort: sessionSort.value,
+  });
+}
 const detailState = computed(() => {
   if (!routeNodeId.value || fleet.selectionError === "notFound")
     return "not-found";
@@ -117,6 +129,9 @@ function closeNodeDialogs(): void {
 
 function selectRouteNode(): void {
   closeNodeDialogs();
+  sessionSearch.value = "";
+  sessionSort.value = "id";
+  ipBanSearch.value = "";
   if (routeNodeId.value) void fleet.select(routeNodeId.value);
   else fleet.detachOperation();
 }
@@ -313,6 +328,30 @@ function openPolicy(username: string): void {
               :stale="fleet.selectionError === 'unavailable'"
             />
           </div>
+          <form
+            class="flex flex-wrap gap-2"
+            @submit.prevent="submitSessionQuery"
+          >
+            <Input
+              v-model="sessionSearch"
+              type="search"
+              maxlength="64"
+              class="w-auto grow"
+              :aria-label="$t('searchSessions')"
+              :placeholder="$t('searchSessions')"
+            />
+            <NativeSelect
+              v-model="sessionSort"
+              :aria-label="$t('sortBy')"
+              @update:model-value="submitSessionQuery"
+            >
+              <option value="id">{{ $t("sessionId") }}</option>
+              <option value="connected">{{ $t("sortConnected") }}</option>
+            </NativeSelect>
+            <Button type="submit" variant="outline">{{
+              $t("vpnAuditSearch")
+            }}</Button>
+          </form>
           <NodeSectionState :state="fleet.sessionsState" />
           <ul v-if="fleet.sessions.length" class="m-0 grid list-none p-0">
             <li
@@ -418,9 +457,31 @@ function openPolicy(username: string): void {
               )
             }}
           </p>
+          <CursorNavigation
+            :previous="fleet.sessionsPrevious"
+            :next="!!fleet.sessionsNext"
+            :busy="fleet.sessionsState === 'loading'"
+            @move="fleet.moveSessions"
+          />
         </div>
         <div class="grid gap-2">
           <h3 class="m-0 text-sm font-semibold">{{ $t("ipBans") }}</h3>
+          <form
+            class="flex flex-wrap gap-2"
+            @submit.prevent="fleet.setBanSearch(ipBanSearch.trim())"
+          >
+            <Input
+              v-model="ipBanSearch"
+              type="search"
+              maxlength="64"
+              class="w-auto grow"
+              :aria-label="$t('searchIpBans')"
+              :placeholder="$t('searchIpBans')"
+            />
+            <Button type="submit" variant="outline">{{
+              $t("vpnAuditSearch")
+            }}</Button>
+          </form>
           <NodeSectionState :state="fleet.ipBansState" />
           <ul v-if="fleet.ipBans.length" class="m-0 grid list-none p-0">
             <li
@@ -456,6 +517,12 @@ function openPolicy(username: string): void {
               $t(currentNode.freshness === "never" ? "notObserved" : "noIpBans")
             }}
           </p>
+          <CursorNavigation
+            :previous="fleet.bansPrevious"
+            :next="!!fleet.bansNext"
+            :busy="fleet.ipBansState === 'loading'"
+            @move="fleet.moveBans"
+          />
         </div>
       </SectionCard>
 

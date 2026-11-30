@@ -99,11 +99,10 @@ pub(super) fn build_telemetry(
     let mut service = serde_json::json!({"active_state":"unknown","sub_state":"unknown"});
     let mut version = "unknown".to_owned();
     let mut sessions = None;
-    let mut ip_bans = Vec::new();
+    let mut ip_bans = None;
     let mut users = Vec::new();
     let mut groups = Vec::new();
-    let mut user_snapshot_complete = false;
-    let mut group_snapshot_complete = false;
+    let mut user_group_snapshot_complete = false;
     let mut fingerprint = serde_json::json!({});
     for observation in observations {
         match &observation.result {
@@ -120,17 +119,19 @@ pub(super) fn build_telemetry(
                 sessions = Some(session.session_cache.observe(value, now));
             }
             Some(privd_response::Result::IpBanList(value)) => {
-                ip_bans = value
-                    .bans
-                    .iter()
-                    .map(|ban| IpBanObservation {
-                        ip: ban.ip.clone(),
-                        seconds_remaining: ban.seconds_remaining,
-                    })
-                    .collect();
+                ip_bans = Some(
+                    value
+                        .bans
+                        .iter()
+                        .map(|ban| IpBanObservation {
+                            ip: ban.ip.clone(),
+                            seconds_remaining: ban.seconds_remaining,
+                        })
+                        .collect(),
+                );
             }
-            Some(privd_response::Result::UserList(value)) => {
-                user_snapshot_complete = true;
+            Some(privd_response::Result::UserGroupList(value)) => {
+                user_group_snapshot_complete = true;
                 let applied_users: std::collections::HashMap<String, u64> = session
                     .command_executor
                     .journal()
@@ -153,9 +154,6 @@ pub(super) fn build_telemetry(
                         }
                     })
                     .collect();
-            }
-            Some(privd_response::Result::GroupList(value)) => {
-                group_snapshot_complete = true;
                 let mut applied_groups: std::collections::HashMap<String, u64> = session
                     .command_executor
                     .journal()
@@ -184,7 +182,8 @@ pub(super) fn build_telemetry(
         }
     }
     let sessions = sessions.ok_or_else(|| invalid("privd session snapshot incomplete: check use-occtl = true and run sudo occtl --json show status"))?;
-    if !user_snapshot_complete || !group_snapshot_complete {
+    let ip_bans = ip_bans.ok_or_else(|| invalid("privd IP ban snapshot incomplete"))?;
+    if !user_group_snapshot_complete {
         return Err(invalid("privd user/group snapshot incomplete"));
     }
     if users.len() > MAX_MANAGED_RESOURCES || groups.len() > MAX_MANAGED_RESOURCES.saturating_mul(2)

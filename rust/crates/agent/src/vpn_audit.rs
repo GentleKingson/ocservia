@@ -74,12 +74,8 @@ fn reconcile_snapshot(
     let at = i64::try_from(sampled.duration_since(UNIX_EPOCH)?.as_millis())?;
     let mut db = open_spool(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     let tx = db.transaction()?;
-    for s in sessions {
-        let Some(start) = s.connected_at else {
-            continue;
-        };
-        let started = start.seconds * 1000 + i64::from(start.nanos) / 1_000_000;
-        tx.execute("INSERT INTO leases(boot,session_id,username,client_ip,ipv4,ipv6,connected_ms,updated_ms,active)
+    if !sessions.is_empty() {
+        let mut upsert = tx.prepare("INSERT INTO leases(boot,session_id,username,client_ip,ipv4,ipv6,connected_ms,updated_ms,active)
                 VALUES(?1,?2,?3,?4,?5,'',?6,?7,1)
                 ON CONFLICT(boot,session_id) DO UPDATE SET
                 connected_ms=CASE WHEN leases.active=1 AND leases.username=excluded.username AND leases.client_ip=excluded.client_ip
@@ -87,8 +83,22 @@ fn reconcile_snapshot(
                 ipv6=CASE WHEN leases.active=1 AND leases.username=excluded.username AND leases.client_ip=excluded.client_ip
                   AND excluded.ipv4=leases.ipv4 THEN leases.ipv6 ELSE '' END,
                 username=excluded.username,client_ip=excluded.client_ip,ipv4=excluded.ipv4,updated_ms=excluded.updated_ms,active=1
-                WHERE leases.updated_ms<excluded.updated_ms",
-                rusqlite::params![boot,s.session_id,s.username,s.client_ip,s.vpn_ip,started,at])?;
+                WHERE leases.updated_ms<excluded.updated_ms")?;
+        for s in sessions {
+            let Some(start) = s.connected_at else {
+                continue;
+            };
+            let started = start.seconds * 1000 + i64::from(start.nanos) / 1_000_000;
+            upsert.execute(rusqlite::params![
+                boot,
+                s.session_id,
+                s.username,
+                s.client_ip,
+                s.vpn_ip,
+                started,
+                at
+            ])?;
+        }
     }
     tx.execute(
         "DELETE FROM leases WHERE boot=?1 AND updated_ms<?2",

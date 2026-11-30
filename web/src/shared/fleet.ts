@@ -1,9 +1,9 @@
 import { ResponseError } from "@/api/transport";
 import type {
-  NodeIpBan,
   NodeObservedState,
-  NodeSession,
   Operation,
+  OperationSummary,
+  Schemas,
   UserGroupResourceState,
 } from "@/api/models";
 import { defineStore } from "pinia";
@@ -12,16 +12,20 @@ import { computed, onScopeDispose, ref, shallowRef } from "vue";
 import {
   disconnectSession,
   getOperation,
+  operationSummary,
   reloadService,
   removeIpBan,
   terminateSession,
 } from "../api/operations";
 import {
+  getFleetSummary,
   getNode,
   listNodeIpBans,
   listNodes,
   listNodeSessions,
   listNodeUserGroupState,
+  type NodeListQuery,
+  type SessionListQuery,
 } from "../api/nodes";
 import {
   eventStreamPath,
@@ -39,7 +43,6 @@ import {
 } from "../api/users";
 
 import { createReadRequest } from "./read-request";
-import { currentSessions } from "./metrics";
 import { abortableDelay } from "./abortable-delay";
 import { createForegroundRefresh, isPageActive } from "./foreground-refresh";
 
@@ -129,35 +132,46 @@ function createDetailSection<T>(empty: T, onSettled: () => void) {
   return { data, state, load, reset, cancel: reads.cancel };
 }
 
-async function collectAllPages<T>(
-  readPage: (cursor: string | undefined) => Promise<{
-    items: T[];
-    page: { has_more: boolean; next_cursor?: string };
-  }>,
-  canContinue: () => boolean,
-): Promise<T[] | undefined> {
-  const items: T[] = [];
-  let cursor: string | undefined;
-  do {
-    const page = await readPage(cursor);
-    if (!canContinue()) return undefined;
-    items.push(...page.items);
-    cursor = page.page.has_more ? page.page.next_cursor : undefined;
-  } while (cursor);
-  return items;
+function cursorNavigation() {
+  const stack = ref<string[]>([]);
+  return {
+    cursor: () => stack.value.at(-1),
+    previous: computed(() => stack.value.length > 0),
+    reset: () => {
+      stack.value = [];
+    },
+    move: (direction: -1 | 1, next?: string) => {
+      if (direction === -1) return stack.value.pop() !== undefined;
+      if (!next || next === stack.value.at(-1)) return false;
+      stack.value.push(next);
+      return true;
+    },
+  };
 }
 
 export const useFleetStore = defineStore("fleet", () => {
   const nodes = shallowRef<NodeObservedState[]>([]);
+  const nodesNext = ref<string>();
+  const nodesNav = cursorNavigation();
+  let nodesQuery: NodeListQuery = {};
+  const stats = shallowRef<Schemas["FleetSummary"]>();
+  const operations = shallowRef<OperationSummary>();
+  const operationsAt = ref<Date>();
+  const operationsUnavailable = ref(false);
   const selected = shallowRef<NodeObservedState>();
   function rescheduleDetail(): void {
     foregroundRefresh.reschedule();
   }
-  const sessionSection = createDetailSection<NodeSession[]>(
-    [],
-    rescheduleDetail,
-  );
-  const ipBanSection = createDetailSection<NodeIpBan[]>([], rescheduleDetail);
+  const sessionSection = createDetailSection<
+    Schemas["NodeSessionPage"] | undefined
+  >(undefined, rescheduleDetail);
+  const ipBanSection = createDetailSection<
+    Schemas["NodeIpBanPage"] | undefined
+  >(undefined, rescheduleDetail);
+  const sessionsNav = cursorNavigation();
+  const bansNav = cursorNavigation();
+  let sessionQuery: SessionListQuery = {};
+  let banSearch = "";
   const userGroupSection = createDetailSection<UserGroupResourceState[]>(
     [],
     rescheduleDetail,
@@ -172,7 +186,6 @@ export const useFleetStore = defineStore("fleet", () => {
   const selecting = ref(false);
   const selectionError = ref<"" | "notFound" | "unavailable">("");
   const unavailable = ref(false);
-  // When the complete node snapshot was last replaced, for freshness labels.
   const snapshotAt = ref<Date>();
   let source: EventSource | undefined;
   // Platform event the node snapshot already covers. The stream resumes after
@@ -181,56 +194,43 @@ export const useFleetStore = defineStore("fleet", () => {
   let eventCursor: string | undefined;
   const streamConnected = ref(false);
   let selectionTarget: string | undefined;
-  let detailMode = false;
+  let mode: "nodes" | "overview" | "detail" | undefined;
   let activeSection = "";
   let connectSequence = 0;
+  let connecting = false;
   const rebuildReads = createReadRequest();
   const selectReads = createReadRequest();
   let operationController: AbortController | undefined;
-
-  const fleetStats = computed(() => {
-    let onlineCount = 0;
-    let totalSessions = 0;
-    let lastKnown: number | undefined;
-    let observed = 0;
-    for (const node of nodes.value) {
-      if (node.connection_state === "online") onlineCount += 1;
-      if (currentSessions(node)) {
-        totalSessions += node.session_count;
-        observed++;
-      } else if (node.freshness !== "never")
-        lastKnown = (lastKnown ?? 0) + node.session_count;
-    }
-    return {
-      online: onlineCount,
-      offline: nodes.value.length - onlineCount,
-      sessionCount: totalSessions,
-      observed,
-      lastKnown,
-    };
-  });
 
   async function rebuild(): Promise<void> {
     if (!isPageActive()) return;
     const request = rebuildReads.begin();
     loading.value = true;
     try {
-      // Read the cursor before the nodes so events racing the snapshot are
-      // still delivered. An open stream keeps the cursor current itself.
-      // Retain the last known cursor when the lookup fails.
-      const snapshotEvents = source
-        ? undefined
-        : await listEvents(undefined, request.signal, "desc", 1).catch(
-            () => undefined,
-          );
-      if (!request.current()) return;
-      const rebuilt = await collectAllPages(
-        (cursor) => listNodes(cursor, request.signal),
-        () => request.current(),
-      );
-      if (!rebuilt) return;
-      nodes.value = rebuilt;
-      if (!source && snapshotEvents) eventCursor = snapshotEvents.items[0]?.id;
+      if (mode === "overview") {
+        // An operations error must not discard a successful fleet read, or vice versa.
+        const [fleetRead, operationsRead] = await Promise.allSettled([
+          getFleetSummary(request.signal),
+          operationSummary(request.signal),
+        ]);
+        if (!request.current()) return;
+        operationsUnavailable.value = operationsRead.status === "rejected";
+        if (operationsRead.status === "fulfilled") {
+          operations.value = operationsRead.value;
+          operationsAt.value = new Date();
+        }
+        if (fleetRead.status === "rejected") throw fleetRead.reason;
+        stats.value = fleetRead.value;
+      } else {
+        const cursor = nodesNav.cursor();
+        const page = await listNodes(
+          { page_size: 50, ...nodesQuery, ...(cursor ? { cursor } : {}) },
+          request.signal,
+        );
+        if (!request.current()) return;
+        nodes.value = page.items;
+        nodesNext.value = page.page.next_cursor;
+      }
       snapshotAt.value = new Date();
       initialized.value = true;
       unavailable.value = false;
@@ -244,16 +244,23 @@ export const useFleetStore = defineStore("fleet", () => {
     }
   }
 
+  function readNodePage(delay = 0): void {
+    rebuildReads.cancel();
+    nodes.value = [];
+    nodesNext.value = undefined;
+    loading.value = true;
+    foregroundRefresh.request(delay);
+  }
+
   async function select(nodeId: string): Promise<void> {
     if (selectionTarget !== nodeId) {
       clearOperation();
-      selected.value =
-        !unavailable.value &&
-        snapshotAt.value &&
-        Date.now() - snapshotAt.value.getTime() < 60_000
-          ? nodes.value.find((node) => node.id === nodeId)
-          : undefined;
+      selected.value = undefined;
       for (const section of detailSections) section.reset();
+      sessionsNav.reset();
+      bansNav.reset();
+      sessionQuery = {};
+      banSearch = "";
     }
     selectionTarget = nodeId;
     const request = selectReads.begin();
@@ -285,23 +292,34 @@ export const useFleetStore = defineStore("fleet", () => {
 
   function loadActiveSection(nodeId: string): void {
     if (activeSection === "#node-sessions") {
-      void sessionSection.load(
-        async (signal) =>
-          (await collectAllPages(
-            (cursor) => listNodeSessions(nodeId, cursor, signal),
-            () => {
-              signal.throwIfAborted();
-              return true;
-            },
-          )) ?? [],
-      );
-      void ipBanSection.load(
-        async (signal) => (await listNodeIpBans(nodeId, signal)).items,
-      );
+      loadSessionPage(nodeId);
+      loadBanPage(nodeId);
     } else if (activeSection === "#node-users-groups")
       void userGroupSection.load(
         async (signal) => (await listNodeUserGroupState(nodeId, signal)).items,
       );
+  }
+
+  function loadSessionPage(nodeId: string): void {
+    const cursor = sessionsNav.cursor();
+    void sessionSection.load((signal) =>
+      listNodeSessions(
+        nodeId,
+        { page_size: 50, ...sessionQuery, ...(cursor ? { cursor } : {}) },
+        signal,
+      ),
+    );
+  }
+
+  function loadBanPage(nodeId: string): void {
+    const cursor = bansNav.cursor();
+    void ipBanSection.load((signal) =>
+      listNodeIpBans(
+        nodeId,
+        { page_size: 50, q: banSearch, ...(cursor ? { cursor } : {}) },
+        signal,
+      ),
+    );
   }
 
   async function runOperation(
@@ -395,6 +413,7 @@ export const useFleetStore = defineStore("fleet", () => {
 
   function pauseRefresh(): void {
     connectSequence += 1;
+    connecting = false;
     source?.close();
     source = undefined;
     streamConnected.value = false;
@@ -409,25 +428,24 @@ export const useFleetStore = defineStore("fleet", () => {
 
   const foregroundRefresh = createForegroundRefresh(
     async () => {
-      const sequence = connectSequence;
-      if (detailMode) {
+      if (!source) void connect();
+      if (mode === "detail") {
         if (selectionTarget && !selectReads.pending)
           await select(selectionTarget);
-      } else if (!rebuildReads.pending) {
+      } else if (mode && !rebuildReads.pending) {
         await rebuild();
       }
-      if (sequence === connectSequence && isPageActive() && !source)
-        await connect();
     },
     () =>
       streamConnected.value &&
-      (detailMode
+      (mode === "detail"
         ? selectionError.value !== "unavailable" &&
           detailSections.every(
             ({ state }) =>
               state.value !== "stale" && state.value !== "unavailable",
           )
-        : !unavailable.value)
+        : !unavailable.value &&
+          (mode !== "overview" || !operationsUnavailable.value))
         ? 60_000
         : 15_000,
     pauseRefresh,
@@ -447,18 +465,18 @@ export const useFleetStore = defineStore("fleet", () => {
 
   function stop(): void {
     foregroundRefresh.stop();
+    mode = undefined;
     clearSelection();
   }
 
   async function connect(): Promise<void> {
     foregroundRefresh.start(false);
-    if (!isPageActive()) return;
+    if (!isPageActive() || connecting || source) return;
+    connecting = true;
     const sequence = ++connectSequence;
-    source?.close();
-    source = undefined;
-    streamConnected.value = false;
     try {
-      if (detailMode && !eventCursor) {
+      // Do not replay all retained events on the first visit.
+      if (!eventCursor) {
         const page = await listEvents(undefined, undefined, "desc", 1).catch(
           () => undefined,
         );
@@ -472,8 +490,8 @@ export const useFleetStore = defineStore("fleet", () => {
       stream.onopen = () => {
         if (sequence !== connectSequence || source !== stream) return;
         streamConnected.value = true;
-        if (!detailMode && unavailable.value) foregroundRefresh.request();
-        else foregroundRefresh.reschedule();
+        // Cover updates between the initial read and the stream positioning.
+        foregroundRefresh.request(fleetEventRefreshDelay);
       };
       stream.addEventListener("platform", (message) => {
         if (sequence !== connectSequence || source !== stream) {
@@ -498,7 +516,6 @@ export const useFleetStore = defineStore("fleet", () => {
           typeof event.node_id !== "string"
         )
           return;
-        // Routine observations are picked up by the periodic snapshot.
         const connectionChanged =
           event.type === "connected" ||
           event.type === "disconnected" ||
@@ -506,10 +523,13 @@ export const useFleetStore = defineStore("fleet", () => {
         const commandFinished =
           event.type === "command_result" || event.type === "simulation_result";
         const selectedEvent = event.node_id === selectionTarget;
-        if (detailMode && connectionChanged) snapshotAt.value = undefined;
         if (
-          (connectionChanged && (!detailMode || selectedEvent)) ||
-          (detailMode && commandFinished && selectedEvent)
+          mode === "detail"
+            ? selectedEvent &&
+              (connectionChanged ||
+                commandFinished ||
+                event.type === "telemetry")
+            : connectionChanged || (mode === "overview" && commandFinished)
         )
           foregroundRefresh.request(fleetEventRefreshDelay);
         if (commandFinished && typeof window !== "undefined")
@@ -520,15 +540,19 @@ export const useFleetStore = defineStore("fleet", () => {
           stream.close();
           return;
         }
+        // Reposition after a terminal error, such as an expired cursor.
+        // A REST refresh on reconnect covers the gap.
+        if (stream.readyState === EventSource.CLOSED) eventCursor = undefined;
         stream.close();
         source = undefined;
         streamConnected.value = false;
-        if (!detailMode) unavailable.value = true;
         foregroundRefresh.reschedule();
         void probeAuthentication().catch(() => undefined);
       };
     } catch {
-      if (sequence === connectSequence && !detailMode) unavailable.value = true;
+      // Snapshot polling continues if the stream cannot be opened.
+    } finally {
+      if (sequence === connectSequence) connecting = false;
     }
   }
 
@@ -538,16 +562,54 @@ export const useFleetStore = defineStore("fleet", () => {
     initialized.value = false;
     unavailable.value = false;
     nodes.value = [];
+    stats.value = undefined;
+    operations.value = undefined;
+    operationsAt.value = undefined;
+    operationsUnavailable.value = false;
     snapshotAt.value = undefined;
   }
   onScopeDispose(disconnect);
   return {
     nodes,
     selected,
-    sessions: sessionSection.data,
+    sessions: computed(() => sessionSection.data.value?.items ?? []),
     sessionsState: sessionSection.state,
-    ipBans: ipBanSection.data,
+    sessionsPrevious: sessionsNav.previous,
+    sessionsNext: computed(() => sessionSection.data.value?.page.next_cursor),
+    setSessionQuery: (query: SessionListQuery) => {
+      sessionQuery = query;
+      sessionsNav.reset();
+      sessionSection.reset();
+      if (selectionTarget) loadSessionPage(selectionTarget);
+    },
+    moveSessions: (direction: -1 | 1) => {
+      if (
+        selectionTarget &&
+        sessionsNav.move(direction, sessionSection.data.value?.page.next_cursor)
+      ) {
+        sessionSection.reset();
+        loadSessionPage(selectionTarget);
+      }
+    },
+    ipBans: computed(() => ipBanSection.data.value?.items ?? []),
     ipBansState: ipBanSection.state,
+    bansPrevious: bansNav.previous,
+    bansNext: computed(() => ipBanSection.data.value?.page.next_cursor),
+    setBanSearch: (query: string) => {
+      banSearch = query;
+      bansNav.reset();
+      ipBanSection.reset();
+      if (selectionTarget) loadBanPage(selectionTarget);
+    },
+    moveBans: (direction: -1 | 1) => {
+      if (
+        selectionTarget &&
+        bansNav.move(direction, ipBanSection.data.value?.page.next_cursor)
+      ) {
+        ipBanSection.reset();
+        loadBanPage(selectionTarget);
+      }
+    },
     userGroupState: userGroupSection.data,
     userGroupReadState: userGroupSection.state,
     latestOperation,
@@ -560,21 +622,37 @@ export const useFleetStore = defineStore("fleet", () => {
     selectionError,
     unavailable,
     snapshotAt,
-    stats: fleetStats,
+    stats,
+    operations,
+    operationsAt,
+    operationsUnavailable,
     rebuild,
-    start: (mode: "fleet" | "detail" = "fleet") => {
-      detailMode = mode === "detail";
+    nodesPrevious: nodesNav.previous,
+    nodesNext,
+    setNodesQuery: (query: NodeListQuery) => {
+      nodesQuery = query;
+      nodesNav.reset();
+      readNodePage(200);
+    },
+    moveNodes: (direction: -1 | 1) => {
+      if (nodesNav.move(direction, nodesNext.value)) readNodePage();
+    },
+    start: (view: "nodes" | "overview" | "detail") => {
+      if (mode !== view) {
+        rebuildReads.cancel();
+        loading.value = false;
+        initialized.value = false;
+        unavailable.value = false;
+        snapshotAt.value = undefined;
+      }
+      mode = view;
       foregroundRefresh.start(false);
-      if (
-        !detailMode &&
-        (!snapshotAt.value ||
-          unavailable.value ||
-          Date.now() - snapshotAt.value.getTime() >= 60_000)
-      )
-        foregroundRefresh.request();
+      if (mode !== "detail") foregroundRefresh.request();
       else if (!source) void connect();
     },
     setSection: (hash: string) => {
+      if (activeSection !== hash)
+        for (const section of detailSections) section.cancel();
       activeSection = hash;
       if (selected.value && !selecting.value && !selectionError.value)
         loadActiveSection(selected.value.id);

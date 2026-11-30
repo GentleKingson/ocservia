@@ -98,10 +98,9 @@ type Point struct {
 }
 
 type Group struct {
-	Name       string
-	Members    []string
-	Revision   int64
-	ObservedAt time.Time
+	Name     string   `json:"name"`
+	Members  []string `json:"members"`
+	Revision uint64   `json:"revision"`
 }
 
 type SecurityEvent struct {
@@ -112,11 +111,35 @@ type SecurityEvent struct {
 	Detail     json.RawMessage `json:"detail"`
 }
 
+type NodeQuery struct {
+	After                                             uuid.UUID
+	Name, Search, Sort                                string
+	Heartbeat                                         *time.Time
+	Trust, Connection, Freshness, Path, AgentVersions []string
+	Limit                                             int
+}
+
+type SessionQuery struct {
+	After, Search, Sort string
+	ConnectedAt         time.Time
+	Limit               int
+}
+
+type FleetSummary struct {
+	Online       int    `json:"online"`
+	Offline      int    `json:"offline"`
+	SessionCount int64  `json:"session_count"`
+	Observed     int    `json:"observed"`
+	LastKnown    *int64 `json:"last_known,omitempty"`
+}
+
 type Store interface {
-	Nodes(context.Context, uuid.UUID, uuid.UUID, int) ([]Node, error)
+	Nodes(context.Context, uuid.UUID, NodeQuery, time.Time) ([]Node, error)
+	AgentVersions(context.Context, uuid.UUID) ([]string, error)
+	FleetSummary(context.Context, uuid.UUID, time.Time) (FleetSummary, error)
 	Node(context.Context, uuid.UUID) (Node, error)
-	Sessions(context.Context, uuid.UUID, string, int) ([]ReadSession, error)
-	IPBans(context.Context, uuid.UUID, int) ([]IPBan, error)
+	Sessions(context.Context, uuid.UUID, SessionQuery) ([]ReadSession, error)
+	IPBans(context.Context, uuid.UUID, string, string, int) ([]IPBan, error)
 
 	InsertObservation(context.Context, uuid.UUID, uuid.UUID, uint64, string, int, Snapshot, []SecurityEvent) (inserted, updated bool, err error)
 	ReplaceSessions(context.Context, uuid.UUID, time.Time, []Session) error
@@ -128,11 +151,11 @@ type Store interface {
 	InsertUpgrade(context.Context, uuid.UUID, Upgrade) error
 
 	InsertHistory(context.Context, uuid.UUID, uuid.UUID, []Sample) error
-	History(context.Context, uuid.UUID, string, string, time.Time) ([]Point, error)
+	History(context.Context, uuid.UUID, string, string, time.Time, time.Time) ([]Point, error)
 	MaintainHistory(context.Context, time.Time) error
 	EnsureUpcomingPartitions(context.Context) error
 
-	ReplaceGroups(context.Context, uuid.UUID, []Group) error
+	ReplaceGroups(context.Context, uuid.UUID, time.Time, []Group) error
 }
 
 func FromTransaction(tx database.Tx) Store {
