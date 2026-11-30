@@ -1119,6 +1119,11 @@ export interface components {
       | "drifted"
       | "superseded";
     Operation: {
+      kind?: string;
+      resource_key?: string;
+      node_name?: string;
+      failure_code?: string;
+      from_version?: string;
       id: components["schemas"]["UuidV7"];
       state: components["schemas"]["OperationState"];
       node_id?: components["schemas"]["UuidV7"];
@@ -1505,7 +1510,10 @@ export interface components {
       observed_rx_bytes: number;
       /** Format: int64 */
       observed_tx_bytes: number;
-      /** Format: date-time */
+      /**
+       * Format: date-time
+       * @description Oldest last observation across the selected directions. Absent if any selected direction has never been observed in this period.
+       */
       observed_at?: string;
       exceeded: boolean;
       expired: boolean;
@@ -1785,8 +1793,11 @@ export interface components {
        * @description Current node_config_state.revision for ConfigPlan expected_revision, not the node version or desired configuration revision. Zero means no configuration state exists yet or its revision is zero. An absent field means unknown, never zero. Clients must not submit a revision they cannot represent exactly (for JavaScript, a safe integer).
        */
       config_revision?: number;
-      /** @enum {string} */
-      trust_status: "pending" | "active" | "revoked" | "offline";
+      /**
+       * @description Enrollment trust does not change when the Agent disconnects.
+       * @enum {string}
+       */
+      trust_status: "pending" | "active" | "revoked";
       /** @enum {string} */
       connection_state: "online" | "offline";
       /** @enum {string} */
@@ -1815,9 +1826,21 @@ export interface components {
       ocserv_version?: string;
       os_release?: string;
       ocserv?: {
+        service?: {
+          active_state?: string;
+          sub_state?: string;
+        } & {
+          [key: string]: unknown;
+        };
+      } & {
         [key: string]: unknown;
       };
       system?: {
+        cpu_usage_ratio?: number;
+        memory_used_bytes?: number;
+        network_rx_bytes?: number;
+        network_tx_bytes?: number;
+      } & {
         [key: string]: unknown;
       };
       path?: components["schemas"]["ConnectionPathState"];
@@ -1828,6 +1851,8 @@ export interface components {
       /** @enum {string} */
       mode: "direct" | "relay" | "unknown";
       rtt_ms: number;
+      /** @description When true the required rtt_ms is a compatibility placeholder rather than a measurement. */
+      rtt_missing?: boolean;
       /** Format: uri */
       relay_url?: string;
     } & {
@@ -1838,6 +1863,12 @@ export interface components {
       page: components["schemas"]["PageInfo"];
     };
     NodeSession: {
+      /** @description Start is the first observation rather than a reported connection time. */
+      start_estimated?: boolean;
+      /** Format: ip */
+      vpn_ip?: string;
+      /** Format: date-time */
+      observed_at?: string;
       id: string;
       username: string;
       /** Format: ip */
@@ -1848,6 +1879,10 @@ export interface components {
       bytes_in: number;
       /** Format: int64 */
       bytes_out: number;
+      /** @description When true bytes_in is a compatibility placeholder. */
+      bytes_in_missing?: boolean;
+      /** @description When true bytes_out is a compatibility placeholder. */
+      bytes_out_missing?: boolean;
     };
     NodeSessionPage: {
       items: components["schemas"]["NodeSession"][];
@@ -1982,6 +2017,7 @@ export interface components {
       bytes_out?: string;
     };
     AuditEventPage: {
+      page: components["schemas"]["PageInfo"];
       items: components["schemas"]["AuditEvent"][];
     };
     AuditVerification: {
@@ -2142,6 +2178,8 @@ export interface operations {
   listOperations: {
     parameters: {
       query?: {
+        /** @description Restrict to the active operations counted by the summary. */
+        scope?: "active";
         /** @description Opaque cursor returned by the previous page. */
         cursor?: components["parameters"]["Cursor"];
         page_size?: components["parameters"]["PageSize"];
@@ -3817,6 +3855,10 @@ export interface operations {
     parameters: {
       query?: {
         page_size?: components["parameters"]["PageSize"];
+        /** @description Opaque cursor returned by the previous page. */
+        cursor?: components["parameters"]["Cursor"];
+        q?: string;
+        result?: "intent" | "succeeded" | "failed";
       };
       header?: {
         /** @description Required when the principal can access more than one workspace; otherwise the sole authorized workspace is inferred. */

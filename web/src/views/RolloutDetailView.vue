@@ -366,6 +366,10 @@ onBeforeUnmount(() => {
               :tone="rolloutNodeTone(node.state)"
               :label="$t(`rolloutNode_${node.state}`)"
             />
+            <span class="text-muted-foreground text-xs"
+              >{{ node.from_version || "—" }} →
+              {{ rollout.target_version }}</span
+            >
             <code
               v-if="node.operation_id"
               class="text-muted-foreground text-xs"

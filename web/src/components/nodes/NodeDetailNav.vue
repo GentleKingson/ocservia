@@ -1,5 +1,5 @@
 <script setup lang="ts">
-defineProps<{ placeholder?: boolean }>();
+defineProps<{ placeholder?: boolean; active?: string }>();
 
 const sections = [
   ["node-overview", "nodeOverview"],
@@ -26,13 +26,14 @@ const item =
     class="border-border mb-4 flex overflow-x-auto border-b"
     :aria-label="$t('nodeDetail')"
   >
-    <a
+    <RouterLink
       v-for="[id, label] in sections"
       :key="id"
-      :href="`#${id}`"
-      :class="item"
+      :to="{ hash: `#${id}` }"
+      :aria-current="active === '#' + id ? 'page' : undefined"
+      :class="[item, active === '#' + id && 'border-primary text-foreground']"
       class="hover:text-foreground hover:border-primary focus-visible:outline-ring focus-visible:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2"
-      >{{ $t(label) }}</a
+      >{{ $t(label) }}</RouterLink
     >
   </nav>
 </template>

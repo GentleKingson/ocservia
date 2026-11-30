@@ -60,6 +60,7 @@ export function listNodeUserGroupState(nodeId: string, signal?: AbortSignal) {
 export function listNodeTelemetry(
   nodeId: string,
   metric: Schemas["TelemetryMetric"],
+  resolution: Schemas["TelemetryPointPage"]["resolution"],
   since: string,
   signal: AbortSignal,
 ) {
@@ -67,7 +68,7 @@ export function listNodeTelemetry(
     client.GET("/nodes/{node_id}/telemetry", {
       params: {
         path: { node_id: nodeId },
-        query: { metric, resolution: "raw", since },
+        query: { metric, resolution, since },
       },
       signal,
     }),

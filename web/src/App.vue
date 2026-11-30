@@ -17,6 +17,14 @@ import { createForegroundRefresh } from "./shared/foreground-refresh";
 
 const readiness = useReadinessStore();
 const router = useRouter();
+const fleet = useFleetStore();
+watch(
+  () => router.currentRoute.value.name,
+  (name) => {
+    if (name !== "overview" && name !== "nodes" && name !== "node-detail")
+      fleet.stop();
+  },
+);
 const isLogin = computed(() => router.currentRoute.value.name === "login");
 const workspace = ref<Workspace>();
 // The shell stays hidden until the session is confirmed, so signed-out
@@ -35,7 +43,8 @@ onMounted(async () => {
     async (login) => {
       foregroundRefresh.stop();
       if (login) {
-        useFleetStore().disconnect();
+        fleet.disconnect();
+        authenticated.value = false;
         return;
       }
       foregroundRefresh.start();
@@ -57,6 +66,7 @@ onMounted(async () => {
   );
 });
 onBeforeUnmount(() => {
+  fleet.disconnect();
   stopLoginWatch?.();
   foregroundRefresh.stop();
 });

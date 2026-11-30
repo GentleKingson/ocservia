@@ -2,12 +2,20 @@ import type { NodeObservedState } from "./models";
 import { client, fencedRequest, read } from "./transport";
 import { getWorkspaceId } from "./workspace";
 
-export async function listOperations(cursor?: string, signal?: AbortSignal) {
+export async function listOperations(
+  cursor?: string,
+  signal?: AbortSignal,
+  active = false,
+) {
   return read(
     client.GET("/operations", {
       params: {
         header: { "X-Workspace-ID": await getWorkspaceId() },
-        query: { page_size: 200, ...(cursor ? { cursor } : {}) },
+        query: {
+          page_size: 200,
+          ...(cursor ? { cursor } : {}),
+          ...(active ? { scope: "active" as const } : {}),
+        },
       },
       signal: signal ?? null,
     }),

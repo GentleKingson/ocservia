@@ -28,13 +28,13 @@ func (s *Service) Get(ctx context.Context, id uuid.UUID) (Operation, error) {
 	return result, err
 }
 
-func (s *Service) ListInWorkspace(ctx context.Context, workspaceID, after uuid.UUID, limit int) ([]Operation, bool, error) {
+func (s *Service) ListInWorkspace(ctx context.Context, workspaceID, after uuid.UUID, limit int, active bool) ([]Operation, bool, error) {
 	if limit < 1 || limit > 200 {
 		return nil, false, errors.New("operation page size must be between 1 and 200")
 	}
 	var values []Operation
 	err := database.Within(ctx, s.backend, database.ReadCommitted, func(tx database.Tx) (err error) {
-		values, err = operationstore.FromTransaction(tx).ListInWorkspace(ctx, workspaceID, after, limit+1)
+		values, err = operationstore.FromTransaction(tx).ListInWorkspace(ctx, workspaceID, after, limit+1, active)
 		return err
 	})
 	if err != nil {

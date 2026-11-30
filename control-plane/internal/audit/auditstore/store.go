@@ -93,7 +93,7 @@ type Store interface {
 	Events(context.Context, uuid.UUID, func(EventRow) error) error
 	EventsFrom(context.Context, uuid.UUID, time.Time, uuid.UUID, func(EventRow) error) error
 	LatestEvent(context.Context, uuid.UUID) (uuid.UUID, []byte, error)
-	RecentEvents(context.Context, uuid.UUID, int) ([]RecentEvent, error)
+	RecentEvents(context.Context, uuid.UUID, uuid.UUID, string, string, int) ([]RecentEvent, error)
 	LatestCheckpoint(context.Context, uuid.UUID) (uuid.UUID, []byte, []byte, time.Time, int16, error)
 	AddCheckpoint(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, []byte, []byte) error
 	Workspaces(context.Context) ([]uuid.UUID, error)

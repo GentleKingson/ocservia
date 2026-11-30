@@ -15,6 +15,11 @@ const ReconciliationAttemptLimit = 64
 var ErrIdempotencyConflict = errors.New("idempotency key was reused with different input")
 
 type Operation struct {
+	Kind                   string     `json:"kind,omitempty"`
+	ResourceKey            string     `json:"resource_key,omitempty"`
+	NodeName               string     `json:"node_name,omitempty"`
+	FailureCode            string     `json:"failure_code,omitempty"`
+	FromVersion            string     `json:"from_version,omitempty"`
 	ID                     string     `json:"id"`
 	State                  string     `json:"state"`
 	NodeID                 *string    `json:"node_id,omitempty"`
@@ -261,7 +266,7 @@ type Store interface {
 	SupersedePending(context.Context, uuid.UUID, string, time.Time) error
 	Get(context.Context, uuid.UUID) (Operation, error)
 	OperationState(context.Context, uuid.UUID) (string, error)
-	ListInWorkspace(context.Context, uuid.UUID, uuid.UUID, int) ([]Operation, error)
+	ListInWorkspace(context.Context, uuid.UUID, uuid.UUID, int, bool) ([]Operation, error)
 	SummaryInWorkspace(context.Context, uuid.UUID) (Summary, error)
 	FindIdempotent(context.Context, uuid.UUID, string) (Operation, []byte, error)
 	Events(context.Context, uuid.UUID, uuid.UUID, int) ([]Event, error)

@@ -83,40 +83,17 @@ func TestUsageCrossStoreTransactionIntegration(t *testing.T) {
 	ctx := context.Background()
 	// One pooled connection keeps temporary fixtures isolated from real data.
 	for _, sql := range []string{
-		`CREATE TEMP TABLE user_usage_cursors (node_id uuid, session_id text, connected_at timestamptz, username text, rx_bytes bigint, tx_bytes bigint, observed_at timestamptz, PRIMARY KEY(node_id,session_id,connected_at))`,
-		`CREATE TEMP TABLE observed_user_usage (node_id uuid, username text, period text, period_start timestamptz, rx_bytes bigint, tx_bytes bigint, observed_at timestamptz, PRIMARY KEY(node_id,username,period,period_start))`,
+		`CREATE TEMP TABLE node_sessions (node_id uuid, session_id text, connected_at timestamptz, start_estimated boolean, bytes_in bigint, bytes_out bigint, vpn_ip inet, PRIMARY KEY(node_id,session_id))`,
+		`CREATE TEMP TABLE user_usage_cursors (node_id uuid, session_id text, connected_at timestamptz, username text, rx_bytes bigint, tx_bytes bigint, observed_at timestamptz, generation text, boot_id text, agent_instance_id uuid, PRIMARY KEY(node_id,session_id,connected_at))`,
+		`CREATE TEMP TABLE observed_user_usage (node_id uuid, username text, period text, period_start timestamptz, rx_bytes bigint, tx_bytes bigint, observed_at timestamptz, rx_observed_at timestamptz, tx_observed_at timestamptz, PRIMARY KEY(node_id,username,period,period_start))`,
 	} {
-		if _, err := b.Exec(ctx, sql); err != nil {
-			t.Fatal(err)
-		}
+		_, err := b.Exec(ctx, sql)
+		testutil.NoError(t, err)
 	}
 	for _, rollback := range []bool{true, false} {
 		sentinel := errors.New("business failure")
 		err := database.Within(ctx, b, database.ReadCommitted, func(tx database.Tx) error {
-			a, other := NewUsageStore(tx), NewUsageStore(tx)
-			node := uuid.New()
-			now := time.Now().UTC().Truncate(time.Microsecond)
-			sample := userstore.UsageSample{SessionID: "session", Username: "user", Connected: now, ObservedAt: now, RXBytes: 10, TXBytes: 20}
-			if err := userstore.RecordUsageTx(ctx, a, node, []userstore.UsageSample{sample}); err != nil {
-				return err
-			}
-			key := userstore.UsageKey{SessionID: sample.SessionID, Connected: now}
-			cursors, err := other.LockCursors(ctx, node, []userstore.UsageKey{key})
-			if err != nil || cursors[key].RXBytes != 10 {
-				t.Fatalf("second store cannot see uncommitted cursor: %+v %v", cursors[key], err)
-			}
-			sample.RXBytes = 15
-			sample.ObservedAt = now.Add(time.Second)
-			if err := userstore.RecordUsageTx(ctx, other, node, []userstore.UsageSample{sample, sample}); err != nil {
-				return err
-			}
-			var total int64
-			if err := tx.(*transaction).QueryRow(ctx, "SELECT sum(rx_bytes) FROM observed_user_usage").Scan(&total); err != nil {
-				return err
-			}
-			if total != 30 {
-				t.Fatalf("replay/delta total: %d", total)
-			}
+			checkSessionQuota(t, tx.(*transaction))
 			if rollback {
 				return sentinel
 			}
@@ -129,10 +106,55 @@ func TestUsageCrossStoreTransactionIntegration(t *testing.T) {
 		if err := b.QueryRow(ctx, "SELECT (SELECT count(*) FROM user_usage_cursors),(SELECT count(*) FROM observed_user_usage)").Scan(&cursors, &totals); err != nil {
 			t.Fatal(err)
 		}
-		if rollback && (cursors != 0 || totals != 0) || !rollback && (cursors != 1 || totals != 2) {
+		if rollback && (cursors != 0 || totals != 0) || !rollback && (cursors == 0 || totals != 4) {
 			t.Fatalf("atomicity: cursors=%d totals=%d", cursors, totals)
 		}
 	}
+}
+
+func checkSessionQuota(t *testing.T, tx *transaction) {
+	t.Helper()
+	ctx, node := context.Background(), uuid.New()
+	start := time.Date(2026, 1, 5, 0, 0, 1, 0, time.UTC)
+	s := userstore.UsageSample{SessionID: "17", Username: "alice", Instance: uuid.New(), Legacy: true, StartEstimated: true, Connected: start, ObservedAt: start}
+	observe := func(rx, want int64) {
+		t.Helper()
+		s.RXBytes = rx
+		s.ObservedAt = s.ObservedAt.Add(time.Second)
+		testutil.NoError(t, userstore.RecordUsageTx(ctx, NewUsageStore(tx), node, []userstore.UsageSample{s, s}))
+		_, err := tx.Exec(ctx, `INSERT INTO node_sessions(node_id,session_id,connected_at,start_estimated,bytes_in) VALUES($1,$2,$3,$4,$5)
+		 ON CONFLICT(node_id,session_id) DO UPDATE SET connected_at=EXCLUDED.connected_at,start_estimated=EXCLUDED.start_estimated,bytes_in=EXCLUDED.bytes_in`, node, s.SessionID, s.Connected, s.StartEstimated, rx)
+		testutil.NoError(t, err)
+		var got int64
+		var rxAt, txAt *time.Time
+		testutil.NoError(t, tx.QueryRow(ctx, `SELECT rx_bytes,rx_observed_at,tx_observed_at FROM observed_user_usage WHERE node_id=$1 AND username=$2 AND period='monthly'`, node, s.Username).Scan(&got, &rxAt, &txAt))
+		if got != want || rxAt == nil || txAt != nil {
+			t.Fatalf("%s sample %d: usage %d, want %d; directions %v/%v", s.Username, rx, got, want, rxAt, txAt)
+		}
+	}
+	observe(100, 0) // Estimated start: baseline only.
+	observe(105, 5)
+	s.Instance, s.Connected = uuid.New(), s.ObservedAt.Add(time.Second)
+	observe(0, 5) // Cold legacy cache; repeated missing values must not reset it.
+	observe(0, 5)
+	observe(120, 20)
+	observe(0, 20) // Same warm cache: a measured reset to zero.
+	observe(7, 27)
+	s.Legacy, s.StartEstimated, s.TXMissing = false, false, true
+	s.Connected, s.Generation = start.Truncate(time.Minute), "one"
+	observe(9, 29) // Refining the start doesn't start a new epoch.
+	s.RXMissing = true
+	observe(0, 29)
+	s.RXMissing = false
+	observe(12, 32)
+	observe(3, 35) // A measured nonzero decrease is also a reset.
+	s.Generation = "two"
+	observe(20, 55) // Same numeric ID, user and timestamp, different generation.
+	s.Username = "bob"
+	observe(30, 30)
+	_, err := tx.Exec(ctx, `DELETE FROM node_sessions WHERE node_id=$1`, node)
+	testutil.NoError(t, err)
+	observe(40, 70) // Prior absence fences even an identical key.
 }
 
 func TestServerErrorClassificationIntegration(t *testing.T) {

@@ -137,14 +137,20 @@ func decodeWire(payload []byte) (Batch, error) {
 			if item.GetBytesIn() > math.MaxInt64 || item.GetBytesOut() > math.MaxInt64 {
 				return Batch{}, errors.New("session byte count invalid")
 			}
+			connected := item.GetConnectedAt().AsTime()
+			legacy := item.StartEstimated == nil
+			// Legacy occtl starts were minute-aligned; the fallback was the Agent's clock.
+			estimated := item.GetStartEstimated() || legacy && (!connected.Equal(connected.Truncate(time.Minute)) || connected.Equal(batch.Snapshot.ObservedAt))
 			batch.Sessions = append(batch.Sessions, Session{
-				ID:          item.GetSessionId(),
-				Username:    item.GetUsername(),
-				ClientIP:    item.GetClientIp(),
-				VPNIP:       item.GetVpnIp(),
-				ConnectedAt: item.GetConnectedAt().AsTime(),
-				BytesIn:     int64(item.GetBytesIn()),
-				BytesOut:    int64(item.GetBytesOut()),
+				ID:             item.GetSessionId(),
+				Username:       item.GetUsername(),
+				ClientIP:       item.GetClientIp(),
+				VPNIP:          item.GetVpnIp(),
+				ConnectedAt:    connected,
+				StartEstimated: estimated, Legacy: legacy, Generation: item.GetGeneration(),
+				BytesInMissing: item.GetBytesInMissing(), BytesOutMissing: item.GetBytesOutMissing(),
+				BytesIn:  int64(item.GetBytesIn()),
+				BytesOut: int64(item.GetBytesOut()),
 			})
 		}
 	}
@@ -258,7 +264,12 @@ func (s *Service) ingestTx(ctx context.Context, tx database.Tx, batch Batch, pay
 	if updated {
 		usage := make([]userstore.UsageSample, 0, len(batch.Sessions))
 		for _, session := range batch.Sessions {
-			usage = append(usage, userstore.UsageSample{SessionID: session.ID, Username: session.Username, Connected: session.ConnectedAt, RXBytes: session.BytesIn, TXBytes: session.BytesOut, ObservedAt: batch.Snapshot.ObservedAt})
+			usage = append(usage, userstore.UsageSample{
+				SessionID: session.ID, Username: session.Username, Connected: session.ConnectedAt, ObservedAt: snap.ObservedAt,
+				RXBytes: session.BytesIn, TXBytes: session.BytesOut, RXMissing: session.BytesInMissing, TXMissing: session.BytesOutMissing,
+				StartEstimated: session.StartEstimated, Legacy: session.Legacy, Generation: session.Generation,
+				VPNIP: session.VPNIP, BootID: snap.BootID, Instance: snap.AgentInstance,
+			})
 		}
 		if err := userstore.RecordUsageTransaction(ctx, tx, batch.NodeID, usage); err != nil {
 			if errors.Is(err, userstore.ErrInvalidUsageSample) {
@@ -449,6 +460,9 @@ func validateTelemetryRecords(batch Batch, earliest, latest time.Time) error {
 	if len(batch.Sessions) > 0 {
 		sessionIDs := make(map[string]struct{}, len(batch.Sessions))
 		for _, session := range batch.Sessions {
+			if session.Generation != "" && !validText(session.Generation, 256) {
+				return errors.New("session generation is invalid")
+			}
 			if !validText(session.ID, 256) || !validObservedName(session.Username) || net.ParseIP(session.ClientIP) == nil || (session.VPNIP != "" && net.ParseIP(session.VPNIP) == nil) || session.BytesIn < 0 || session.BytesOut < 0 || session.ConnectedAt.IsZero() {
 				return errors.New("session observation is invalid")
 			}

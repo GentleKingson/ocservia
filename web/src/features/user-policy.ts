@@ -78,12 +78,12 @@ export async function loadUserPolicy(
   nodeId: string,
   username: string,
   signal?: AbortSignal,
-): Promise<UserPolicyForm> {
+): Promise<UserPolicy | undefined> {
   try {
-    return policyToForm(await getUserPolicy(nodeId, username, signal));
+    return await getUserPolicy(nodeId, username, signal);
   } catch (error) {
     if (error instanceof ResponseError && error.response.status === 404)
-      return policyToForm();
+      return undefined;
     throw error;
   }
 }

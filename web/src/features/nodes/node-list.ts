@@ -4,7 +4,7 @@ import type { LocationQuery, LocationQueryRaw } from "vue-router";
 // Filter buckets only hold values the API defines. Missing optional fields
 // fall into "unknown"; owner, tag, IP and region are not node fields.
 export const nodeFilterGroups = {
-  trust: ["pending", "active", "revoked", "offline"],
+  trust: ["pending", "active", "revoked"],
   connection: ["online", "offline"],
   freshness: ["fresh", "stale", "never"],
   path: ["direct", "relay", "unknown"],

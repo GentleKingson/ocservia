@@ -5,6 +5,7 @@ import type { ListVpnAuditRecordsRequest } from "@/api/events";
 import type { VpnAuditRecord } from "@/api/models";
 import { listVpnAuditRecords } from "@/api/events";
 import { downloadBlob } from "@/shared/download";
+import { bytes, duration } from "@/shared/metrics";
 import { formatTimestamp } from "@/shared/timestamp";
 import { createReadRequest } from "@/shared/read-request";
 import SectionCard from "@/components/common/SectionCard.vue";
@@ -81,11 +82,11 @@ async function search(more = false) {
   }
 }
 
-function duration(row: VpnAuditRecord) {
+function recordDuration(row: VpnAuditRecord) {
   const start = row.flow_started_at ?? row.connected_at;
   if (!start) return "—";
   const seconds = (Date.parse(row.last_seen_at) - Date.parse(start)) / 1000;
-  return Number.isFinite(seconds) ? Math.max(0, Math.floor(seconds)) : "—";
+  return duration(seconds);
 }
 
 function download() {
@@ -136,6 +137,17 @@ function download() {
         >{{ t("vpnAuditExport") }}</Button
       >
     </form>
+    <p class="text-muted-foreground m-0 text-xs">
+      Local time, from inclusive to before exclusive.
+      {{
+        kind === "observations"
+          ? "Filters session start (or first observation), not last seen."
+          : kind === "network"
+            ? "Filters the flow end event, not flow start."
+            : "Filters the connect or disconnect event time."
+      }}
+      Export includes only loaded rows from the last submitted search.
+    </p>
     <p v-if="error" role="alert">{{ error }}</p>
     <p v-if="items && !items.length">{{ t("vpnAuditEmpty") }}</p>
     <Table v-if="items?.length">
@@ -192,9 +204,9 @@ function download() {
           <TableCell v-if="displayed === 'network'">
             {{ formatTimestamp(row.flow_started_at) }}
           </TableCell>
-          <TableCell>{{ duration(row) }}</TableCell>
-          <TableCell>{{ row.bytes_in ?? "—" }}</TableCell>
-          <TableCell>{{ row.bytes_out ?? "—" }}</TableCell>
+          <TableCell>{{ recordDuration(row) }}</TableCell>
+          <TableCell>{{ bytes(Number(row.bytes_in)) }}</TableCell>
+          <TableCell>{{ bytes(Number(row.bytes_out)) }}</TableCell>
         </TableRow>
       </TableBody>
     </Table>

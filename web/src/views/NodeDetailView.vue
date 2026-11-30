@@ -34,6 +34,8 @@ import UserPolicyDialog from "../components/nodes/UserPolicyDialog.vue";
 import { useFleetStore } from "../shared/fleet";
 import { operationTone } from "../features/operations/state-tone";
 import { operationStatusKey } from "../shared/operation-status";
+import { bytes, currentSessions, duration } from "../shared/metrics";
+import { formatTimestamp } from "../shared/timestamp";
 import NodeConfigurationDialog from "@/features/configuration/NodeConfigurationDialog.vue";
 import NodeCertificateDialog from "@/features/certificates/NodeCertificateDialog.vue";
 import NodeActionDialog from "@/components/nodes/NodeActionDialog.vue";
@@ -41,6 +43,13 @@ import NodeUserGroupDialog from "@/components/nodes/NodeUserGroupDialog.vue";
 
 const route = useRoute();
 const fleet = useFleetStore();
+const section = computed(() =>
+  ["#node-sessions", "#node-users-groups", "#node-management"].includes(
+    route.hash,
+  )
+    ? route.hash
+    : "#node-overview",
+);
 const { t } = useI18n();
 const routeNodeId = computed(() => {
   const value = route.params.nodeId;
@@ -112,12 +121,16 @@ function selectRouteNode(): void {
 }
 
 onMounted(() => {
+  fleet.setSection(section.value);
   selectRouteNode();
   fleet.start("detail");
 });
 onBeforeUnmount(() => {
   closeNodeDialogs();
-  fleet.stop();
+  fleet.clearSelection();
+});
+watch(section, (value) => {
+  fleet.setSection(value);
 });
 watch(routeNodeId, selectRouteNode, { flush: "sync" });
 
@@ -178,25 +191,29 @@ function openPolicy(username: string): void {
     />
 
     <template v-else-if="currentNode">
-      <NodeDetailNav />
-      <NodeObservedDetails id="node-overview" :node="currentNode">
+      <NodeDetailNav :active="section" />
+      <p
+        v-if="
+          fleet.selectionError === 'unavailable' ||
+          currentNode.freshness === 'stale'
+        "
+        class="m-0 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900"
+        role="status"
+      >
+        {{
+          $t(
+            fleet.selectionError === "unavailable"
+              ? "fleetRefreshFailed"
+              : "staleNode",
+          )
+        }}
+      </p>
+      <NodeObservedDetails
+        v-if="section === '#node-overview'"
+        id="node-overview"
+        :node="currentNode"
+      >
         <div class="mb-4 grid gap-3">
-          <p
-            v-if="
-              fleet.selectionError === 'unavailable' ||
-              currentNode.freshness === 'stale'
-            "
-            class="m-0 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900"
-            role="status"
-          >
-            {{
-              $t(
-                fleet.selectionError === "unavailable"
-                  ? "fleetRefreshFailed"
-                  : "staleNode",
-              )
-            }}
-          </p>
           <div class="flex flex-wrap gap-2">
             <Button
               type="button"
@@ -233,56 +250,67 @@ function openPolicy(username: string): void {
           >
             {{ $t("reload") }}: {{ actionExplanation("service.reload") }}
           </p>
-          <div
-            v-if="currentOperation"
-            class="flex flex-wrap items-center gap-2 text-sm"
-            data-testid="operation-status"
-            aria-live="polite"
-          >
-            <span class="text-muted-foreground">{{
-              $t("latestOperation")
-            }}</span>
-            <StatusBadge
-              :tone="operationTone(currentOperation)"
-              :label="$t(operationStatusKey(currentOperation))"
-              data-testid="operation-state"
-            />
-            <code
-              v-if="currentOperation.agent_upgrade_target_version"
-              class="text-xs"
-              >{{ currentOperation.agent_upgrade_target_version }}</code
-            >
-            <Button
-              v-if="
-                operationBusy &&
-                (currentOperation.state === 'unknown' ||
-                  currentOperation.state === 'offline_pending')
-              "
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              :title="$t('stopTrackingOperation')"
-              :aria-label="$t('stopTrackingOperation')"
-              @click="fleet.detachOperation"
-            >
-              <CircleStop aria-hidden="true" />
-            </Button>
-          </div>
-          <p
-            v-if="operationBelongsToNode && fleet.operationError !== undefined"
-            class="text-destructive m-0 text-sm break-words"
-            role="alert"
-          >
-            {{ fleet.operationError || $t("operationTrackingFailed") }}
-          </p>
         </div>
       </NodeObservedDetails>
-      <NodeTelemetryHistory :node="currentNode" />
+      <div
+        v-if="currentOperation"
+        class="flex flex-wrap items-center gap-2 text-sm"
+        data-testid="operation-status"
+        aria-live="polite"
+      >
+        <span class="text-muted-foreground">{{ $t("latestOperation") }}</span>
+        <StatusBadge
+          :tone="operationTone(currentOperation)"
+          :label="$t(operationStatusKey(currentOperation))"
+          data-testid="operation-state"
+        />
+        <code
+          v-if="currentOperation.agent_upgrade_target_version"
+          class="text-xs"
+          >{{ currentOperation.agent_upgrade_target_version }}</code
+        >
+        <Button
+          v-if="
+            operationBusy &&
+            (currentOperation.state === 'unknown' ||
+              currentOperation.state === 'offline_pending')
+          "
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          :title="$t('stopTrackingOperation')"
+          :aria-label="$t('stopTrackingOperation')"
+          @click="fleet.detachOperation"
+        >
+          <CircleStop aria-hidden="true" />
+        </Button>
+      </div>
+      <p
+        v-if="operationBelongsToNode && fleet.operationError !== undefined"
+        class="text-destructive m-0 text-sm break-words"
+        role="alert"
+      >
+        {{ fleet.operationError || $t("operationTrackingFailed") }}
+      </p>
+      <NodeTelemetryHistory
+        v-if="section === '#node-overview'"
+        :node-id="currentNode.id"
+      />
 
-      <SectionCard id="node-sessions" :title="$t('sessions')">
+      <SectionCard
+        v-if="section === '#node-sessions'"
+        id="node-sessions"
+        :title="$t('sessions')"
+      >
         <div class="grid gap-2">
           <h3 class="m-0 text-sm font-semibold">
-            {{ $t("currentSessions") }}
+            {{
+              $t(
+                currentSessions(currentNode)
+                  ? "currentSessions"
+                  : "lastKnownSessions",
+              )
+            }}
           </h3>
           <NodeSectionState :state="fleet.sessionsState" />
           <ul v-if="fleet.sessions.length" class="m-0 grid list-none p-0">
@@ -293,9 +321,37 @@ function openPolicy(username: string): void {
             >
               <span class="grid min-w-0 text-sm">
                 <strong class="break-words">{{ session.username }}</strong>
-                <span class="text-muted-foreground text-xs">{{
-                  session.client_ip
-                }}</span>
+                <span class="text-muted-foreground text-xs break-all"
+                  >ID: {{ session.id }} · Client IP: {{ session.client_ip }} ·
+                  VPN IP: {{ session.vpn_ip ?? "—" }}</span
+                >
+                <span class="text-muted-foreground text-xs"
+                  >{{
+                    session.start_estimated ? "First observed" : "Connected"
+                  }}: {{ formatTimestamp(session.connected_at) }} ·
+                  {{
+                    duration(
+                      (Date.parse(session.observed_at ?? "") -
+                        Date.parse(session.connected_at)) /
+                        1000,
+                    )
+                  }}
+                  at observation</span
+                >
+                <span class="text-muted-foreground text-xs"
+                  >VPN RX:
+                  {{
+                    bytes(
+                      session.bytes_in_missing ? undefined : session.bytes_in,
+                    )
+                  }}
+                  · TX:
+                  {{
+                    bytes(
+                      session.bytes_out_missing ? undefined : session.bytes_out,
+                    )
+                  }}</span
+                >
               </span>
               <span class="flex shrink-0 gap-1">
                 <Button
@@ -306,6 +362,7 @@ function openPolicy(username: string): void {
                     operationBusy ||
                     !readReady ||
                     fleet.sessionsState !== 'ready' ||
+                    !currentSessions(currentNode) ||
                     !currentNode.boot_id
                   "
                   :title="$t('disconnect')"
@@ -325,6 +382,7 @@ function openPolicy(username: string): void {
                     operationBusy ||
                     !readReady ||
                     fleet.sessionsState !== 'ready' ||
+                    !currentSessions(currentNode) ||
                     !currentNode.boot_id
                   "
                   :title="$t('terminate')"
@@ -342,7 +400,13 @@ function openPolicy(username: string): void {
             v-else-if="fleet.sessionsState === 'ready'"
             class="text-muted-foreground m-0 text-sm"
           >
-            {{ $t("noSessions") }}
+            {{
+              $t(
+                currentNode.freshness === "never"
+                  ? "notObserved"
+                  : "noSessions",
+              )
+            }}
           </p>
         </div>
         <div class="grid gap-2">
@@ -354,7 +418,10 @@ function openPolicy(username: string): void {
               :key="ban.ip"
               class="border-border flex items-center justify-between gap-2 border-b py-1.5 last:border-b-0"
             >
-              <strong class="min-w-0 text-sm break-all">{{ ban.ip }}</strong>
+              <span class="min-w-0 text-sm break-all"
+                ><strong>{{ ban.ip }}</strong> · Remaining at observation:
+                {{ duration(ban.seconds_remaining) }}</span
+              >
               <Button
                 type="button"
                 variant="ghost"
@@ -374,12 +441,15 @@ function openPolicy(username: string): void {
             v-else-if="fleet.ipBansState === 'ready'"
             class="text-muted-foreground m-0 text-sm"
           >
-            {{ $t("noIpBans") }}
+            {{
+              $t(currentNode.freshness === "never" ? "notObserved" : "noIpBans")
+            }}
           </p>
         </div>
       </SectionCard>
 
       <NodeDetailUsersGroupsSection
+        v-if="section === '#node-users-groups'"
         :users="usersState"
         :groups="groupsState"
         :busy="
@@ -392,7 +462,11 @@ function openPolicy(username: string): void {
         @policy="openPolicy"
       />
 
-      <SectionCard id="node-management" :title="$t('nodeManagement')">
+      <SectionCard
+        v-if="section === '#node-management'"
+        id="node-management"
+        :title="$t('nodeManagement')"
+      >
         <div class="grid gap-3 sm:grid-cols-2">
           <div id="node-configuration">
             <Button

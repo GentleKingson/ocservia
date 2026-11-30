@@ -32,7 +32,11 @@ impl SessionCache {
                 session.vpn_ip.clone(),
             );
             let previous = self.previous.get(&key).filter(|prior| {
-                session.connected_at.is_none() || session.connected_at == prior.connected_at
+                (session.generation.is_empty()
+                    || prior.generation.is_empty()
+                    || session.generation == prior.generation)
+                    && (session.connected_at.is_none()
+                        || session.connected_at == prior.connected_at)
             });
             let observation = SessionObservation {
                 session_id: session.id.clone(),
@@ -43,6 +47,13 @@ impl SessionCache {
                     .connected_at
                     .or_else(|| previous.and_then(|p| p.connected_at))
                     .or_else(|| Some(now.into())),
+                generation: session.generation.clone(),
+                start_estimated: Some(
+                    session.connected_at.is_none()
+                        && previous.is_none_or(|p| p.start_estimated == Some(true)),
+                ),
+                bytes_in_missing: session.bytes_in.is_none(),
+                bytes_out_missing: session.bytes_out.is_none(),
                 bytes_in: session
                     .bytes_in
                     .or_else(|| previous.map(|p| p.bytes_in))
@@ -207,11 +218,11 @@ pub(super) fn build_telemetry(
         } else {
             "unknown"
         };
-        let rtt = path_info.rtt();
-        sample("connection_rtt_ms", rtt.as_secs_f64() * 1000.0);
-        serde_json::json!({"mode": mode, "rtt_ms": u64::try_from(rtt.as_millis()).unwrap_or(u64::MAX)})
+        let rtt_ms = path_info.rtt().as_secs_f64() * 1000.0;
+        sample("connection_rtt_ms", rtt_ms);
+        serde_json::json!({"mode": mode, "rtt_ms": rtt_ms})
     } else {
-        serde_json::json!({"mode":"unknown","rtt_ms":0})
+        serde_json::json!({"mode":"unknown"})
     };
     let batch = TelemetryBatch {
         batch_id: Uuid::now_v7().as_bytes().to_vec(),
@@ -282,6 +293,7 @@ mod tests {
         let observed = &cache.observe(&list, later)[0];
         assert_eq!(observed.connected_at, Some(start.into()));
         assert_eq!(observed.bytes_in, 10);
+        assert!(observed.bytes_in_missing && observed.start_estimated == Some(true));
         cache.observe(&ocservia_agent_protocol::SessionList::default(), later);
         let reused = &cache.observe(&list, later)[0];
         assert_eq!(reused.connected_at, Some(later.into()));

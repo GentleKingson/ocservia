@@ -24,7 +24,14 @@ func (s *Server) listAuditEvents(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, http.StatusServiceUnavailable, "https://ocservia.dev/problems/database-unavailable", "Audit unavailable", "audit records are temporarily unavailable")
 		return
 	}
-	items, err := auditstore.Of(s.backend).RecentEvents(r.Context(), workspace(r), limit)
+	q := r.URL.Query()
+	cursor, ok := parseOptionalUUIDv7(q.Get("cursor"))
+	search, result := q.Get("q"), q.Get("result")
+	if !ok || len(search) > 256 || (result != "" && result != "intent" && result != "succeeded" && result != "failed") {
+		writeProblem(w, r, 400, "https://ocservia.dev/problems/invalid-filter", "Invalid audit filter", "Check cursor, search and result")
+		return
+	}
+	items, err := auditstore.Of(s.backend).RecentEvents(r.Context(), workspace(r), cursor, search, result, limit+1)
 	if err != nil {
 		writeProblem(w, r, http.StatusServiceUnavailable, "https://ocservia.dev/problems/database-unavailable", "Audit unavailable", "audit records are temporarily unavailable")
 		return
@@ -32,7 +39,11 @@ func (s *Server) listAuditEvents(w http.ResponseWriter, r *http.Request) {
 	if items == nil {
 		items = []auditstore.RecentEvent{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	hasMore := len(items) > limit
+	if hasMore {
+		items = items[:limit]
+	}
+	writeCursorPage(w, items, hasMore, func(e auditstore.RecentEvent) string { return e.ID.String() })
 }
 
 func (s *Server) verifyAudit(w http.ResponseWriter, r *http.Request) {

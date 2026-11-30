@@ -8,7 +8,12 @@ import type {
 } from "@/api/models";
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from "vue";
 import { useI18n } from "vue-i18n";
-import { listAuditEvents, listEvents, verifyAuditChain } from "../api/events";
+import {
+  type AuditQuery,
+  listAuditEvents,
+  listEvents,
+  verifyAuditChain,
+} from "../api/events";
 import VpnAuditHistory from "@/features/audit/VpnAuditHistory.vue";
 import { createReadRequest } from "../shared/read-request";
 import { createForegroundRefresh } from "../shared/foreground-refresh";
@@ -78,14 +83,32 @@ const eventsRefresh = createForegroundRefresh(
   eventsReads.cancel,
 );
 
-async function refresh(): Promise<void> {
+let submitted: AuditQuery = {};
+const nextCursor = ref<string>();
+async function refresh(more = false): Promise<void> {
   const request = reads.begin();
+  if (!more) {
+    submitted = {
+      ...(search.value.trim() && { q: search.value.trim() }),
+      ...(resultFilter.value && { result: resultFilter.value }),
+    };
+    items.value = [];
+    nextCursor.value = undefined;
+    expanded.value = [];
+  }
   loading.value = true;
   error.value = "";
   try {
-    const page = await listAuditEvents(request.signal);
+    const page = await listAuditEvents(
+      {
+        ...submitted,
+        ...(more && nextCursor.value && { cursor: nextCursor.value }),
+      },
+      request.signal,
+    );
     if (!request.current()) return;
-    items.value = page.items;
+    items.value = more ? [...items.value, ...page.items] : page.items;
+    nextCursor.value = page.page.next_cursor;
     initialized.value = true;
   } catch (cause) {
     if (!request.current()) return;
@@ -128,39 +151,20 @@ function text(value: unknown): string {
 type AuditItem = AuditEventPage["items"][number];
 const resultOptions = ["intent", "succeeded", "failed"];
 const search = ref("");
-const resultFilter = ref("");
+const resultFilter = ref<NonNullable<AuditQuery["result"]> | "">("");
 const expanded = ref<string[]>([]);
 const expandedSet = computed(() => new Set(expanded.value));
-// Filters narrow only the bounded recent slice already loaded; they never
-// page or query the server.
 const rows = computed(() => {
-  const query = search.value.trim().toLowerCase();
   const seen = new Set<string>();
-  return items.value
-    .map((item, index) => {
-      // Server ids are primary keys, so expansion follows the event when newer
-      // records shift positions. Historical records may omit fields: a
-      // missing or repeated id keeps the row visible under a positional key.
-      const id = typeof item.id === "string" ? item.id : "";
-      const key = id && !seen.has(id) ? `id:${id}` : `row:${String(index)}`;
-      seen.add(id);
-      return { item, key };
-    })
-    .filter(
-      ({ item }) =>
-        (!resultFilter.value || item.result === resultFilter.value) &&
-        (!query ||
-          [
-            item.action,
-            item.actor_id,
-            item.resource_type,
-            item.resource_id,
-            item.request_id,
-          ].some(
-            (value) =>
-              typeof value === "string" && value.toLowerCase().includes(query),
-          )),
-    );
+  return items.value.map((item, index) => {
+    // Server ids are primary keys, so expansion follows the event when newer
+    // records shift positions. Historical records may omit fields: a
+    // missing or repeated id keeps the row visible under a positional key.
+    const id = typeof item.id === "string" ? item.id : "";
+    const key = id && !seen.has(id) ? `id:${id}` : `row:${String(index)}`;
+    seen.add(id);
+    return { item, key };
+  });
 });
 function toggle(key: string): void {
   expanded.value = expandedSet.value.has(key)
@@ -264,13 +268,13 @@ onBeforeUnmount(() => {
         variant="outline"
         size="sm"
         :disabled="loading"
-        @click="refresh"
+        @click="refresh()"
       >
         {{ $t("loginRetry") }}
       </Button>
     </div>
     <DataState
-      v-if="loading && items.length === 0"
+      v-if="loading && !initialized"
       kind="loading"
       :message="$t('loading')"
     />
@@ -281,170 +285,168 @@ onBeforeUnmount(() => {
       <p class="text-muted-foreground m-0 text-sm">
         {{ $t("auditRecentBound") }}
       </p>
-      <p
-        v-if="items.length === 0"
-        v-show="!error"
-        class="text-muted-foreground m-0 text-sm"
-      >
-        {{ $t("auditEmpty") }}
+      <form class="flex flex-wrap items-end gap-3" @submit.prevent="refresh()">
+        <div class="grid min-w-0 flex-1 basis-60 gap-2">
+          <Label for="audit-search">{{ $t("auditSearch") }}</Label>
+          <Input
+            id="audit-search"
+            v-model="search"
+            maxlength="256"
+            type="search"
+            aria-describedby="audit-filter-scope"
+          />
+        </div>
+        <div class="grid gap-2">
+          <Label for="audit-result">{{ $t("auditResult") }}</Label>
+          <NativeSelect
+            id="audit-result"
+            v-model="resultFilter"
+            aria-describedby="audit-filter-scope"
+          >
+            <option value="">{{ $t("auditResultAll") }}</option>
+            <option v-for="value in resultOptions" :key="value" :value="value">
+              {{ $t(`auditResult_${value}`) }}
+            </option>
+          </NativeSelect>
+        </div>
+        <Button type="submit" :disabled="loading">{{
+          $t("vpnAuditSearch")
+        }}</Button>
+      </form>
+      <p id="audit-filter-scope" class="text-muted-foreground m-0 text-xs">
+        {{ $t("auditFilterScope") }}
       </p>
-      <template v-else>
-        <div class="flex flex-wrap items-end gap-3">
-          <div class="grid min-w-0 flex-1 basis-60 gap-2">
-            <Label for="audit-search">{{ $t("auditSearch") }}</Label>
-            <Input
-              id="audit-search"
-              v-model="search"
-              type="search"
-              aria-describedby="audit-filter-scope"
-            />
-          </div>
-          <div class="grid gap-2">
-            <Label for="audit-result">{{ $t("auditResult") }}</Label>
-            <NativeSelect
-              id="audit-result"
-              v-model="resultFilter"
-              aria-describedby="audit-filter-scope"
-            >
-              <option value="">{{ $t("auditResultAll") }}</option>
-              <option
-                v-for="value in resultOptions"
-                :key="value"
-                :value="value"
+      <p
+        v-if="rows.length === 0"
+        class="text-muted-foreground m-0 text-sm"
+        role="status"
+      >
+        {{ loading ? $t("loading") : error ? "—" : $t("auditNoMatches") }}
+      </p>
+      <div v-else class="@container min-w-0">
+        <Table class="min-w-[52rem]" :aria-label="$t('auditRecentBound')">
+          <TableHeader>
+            <TableRow class="hover:bg-transparent">
+              <TableHead class="w-10"
+                ><span class="sr-only">{{
+                  $t("auditDetails")
+                }}</span></TableHead
               >
-                {{ $t(`auditResult_${value}`) }}
-              </option>
-            </NativeSelect>
-          </div>
-        </div>
-        <p id="audit-filter-scope" class="text-muted-foreground m-0 text-xs">
-          {{ $t("auditFilterScope") }}
-        </p>
-        <p
-          v-if="rows.length === 0"
-          class="text-muted-foreground m-0 text-sm"
-          role="status"
-        >
-          {{ $t("auditNoMatches") }}
-        </p>
-        <div v-else class="@container min-w-0">
-          <Table class="min-w-[52rem]" :aria-label="$t('auditRecentBound')">
-            <TableHeader>
-              <TableRow class="hover:bg-transparent">
-                <TableHead class="w-10"
-                  ><span class="sr-only">{{
-                    $t("auditDetails")
-                  }}</span></TableHead
-                >
-                <TableHead class="text-muted-foreground">{{
-                  $t("auditTime")
-                }}</TableHead>
-                <TableHead class="text-muted-foreground">{{
-                  $t("auditAction")
-                }}</TableHead>
-                <TableHead class="text-muted-foreground">{{
-                  $t("auditActor")
-                }}</TableHead>
-                <TableHead class="text-muted-foreground">{{
-                  $t("auditResource")
-                }}</TableHead>
-                <TableHead class="text-muted-foreground">{{
-                  $t("auditResult")
-                }}</TableHead>
-                <TableHead class="text-muted-foreground">{{
-                  $t("auditRequest")
-                }}</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              <template v-for="{ item, key } in rows" :key="key">
-                <TableRow>
-                  <TableCell>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon-sm"
-                      :aria-expanded="expandedSet.has(key)"
-                      :aria-controls="`audit-detail-${key}`"
-                      :aria-label="`${$t('auditDetails')}: ${text(item.action)}`"
-                      @click="toggle(key)"
-                    >
-                      <ChevronRight
-                        aria-hidden="true"
-                        class="transition-transform"
-                        :class="expandedSet.has(key) ? 'rotate-90' : ''"
-                      />
-                    </Button>
-                  </TableCell>
-                  <TableCell class="text-muted-foreground">{{
-                    formatTimestamp(text(item.occurred_at))
-                  }}</TableCell>
-                  <TableCell>{{ text(item.action) }}</TableCell>
-                  <TableCell class="whitespace-normal">
-                    <code class="text-xs break-all">{{
-                      text(item.actor_id)
-                    }}</code>
-                  </TableCell>
-                  <TableCell class="whitespace-normal">
-                    {{ text(item.resource_type) }}<br /><code
-                      class="text-xs break-all"
-                      >{{ text(item.resource_id) }}</code
-                    >
-                  </TableCell>
-                  <TableCell>
-                    <StatusBadge
-                      :tone="auditResultTone(text(item.result))"
-                      :label="resultLabel(item)"
+              <TableHead class="text-muted-foreground">{{
+                $t("auditTime")
+              }}</TableHead>
+              <TableHead class="text-muted-foreground">{{
+                $t("auditAction")
+              }}</TableHead>
+              <TableHead class="text-muted-foreground">{{
+                $t("auditActor")
+              }}</TableHead>
+              <TableHead class="text-muted-foreground">{{
+                $t("auditResource")
+              }}</TableHead>
+              <TableHead class="text-muted-foreground">{{
+                $t("auditResult")
+              }}</TableHead>
+              <TableHead class="text-muted-foreground">{{
+                $t("auditRequest")
+              }}</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            <template v-for="{ item, key } in rows" :key="key">
+              <TableRow>
+                <TableCell>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    :aria-expanded="expandedSet.has(key)"
+                    :aria-controls="`audit-detail-${key}`"
+                    :aria-label="`${$t('auditDetails')}: ${text(item.action)}`"
+                    @click="toggle(key)"
+                  >
+                    <ChevronRight
+                      aria-hidden="true"
+                      class="transition-transform"
+                      :class="expandedSet.has(key) ? 'rotate-90' : ''"
                     />
-                  </TableCell>
-                  <TableCell class="whitespace-normal">
-                    <code class="text-xs break-all">{{
-                      text(item.request_id)
-                    }}</code>
-                  </TableCell>
-                </TableRow>
-                <TableRow
-                  v-if="expandedSet.has(key)"
-                  :id="`audit-detail-${key}`"
-                  class="bg-muted/40 hover:bg-muted/40"
-                >
-                  <TableCell colspan="7" class="whitespace-normal">
-                    <!-- Stays within the visible width while the wide table scrolls. -->
-                    <dl
-                      class="sticky left-2 m-0 grid w-[calc(100cqw-1rem)] gap-x-6 gap-y-1 text-sm sm:grid-cols-[max-content_1fr] sm:gap-y-2"
+                  </Button>
+                </TableCell>
+                <TableCell class="text-muted-foreground">{{
+                  formatTimestamp(text(item.occurred_at))
+                }}</TableCell>
+                <TableCell>{{ text(item.action) }}</TableCell>
+                <TableCell class="whitespace-normal">
+                  <code class="text-xs break-all">{{
+                    text(item.actor_id)
+                  }}</code>
+                </TableCell>
+                <TableCell class="whitespace-normal">
+                  {{ text(item.resource_type) }}<br /><code
+                    class="text-xs break-all"
+                    >{{ text(item.resource_id) }}</code
+                  >
+                </TableCell>
+                <TableCell>
+                  <StatusBadge
+                    :tone="auditResultTone(text(item.result))"
+                    :label="resultLabel(item)"
+                  />
+                </TableCell>
+                <TableCell class="whitespace-normal">
+                  <code class="text-xs break-all">{{
+                    text(item.request_id)
+                  }}</code>
+                </TableCell>
+              </TableRow>
+              <TableRow
+                v-if="expandedSet.has(key)"
+                :id="`audit-detail-${key}`"
+                class="bg-muted/40 hover:bg-muted/40"
+              >
+                <TableCell colspan="7" class="whitespace-normal">
+                  <!-- Stays within the visible width while the wide table scrolls. -->
+                  <dl
+                    class="sticky left-2 m-0 grid w-[calc(100cqw-1rem)] gap-x-6 gap-y-1 text-sm sm:grid-cols-[max-content_1fr] sm:gap-y-2"
+                  >
+                    <template v-if="typeof item.node_id === 'string'">
+                      <dt class="text-muted-foreground">
+                        {{ $t("auditNode") }}
+                      </dt>
+                      <dd class="m-0 mb-2 break-all sm:mb-0">
+                        <RouterLink
+                          :to="{
+                            name: 'node-detail',
+                            params: { nodeId: item.node_id },
+                          }"
+                          class="text-primary font-mono underline-offset-4 hover:underline"
+                          >{{ item.node_id }}</RouterLink
+                        >
+                      </dd>
+                    </template>
+                    <template
+                      v-for="[label, field] in detailFields"
+                      :key="field"
                     >
-                      <template v-if="typeof item.node_id === 'string'">
-                        <dt class="text-muted-foreground">
-                          {{ $t("auditNode") }}
-                        </dt>
-                        <dd class="m-0 mb-2 break-all sm:mb-0">
-                          <RouterLink
-                            :to="{
-                              name: 'node-detail',
-                              params: { nodeId: item.node_id },
-                            }"
-                            class="text-primary font-mono underline-offset-4 hover:underline"
-                            >{{ item.node_id }}</RouterLink
-                          >
-                        </dd>
-                      </template>
-                      <template
-                        v-for="[label, field] in detailFields"
-                        :key="field"
-                      >
-                        <dt class="text-muted-foreground">{{ $t(label) }}</dt>
-                        <dd class="m-0 mb-2 break-all sm:mb-0">
-                          <code>{{ text(item[field]) }}</code>
-                        </dd>
-                      </template>
-                    </dl>
-                  </TableCell>
-                </TableRow>
-              </template>
-            </TableBody>
-          </Table>
-        </div>
-      </template>
+                      <dt class="text-muted-foreground">{{ $t(label) }}</dt>
+                      <dd class="m-0 mb-2 break-all sm:mb-0">
+                        <code>{{ text(item[field]) }}</code>
+                      </dd>
+                    </template>
+                  </dl>
+                </TableCell>
+              </TableRow>
+            </template>
+          </TableBody>
+        </Table>
+      </div>
+      <Button
+        v-if="nextCursor"
+        variant="outline"
+        :disabled="loading"
+        @click="refresh(true)"
+        >{{ $t("loadMore") }}</Button
+      >
     </SectionCard>
     <VpnAuditHistory />
     <SectionCard :title="$t('platformEvents')">

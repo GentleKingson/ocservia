@@ -25,10 +25,7 @@ func TestEmbeddedGooseMigrationsParseCleanly(t *testing.T) {
 		t.Fatalf("parse embedded goose migrations: %v", err)
 	}
 	sources := provider.ListSources()
-	if len(sources) != 1 {
-		t.Fatalf("expected 1 embedded migration, got %d", len(sources))
-	}
-	if sources[0].Version != 1 {
-		t.Fatalf("first migration version = %d, want 1", sources[0].Version)
+	if len(sources) < 2 || sources[0].Version != 1 || sources[1].Version != 2 {
+		t.Fatalf("baseline or session observation migration missing: %v", sources)
 	}
 }
