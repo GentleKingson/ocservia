@@ -14,6 +14,7 @@ import { createReadRequest } from "@/shared/read-request";
 const fleet = useFleetStore();
 const summary = ref<OperationSummary>();
 const failed = ref(false);
+const summaryAt = ref<Date>();
 const reads = createReadRequest();
 const operationsState = computed(() =>
   sourceState(!!summary.value, failed.value),
@@ -28,6 +29,7 @@ const refresh = createForegroundRefresh(
       const counts = await operationSummary(request.signal);
       if (!request.current()) return;
       summary.value = counts;
+      summaryAt.value = new Date();
       failed.value = false;
     } catch {
       if (request.current()) failed.value = true;
@@ -50,7 +52,6 @@ onMounted(() => {
 onBeforeUnmount(() => {
   window.removeEventListener(platformEventsEvent, onEvent);
   refresh.stop();
-  fleet.stop();
 });
 </script>
 
@@ -92,24 +93,30 @@ onBeforeUnmount(() => {
       </MetricCard>
       <MetricCard
         :title="$t('observedSessions')"
-        to="/nodes"
+        to="/nodes?connection=online&freshness=fresh"
         :icon="Users"
         value-testid="overview-sessions"
-        :value="sourceValue(fleetState, fleet.stats.sessionCount)"
-        :source="$t('overviewSourceSessions')"
-        :warning="
-          fleet.initialized && fleet.stats.stale
-            ? $t('overviewStaleReports', { count: fleet.stats.stale })
-            : undefined
+        :value="
+          fleet.initialized && fleet.nodes.length && !fleet.stats.observed
+            ? '—'
+            : sourceValue(fleetState, fleet.stats.sessionCount)
         "
-      />
+        :source="$t('overviewSourceSessions')"
+        ><template v-if="fleet.stats.lastKnown !== undefined"
+          >{{ $t("lastKnownSessions") }}: {{ fleet.stats.lastKnown }}</template
+        ></MetricCard
+      >
       <MetricCard
         :title="$t('overviewActiveOperations')"
-        to="/operations"
+        to="/operations?scope=active"
         :icon="ListChecks"
         value-testid="overview-operations"
         :value="sourceValue(operationsState, summary?.active ?? 0)"
-        :source="$t('overviewSourceOperations')"
+        :source="
+          summaryAt
+            ? `${$t('overviewSourceOperations')} · ${summaryAt.toISOString().slice(11, 19)} UTC`
+            : $t('overviewSourceOperations')
+        "
         :warning="
           failed
             ? $t(summary ? 'overviewStaleSource' : 'operationsUnavailable')
@@ -127,27 +134,13 @@ onBeforeUnmount(() => {
 <style scoped>
 @container overview (min-width: 36rem) {
   .metric-grid {
-    grid-template-columns: repeat(6, minmax(0, 1fr));
-  }
-  .metric-grid > * {
-    grid-column: span 3;
-  }
-  .metric-grid > :where(:last-child:nth-child(odd)) {
-    grid-column: 1 / -1;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
 @container overview (min-width: 54.5rem) {
-  .metric-grid > * {
-    grid-column: span 2;
-  }
-  /* A remainder of one borrows the preceding trio to form two pairs. */
-  .metric-grid:has(> :last-child:nth-child(3n + 4)) > :nth-last-child(-n + 4),
-  .metric-grid:has(> :last-child:nth-child(3n + 2)) > :nth-last-child(-n + 2) {
-    grid-column: span 3;
-  }
-  .metric-grid > :only-child {
-    grid-column: 1 / -1;
+  .metric-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
 </style>

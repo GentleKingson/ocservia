@@ -51,8 +51,8 @@ func (s telemetryStore) Node(ctx context.Context, id uuid.UUID) (telemetrystore.
 }
 
 func (s telemetryStore) Sessions(ctx context.Context, id uuid.UUID, after string, limit int) ([]telemetrystore.ReadSession, error) {
-	return collectRows(ctx, s.tx.store, `SELECT session_id,username,host(client_ip),connected_at,bytes_in,bytes_out FROM node_sessions WHERE node_id=$1 AND session_id>$2 ORDER BY session_id LIMIT $3`, func(r Rows) (v telemetrystore.ReadSession, err error) {
-		err = r.Scan(&v.ID, &v.Username, &v.ClientIP, &v.ConnectedAt, &v.BytesIn, &v.BytesOut)
+	return collectRows(ctx, s.tx.store, `SELECT session_id,username,host(client_ip),host(vpn_ip),observed_at,connected_at,start_estimated,bytes_in,bytes_out FROM node_sessions WHERE node_id=$1 AND session_id>$2 ORDER BY session_id LIMIT $3`, func(r Rows) (v telemetrystore.ReadSession, err error) {
+		err = r.Scan(&v.ID, &v.Username, &v.ClientIP, &v.VPNIP, &v.ObservedAt, &v.ConnectedAt, &v.StartEstimated, &v.BytesIn, &v.BytesOut)
 		return
 	}, id, after, limit)
 }
@@ -128,21 +128,27 @@ func (s telemetryStore) ReplaceSessions(ctx context.Context, node uuid.UUID, obs
 	ips := make([]string, len(sessions))
 	vpnIPs := make([]string, len(sessions))
 	connectedAt := make([]time.Time, len(sessions))
-	bytesIn := make([]int64, len(sessions))
-	bytesOut := make([]int64, len(sessions))
+	bytesIn := make([]*int64, len(sessions))
+	bytesOut := make([]*int64, len(sessions))
+	estimated := make([]bool, len(sessions))
 	for i, session := range sessions {
 		ids[i] = session.ID
 		usernames[i] = session.Username
 		ips[i] = session.ClientIP
 		vpnIPs[i] = session.VPNIP
 		connectedAt[i] = session.ConnectedAt
-		bytesIn[i] = session.BytesIn
-		bytesOut[i] = session.BytesOut
+		if !session.BytesInMissing {
+			bytesIn[i] = &sessions[i].BytesIn
+		}
+		if !session.BytesOutMissing {
+			bytesOut[i] = &sessions[i].BytesOut
+		}
+		estimated[i] = session.StartEstimated
 	}
-	_, err := s.tx.Exec(ctx, `INSERT INTO node_sessions (node_id,session_id,username,client_ip,connected_at,bytes_in,bytes_out,observed_at,vpn_ip)
-		SELECT $1,u.session_id,u.username,u.client_ip::inet,u.connected_at,u.bytes_in,u.bytes_out,$8,NULLIF(u.vpn_ip,'')::inet
-		FROM unnest($2::text[],$3::text[],$4::text[],$5::timestamptz[],$6::bigint[],$7::bigint[],$9::text[]) AS u(session_id,username,client_ip,connected_at,bytes_in,bytes_out,vpn_ip)`,
-		node, ids, usernames, ips, connectedAt, bytesIn, bytesOut, observed, vpnIPs)
+	_, err := s.tx.Exec(ctx, `INSERT INTO node_sessions (node_id,session_id,username,client_ip,connected_at,bytes_in,bytes_out,observed_at,vpn_ip,start_estimated)
+		SELECT $1,u.session_id,u.username,u.client_ip::inet,u.connected_at,u.bytes_in,u.bytes_out,$8,NULLIF(u.vpn_ip,'')::inet,u.estimated
+		FROM unnest($2::text[],$3::text[],$4::text[],$5::timestamptz[],$6::bigint[],$7::bigint[],$9::text[],$10::bool[]) AS u(session_id,username,client_ip,connected_at,bytes_in,bytes_out,vpn_ip,estimated)`,
+		node, ids, usernames, ips, connectedAt, bytesIn, bytesOut, observed, vpnIPs, estimated)
 	if err != nil {
 		return err
 	}
@@ -446,14 +452,21 @@ func (s *UsageStore) LockCursors(ctx context.Context, nodeID uuid.UUID, keys []u
 		sessionIDs[i] = key.SessionID
 		connectedAts[i] = key.Connected
 	}
-	err := walkRows(ctx, s.tx.store, `SELECT c.session_id,c.connected_at,c.username,c.rx_bytes,c.tx_bytes,c.observed_at FROM unnest($2::text[],$3::timestamptz[]) AS k(session_id,connected_at) JOIN user_usage_cursors c ON c.node_id=$1 AND c.session_id=k.session_id AND c.connected_at=k.connected_at ORDER BY c.session_id,c.connected_at FOR UPDATE OF c`, func(r Rows) error {
+	// Only an ID present in the previous complete snapshot can continue.
+	err := walkRows(ctx, s.tx.store, `SELECT k.session_id,k.connected_at,c.connected_at,c.username,COALESCE(c.rx_bytes,-1),COALESCE(c.tx_bytes,-1),c.observed_at,
+		COALESCE(host(s.vpn_ip),''),s.start_estimated,COALESCE(s.bytes_in>0,false),COALESCE(s.bytes_out>0,false),
+		COALESCE(c.generation,''),COALESCE(c.boot_id,''),COALESCE(c.agent_instance_id,'00000000-0000-0000-0000-000000000000'::uuid)
+		FROM unnest($2::text[],$3::timestamptz[]) AS k(session_id,connected_at)
+		JOIN node_sessions s ON s.node_id=$1 AND s.session_id=k.session_id
+		JOIN user_usage_cursors c ON (c.node_id,c.session_id,c.connected_at)=(s.node_id,s.session_id,s.connected_at) FOR UPDATE OF c`, func(r Rows) error {
 		var cursor userstore.UsageCursor
-		if err := r.Scan(&cursor.SessionID, &cursor.Connected, &cursor.Username, &cursor.RXBytes, &cursor.TXBytes, &cursor.ObservedAt); err != nil {
+		var requested time.Time
+		if err := r.Scan(&cursor.SessionID, &requested, &cursor.Connected, &cursor.Username, &cursor.RXBytes, &cursor.TXBytes, &cursor.ObservedAt, &cursor.VPNIP, &cursor.Estimated, &cursor.RXPositive, &cursor.TXPositive, &cursor.Generation, &cursor.BootID, &cursor.Instance); err != nil {
 			return err
 		}
 		cursor.Connected = cursor.Connected.UTC().Truncate(time.Microsecond)
 		cursor.ObservedAt = cursor.ObservedAt.UTC().Truncate(time.Microsecond)
-		cursors[userstore.UsageKey{SessionID: cursor.SessionID, Connected: cursor.Connected}] = cursor
+		cursors[userstore.UsageKey{SessionID: cursor.SessionID, Connected: requested.UTC()}] = cursor
 		return nil
 	}, nodeID, sessionIDs, connectedAts)
 	if err != nil {
@@ -472,7 +485,9 @@ func (s *UsageStore) PutCursors(ctx context.Context, nodeID uuid.UUID, cursors [
 	rxBytes := make([]int64, len(cursors))
 	txBytes := make([]int64, len(cursors))
 	observedAts := make([]time.Time, len(cursors))
+	generations, boots, instances := make([]string, len(cursors)), make([]string, len(cursors)), make([]uuid.UUID, len(cursors))
 	for i, cursor := range cursors {
+		generations[i], boots[i], instances[i] = cursor.Generation, cursor.BootID, cursor.Instance
 		sessionIDs[i] = cursor.SessionID
 		connectedAts[i] = cursor.Connected
 		usernames[i] = cursor.Username
@@ -480,7 +495,10 @@ func (s *UsageStore) PutCursors(ctx context.Context, nodeID uuid.UUID, cursors [
 		txBytes[i] = cursor.TXBytes
 		observedAts[i] = cursor.ObservedAt
 	}
-	_, err := s.tx.Exec(ctx, `INSERT INTO user_usage_cursors(node_id,session_id,connected_at,username,rx_bytes,tx_bytes,observed_at) SELECT $1,u.session_id,u.connected_at,u.username,u.rx_bytes,u.tx_bytes,u.observed_at FROM unnest($2::text[],$3::timestamptz[],$4::text[],$5::bigint[],$6::bigint[],$7::timestamptz[]) AS u(session_id,connected_at,username,rx_bytes,tx_bytes,observed_at) ON CONFLICT(node_id,session_id,connected_at) DO UPDATE SET username=EXCLUDED.username,rx_bytes=EXCLUDED.rx_bytes,tx_bytes=EXCLUDED.tx_bytes,observed_at=EXCLUDED.observed_at WHERE EXCLUDED.observed_at>user_usage_cursors.observed_at`, nodeID, sessionIDs, connectedAts, usernames, rxBytes, txBytes, observedAts)
+	_, err := s.tx.Exec(ctx, `INSERT INTO user_usage_cursors(node_id,session_id,connected_at,username,rx_bytes,tx_bytes,observed_at,generation,boot_id,agent_instance_id)
+		SELECT $1,u.session_id,u.connected_at,u.username,NULLIF(u.rx_bytes,-1),NULLIF(u.tx_bytes,-1),u.observed_at,u.generation,u.boot_id,u.instance
+		FROM unnest($2::text[],$3::timestamptz[],$4::text[],$5::bigint[],$6::bigint[],$7::timestamptz[],$8::text[],$9::text[],$10::uuid[]) AS u(session_id,connected_at,username,rx_bytes,tx_bytes,observed_at,generation,boot_id,instance)
+		ON CONFLICT(node_id,session_id,connected_at) DO UPDATE SET username=EXCLUDED.username,rx_bytes=EXCLUDED.rx_bytes,tx_bytes=EXCLUDED.tx_bytes,observed_at=EXCLUDED.observed_at,generation=EXCLUDED.generation,boot_id=EXCLUDED.boot_id,agent_instance_id=EXCLUDED.agent_instance_id WHERE EXCLUDED.observed_at>user_usage_cursors.observed_at`, nodeID, sessionIDs, connectedAts, usernames, rxBytes, txBytes, observedAts, generations, boots, instances)
 	return err
 }
 
@@ -493,16 +511,19 @@ func (s *UsageStore) AddUsageBatch(ctx context.Context, nodeID uuid.UUID, deltas
 	periodStarts := make([]time.Time, len(deltas))
 	rxBytes := make([]int64, len(deltas))
 	txBytes := make([]int64, len(deltas))
-	observedAts := make([]time.Time, len(deltas))
+	rxTimes, txTimes := make([]*time.Time, len(deltas)), make([]*time.Time, len(deltas))
 	for i, delta := range deltas {
 		usernames[i] = delta.Username
 		periods[i] = delta.Period
 		periodStarts[i] = delta.PeriodStart
 		rxBytes[i] = delta.RXBytes
 		txBytes[i] = delta.TXBytes
-		observedAts[i] = delta.ObservedAt
+		rxTimes[i], txTimes[i] = delta.RXObservedAt, delta.TXObservedAt
 	}
-	_, err := s.tx.Exec(ctx, `INSERT INTO observed_user_usage(node_id,username,period,period_start,rx_bytes,tx_bytes,observed_at) SELECT $1,u.username,u.period,u.period_start,u.rx_bytes,u.tx_bytes,u.observed_at FROM unnest($2::text[],$3::text[],$4::timestamptz[],$5::bigint[],$6::bigint[],$7::timestamptz[]) AS u(username,period,period_start,rx_bytes,tx_bytes,observed_at) ON CONFLICT(node_id,username,period,period_start) DO UPDATE SET rx_bytes=LEAST(9223372036854775807::numeric,observed_user_usage.rx_bytes::numeric+EXCLUDED.rx_bytes::numeric)::bigint,tx_bytes=LEAST(9223372036854775807::numeric,observed_user_usage.tx_bytes::numeric+EXCLUDED.tx_bytes::numeric)::bigint,observed_at=GREATEST(observed_user_usage.observed_at,EXCLUDED.observed_at)`, nodeID, usernames, periods, periodStarts, rxBytes, txBytes, observedAts)
+	_, err := s.tx.Exec(ctx, `INSERT INTO observed_user_usage(node_id,username,period,period_start,rx_bytes,tx_bytes,observed_at,rx_observed_at,tx_observed_at)
+		SELECT $1,u.username,u.period,u.period_start,u.rx_bytes,u.tx_bytes,GREATEST(u.rx_at,u.tx_at),u.rx_at,u.tx_at
+		FROM unnest($2::text[],$3::text[],$4::timestamptz[],$5::bigint[],$6::bigint[],$7::timestamptz[],$8::timestamptz[]) AS u(username,period,period_start,rx_bytes,tx_bytes,rx_at,tx_at)
+		ON CONFLICT(node_id,username,period,period_start) DO UPDATE SET rx_bytes=LEAST(9223372036854775807::numeric,observed_user_usage.rx_bytes::numeric+EXCLUDED.rx_bytes::numeric)::bigint,tx_bytes=LEAST(9223372036854775807::numeric,observed_user_usage.tx_bytes::numeric+EXCLUDED.tx_bytes::numeric)::bigint,observed_at=GREATEST(observed_user_usage.observed_at,EXCLUDED.observed_at),rx_observed_at=GREATEST(observed_user_usage.rx_observed_at,EXCLUDED.rx_observed_at),tx_observed_at=GREATEST(observed_user_usage.tx_observed_at,EXCLUDED.tx_observed_at)`, nodeID, usernames, periods, periodStarts, rxBytes, txBytes, rxTimes, txTimes)
 	return err
 }
 

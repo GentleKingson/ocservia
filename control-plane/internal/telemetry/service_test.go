@@ -19,9 +19,9 @@ import (
 func TestDisconnectedOwnerWithRecentTelemetry(t *testing.T) {
 	now := time.Now()
 	active := false
-	node := readNode(telemetrystore.Node{Heartbeat: &now, OwnerActive: &active}, now)
-	if node.ConnectionState != "offline" || node.Freshness != "fresh" {
-		t.Fatalf("connection=%s freshness=%s", node.ConnectionState, node.Freshness)
+	node := readNode(telemetrystore.Node{Status: "offline", Heartbeat: &now, OwnerActive: &active}, now)
+	if node.TrustStatus != "active" || node.ConnectionState != "offline" || node.Freshness != "fresh" {
+		t.Fatalf("trust=%s connection=%s freshness=%s", node.TrustStatus, node.ConnectionState, node.Freshness)
 	}
 }
 

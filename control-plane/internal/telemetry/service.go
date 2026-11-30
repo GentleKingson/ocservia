@@ -283,6 +283,10 @@ func readNode(v telemetrystore.Node, now time.Time) Node {
 		Ocserv: v.Ocserv, System: v.System, Path: v.Path, SessionCount: v.Sessions,
 		ObservedAt: v.ObservedAt, LastHeartbeatAt: v.Heartbeat,
 		Dropped: DropCounters{Security: v.Security, Health: v.Health, Aggregate: v.Aggregate, Raw: v.Raw}}
+	if v.Status == "offline" {
+		// A disconnected enrolled node retains its trust until explicitly revoked.
+		n.TrustStatus = "active"
+	}
 	if v.Heartbeat == nil {
 		n.Freshness = "never"
 		n.ConnectionState = "offline"

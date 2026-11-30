@@ -142,8 +142,14 @@ func (s auditStore) VpnAuditRecords(ctx context.Context, q auditstore.VpnAuditFi
 	}, args...)
 }
 
-func (s auditStore) RecentEvents(ctx context.Context, workspace uuid.UUID, limit int) ([]auditstore.RecentEvent, error) {
-	return collectRows(ctx, s.store, `SELECT id,occurred_at,actor_type,actor_id,action,resource_type,resource_id,node_id,request_id,trace_id,command_id,result,reason,error_type,previous_event_hash,event_hash FROM audit_events WHERE workspace_id=$1 ORDER BY occurred_at DESC,id DESC LIMIT $2`, func(r Rows) (v auditstore.RecentEvent, err error) {
+func (s auditStore) RecentEvents(ctx context.Context, workspace, cursor uuid.UUID, search, result string, limit int) ([]auditstore.RecentEvent, error) {
+	query := `SELECT id,occurred_at,actor_type,actor_id,action,resource_type,resource_id,node_id,request_id,trace_id,command_id,result,reason,error_type,previous_event_hash,event_hash FROM audit_events WHERE workspace_id=$1 AND ($3='' OR result=$3) AND ($4='' OR strpos(lower(concat_ws(' ', action,actor_id,resource_type,resource_id,request_id)),lower($4))>0)`
+	args := []any{workspace, limit, result, search}
+	if cursor != uuid.Nil {
+		query += ` AND (occurred_at,id)<(SELECT occurred_at,id FROM audit_events WHERE workspace_id=$1 AND id=$5)`
+		args = append(args, cursor)
+	}
+	return collectRows(ctx, s.store, query+` ORDER BY occurred_at DESC,id DESC LIMIT $2`, func(r Rows) (v auditstore.RecentEvent, err error) {
 		var previous, hash []byte
 		if err = r.Scan(&v.ID, &v.OccurredAt, &v.ActorType, &v.ActorID, &v.Action, &v.ResourceType, &v.ResourceID, &v.NodeID, &v.RequestID, &v.TraceID, &v.CommandID, &v.Result, &v.Reason, &v.ErrorType, &previous, &hash); err != nil {
 			return auditstore.RecentEvent{}, err
@@ -151,7 +157,7 @@ func (s auditStore) RecentEvents(ctx context.Context, workspace uuid.UUID, limit
 		v.PreviousEventHash = hex.EncodeToString(previous)
 		v.EventHash = hex.EncodeToString(hash)
 		return v, nil
-	}, workspace, limit)
+	}, args...)
 }
 func (s auditStore) LatestCheckpoint(ctx context.Context, workspace uuid.UUID) (eventID uuid.UUID, hash, signature []byte, occurredAt time.Time, authVersion int16, err error) {
 	err = s.QueryRow(ctx, `WITH latest AS (

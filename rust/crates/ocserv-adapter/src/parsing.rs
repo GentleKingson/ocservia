@@ -241,19 +241,30 @@ pub fn parse_sessions(bytes: &[u8]) -> Result<SessionList, AdapterError> {
             .and_then(serde_json::Value::as_str)
             .ok_or(AdapterError::MalformedOutput)
             .and_then(canonical_ip)?;
-        let connected_at = object
-            .get("Connected at")
-            .or_else(|| object.get("Session started at"))
-            .map(|value| {
-                let (date, minute) = value
-                    .as_str()
-                    .and_then(|s| s.split_once(' '))
-                    .ok_or(AdapterError::MalformedOutput)?;
-                format!("{date}T{minute}:00Z")
-                    .parse()
-                    .map_err(|_| AdapterError::MalformedOutput)
-            })
-            .transpose()?;
+        let connected_at = if let Some(seconds) = ["raw_connected_at", "raw_session_started_at"]
+            .iter()
+            .filter_map(|key| object.get(*key)?.as_i64())
+            .find(|seconds| (1..=253_402_300_799).contains(seconds))
+        {
+            Some(
+                (std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds.unsigned_abs()))
+                    .into(),
+            )
+        } else {
+            object
+                .get("Connected at")
+                .or_else(|| object.get("Session started at"))
+                .map(|value| {
+                    let (date, minute) = value
+                        .as_str()
+                        .and_then(|s| s.split_once(' '))
+                        .ok_or(AdapterError::MalformedOutput)?;
+                    format!("{date}T{minute}:00Z")
+                        .parse()
+                        .map_err(|_| AdapterError::MalformedOutput)
+                })
+                .transpose()?
+        };
         let counter = |key: &str| {
             object
                 .get(key)
@@ -267,6 +278,13 @@ pub fn parse_sessions(bytes: &[u8]) -> Result<SessionList, AdapterError> {
         };
         sessions.push(Session {
             connected_at,
+            generation: object
+                .get("Full session")
+                .and_then(serde_json::Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(|s| validated_token(s, 256))
+                .transpose()?
+                .unwrap_or_default(),
             bytes_in: counter("RX")?,
             bytes_out: counter("TX")?,
             id,

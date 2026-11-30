@@ -915,6 +915,8 @@ measurements are omitted. Historical samples use the Agent observation time.
 
 ### Data classes and limits
 
+- The fleet counts current sessions only on online nodes with fresh observations. Other observed sessions are last known; never-observed nodes do not establish a count. `trust_status` (`pending`, `active`, `revoked`) reflects enrollment, not connectivity: a disconnect does not revoke trust. Connection ownership, observation age and the ocserv service state are independent.
+- Host RX/TX are cumulative counters. The console derives rates from adjacent raw samples only, leaving gaps for missing intervals and counter resets. Neither host counters nor their rollups measure VPN quota usage. Unmeasured path RTT is omitted.
 - Telemetry separates security observations, current health snapshots,
   aggregate metrics, and raw history into distinct priority tiers.
 - The local Agent buffer is capped at 64 MiB, and buffered telemetry is
@@ -1039,6 +1041,10 @@ Always back up and restore `/var/lib/ocservia-privd/desired-effects.sqlite3` and
 The Agent atomically records each reconciled command result in its own SQLite journal, alongside the last applied desired revision for the affected user or group. It then includes that revision in its hash-free telemetry snapshots. Resource convergence requires both that reported applied revision and the public state fingerprint to match desired state. A node that is offline with queued commands keeps its resources in `offline_pending`, including password rotations whose public fingerprint does not change on apply. Operators should inspect the linked Operation before deciding whether to submit a replacement revision.
 
 ### Quota and expiry
+
+- Session samples can mark either traffic direction missing. Migration 0002 preserves missing counters as NULL in current sessions and snapshot history. A missing direction does not reset its accounting cursor. When occtl supplies no connection time, the Agent marks its first observation as estimated; a new estimated cursor establishes a baseline instead of charging an unverified lifetime total. Existing snapshots cannot retrospectively distinguish a missing reading from a measured zero.
+- Only a session present in the preceding complete snapshot can inherit its cursor. The Agent prefers occtl's Unix connection time to minute-resolution text and reports the non-secret `Full session` identifier when available. A changed generation, owner, VPN address or host boot distinguishes a reused numeric ID. Legacy Agents have no generation or availability flags. Their first-seen clock can change across an Agent restart without starting a new VPN session. A cold-cache zero is ambiguous and does not clear a previous counter; a measured reset, including a warm-cache fall to zero, still starts a new counter epoch.
+- Policy `observed_at` covers the selected direction(s) in the current period. Combined usage has no timestamp until both directions have evidence; afterwards it uses the older of the two last observations. A measured lower bound can establish that the quota was exceeded even without complete coverage. A new month with no usage still starts at zero for monthly reset; a partially measured current-month row does not prove the user is below quota.
 
 Traffic quotas are expressed in integer bytes up to JavaScript's maximum safe integer (`9007199254740991`). Each policy tracks receive, transmit, or combined bytes over either a UTC calendar month (resetting at `00:00:00Z` on the first of the month) or the account's lifetime; `none` policies always carry a zero byte limit. Account expiration must be an RFC 3339 whole-second UTC timestamp ending in `Z` (zero nanoseconds; timestamps with fractional seconds are rejected without automatic truncation). This way operators and background schedulers evaluate the exact same cutoff.
 
@@ -1186,6 +1192,7 @@ Certificate and P12 receipt limits:
 
 ## HTTP contracts
 
+Management audit reads support workspace-scoped text and result filters and descending cursor pagination. An operations list filtered to active work uses the same states as the summary; node names and command metadata belong to the listed operation and do not require per-row requests.
 [`openapi/openapi.yaml`](../../openapi/openapi.yaml) lists the endpoints, fields, and schemas. This section holds the observable HTTP rules OpenAPI cannot express. Internal Go package layout, handler organization, and helper names are implementation details and may be refactored freely as long as runtime authorization checks, domain transactions, and external HTTP behavior stay intact.
 
 ### Request pipeline

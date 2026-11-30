@@ -294,6 +294,12 @@ message SessionObservation {
   uint64 bytes_in = 5;
   uint64 bytes_out = 6;
   string vpn_ip = 7;
+  // Older agents sent scalar counters without availability metadata.
+  bool bytes_in_missing = 8;
+  bool bytes_out_missing = 9;
+  optional bool start_estimated = 10;
+  // occtl's non-secret Full session identifier, not the administrative ID.
+  string generation = 11;
 }
 
 message IpBanObservation {

@@ -404,7 +404,12 @@ func (s *Server) listOperations(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, http.StatusBadRequest, "https://ocservia.dev/problems/invalid-page-size", "Page size is invalid", "page_size must be an integer between 1 and 200")
 		return
 	}
-	items, hasMore, err := service.ListInWorkspace(r.Context(), workspace(r), after, limit)
+	scope := r.URL.Query().Get("scope")
+	if scope != "" && scope != "active" {
+		writeProblem(w, r, 400, "https://ocservia.dev/problems/invalid-filter", "Invalid scope", "scope must be active or omitted")
+		return
+	}
+	items, hasMore, err := service.ListInWorkspace(r.Context(), workspace(r), after, limit, scope == "active")
 	if err != nil {
 		s.logger.ErrorContext(r.Context(), "list operations", "error", err)
 		writeProblem(w, r, http.StatusServiceUnavailable, "https://ocservia.dev/problems/database-unavailable", "Service is unavailable", "operations are temporarily unavailable")

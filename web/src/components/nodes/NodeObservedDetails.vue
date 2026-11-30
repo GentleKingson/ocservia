@@ -6,6 +6,7 @@ import CopyButton from "@/components/common/CopyButton.vue";
 import StatusBadge from "@/components/common/StatusBadge.vue";
 import { agentVersionBadge } from "@/shared/agent-version";
 import { formatTimestamp } from "@/shared/timestamp";
+import { metricValue, pathLatency } from "@/shared/metrics";
 
 const props = defineProps<{ node: NodeObservedState }>();
 
@@ -57,7 +58,7 @@ const detail = "m-0 min-w-0 text-sm break-words";
           <dd :class="detail">
             {{ $t(pathMode) }}
             <template v-if="node.path">
-              · {{ Math.round(node.path.rtt_ms) }} {{ $t("milliseconds") }}
+              · {{ pathLatency(node.path) }}
             </template>
           </dd>
         </div>
@@ -65,6 +66,10 @@ const detail = "m-0 min-w-0 text-sm break-words";
           <dt :class="term">{{ $t("ocserv") }}</dt>
           <dd :class="detail">
             {{ node.ocserv_version ?? $t("notAvailable") }}
+            · {{ node.ocserv?.service?.active_state || $t("unknown")
+            }}<template v-if="node.ocserv?.service?.sub_state">
+              ({{ node.ocserv.service.sub_state }})</template
+            >
           </dd>
         </div>
         <div :class="row">
@@ -107,8 +112,36 @@ const detail = "m-0 min-w-0 text-sm break-words";
           </dd>
         </div>
         <div :class="row">
-          <dt :class="term">{{ $t("observedSessions") }}</dt>
-          <dd :class="detail">{{ node.session_count }}</dd>
+          <dt :class="term">
+            {{ $t("cpu_usage_ratio") }} / {{ $t("memory_used_bytes") }}
+          </dt>
+          <dd :class="detail">
+            {{ metricValue("cpu_usage_ratio", node.system?.cpu_usage_ratio) }} /
+            {{
+              metricValue("memory_used_bytes", node.system?.memory_used_bytes)
+            }}
+          </dd>
+        </div>
+        <div :class="row">
+          <dt :class="term">Host RX / TX counters</dt>
+          <dd :class="detail">
+            {{ metricValue("network_rx_bytes", node.system?.network_rx_bytes) }}
+            /
+            {{ metricValue("network_tx_bytes", node.system?.network_tx_bytes) }}
+          </dd>
+        </div>
+        <div :class="row">
+          <dt :class="term">Dropped telemetry</dt>
+          <dd :class="detail">
+            <template v-if="node.observed_at"
+              ><span
+                v-for="(count, priority) in node.dropped"
+                :key="priority"
+                class="mr-2 inline-block"
+                >{{ priority }}: {{ count }}</span
+              ></template
+            ><template v-else>—</template>
+          </dd>
         </div>
         <div :class="row">
           <dt :class="term">{{ $t("configRevision") }}</dt>

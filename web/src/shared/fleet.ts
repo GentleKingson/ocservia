@@ -39,6 +39,7 @@ import {
 } from "../api/users";
 
 import { createReadRequest } from "./read-request";
+import { currentSessions } from "./metrics";
 import { abortableDelay } from "./abortable-delay";
 import { createForegroundRefresh, isPageActive } from "./foreground-refresh";
 
@@ -181,6 +182,7 @@ export const useFleetStore = defineStore("fleet", () => {
   const streamConnected = ref(false);
   let selectionTarget: string | undefined;
   let detailMode = false;
+  let activeSection = "";
   let connectSequence = 0;
   const rebuildReads = createReadRequest();
   const selectReads = createReadRequest();
@@ -188,18 +190,23 @@ export const useFleetStore = defineStore("fleet", () => {
 
   const fleetStats = computed(() => {
     let onlineCount = 0;
-    let stale = 0;
     let totalSessions = 0;
+    let lastKnown: number | undefined;
+    let observed = 0;
     for (const node of nodes.value) {
       if (node.connection_state === "online") onlineCount += 1;
-      if (node.freshness === "stale") stale += 1;
-      totalSessions += node.session_count;
+      if (currentSessions(node)) {
+        totalSessions += node.session_count;
+        observed++;
+      } else if (node.freshness !== "never")
+        lastKnown = (lastKnown ?? 0) + node.session_count;
     }
     return {
       online: onlineCount,
       offline: nodes.value.length - onlineCount,
-      stale,
       sessionCount: totalSessions,
+      observed,
+      lastKnown,
     };
   });
 
@@ -240,7 +247,12 @@ export const useFleetStore = defineStore("fleet", () => {
   async function select(nodeId: string): Promise<void> {
     if (selectionTarget !== nodeId) {
       clearOperation();
-      selected.value = undefined;
+      selected.value =
+        !unavailable.value &&
+        snapshotAt.value &&
+        Date.now() - snapshotAt.value.getTime() < 60_000
+          ? nodes.value.find((node) => node.id === nodeId)
+          : undefined;
       for (const section of detailSections) section.reset();
     }
     selectionTarget = nodeId;
@@ -268,22 +280,28 @@ export const useFleetStore = defineStore("fleet", () => {
       }
     }
 
-    void sessionSection.load(
-      async (signal) =>
-        (await collectAllPages(
-          (cursor) => listNodeSessions(nodeId, cursor, signal),
-          () => {
-            signal.throwIfAborted();
-            return true;
-          },
-        )) ?? [],
-    );
-    void ipBanSection.load(
-      async (signal) => (await listNodeIpBans(nodeId, signal)).items,
-    );
-    void userGroupSection.load(
-      async (signal) => (await listNodeUserGroupState(nodeId, signal)).items,
-    );
+    loadActiveSection(nodeId);
+  }
+
+  function loadActiveSection(nodeId: string): void {
+    if (activeSection === "#node-sessions") {
+      void sessionSection.load(
+        async (signal) =>
+          (await collectAllPages(
+            (cursor) => listNodeSessions(nodeId, cursor, signal),
+            () => {
+              signal.throwIfAborted();
+              return true;
+            },
+          )) ?? [],
+      );
+      void ipBanSection.load(
+        async (signal) => (await listNodeIpBans(nodeId, signal)).items,
+      );
+    } else if (activeSection === "#node-users-groups")
+      void userGroupSection.load(
+        async (signal) => (await listNodeUserGroupState(nodeId, signal)).items,
+      );
   }
 
   async function runOperation(
@@ -416,8 +434,7 @@ export const useFleetStore = defineStore("fleet", () => {
   );
 
   // Polling belongs to the view. The Controller owns accepted mutations.
-  function stop(): void {
-    foregroundRefresh.stop();
+  function clearSelection(): void {
     clearOperation();
     selectReads.cancel();
     selectionTarget = undefined;
@@ -425,6 +442,12 @@ export const useFleetStore = defineStore("fleet", () => {
     for (const section of detailSections) section.reset();
     selecting.value = false;
     selectionError.value = "";
+    activeSection = "";
+  }
+
+  function stop(): void {
+    foregroundRefresh.stop();
+    clearSelection();
   }
 
   async function connect(): Promise<void> {
@@ -483,12 +506,13 @@ export const useFleetStore = defineStore("fleet", () => {
         const commandFinished =
           event.type === "command_result" || event.type === "simulation_result";
         const selectedEvent = event.node_id === selectionTarget;
+        if (detailMode && connectionChanged) snapshotAt.value = undefined;
         if (
           (connectionChanged && (!detailMode || selectedEvent)) ||
           (detailMode && commandFinished && selectedEvent)
         )
           foregroundRefresh.request(fleetEventRefreshDelay);
-        if (typeof window !== "undefined")
+        if (commandFinished && typeof window !== "undefined")
           window.dispatchEvent(new Event(platformEventsEvent));
       });
       stream.onerror = () => {
@@ -511,6 +535,10 @@ export const useFleetStore = defineStore("fleet", () => {
   function disconnect(): void {
     stop();
     eventCursor = undefined;
+    initialized.value = false;
+    unavailable.value = false;
+    nodes.value = [];
+    snapshotAt.value = undefined;
   }
   onScopeDispose(disconnect);
   return {
@@ -536,8 +564,22 @@ export const useFleetStore = defineStore("fleet", () => {
     rebuild,
     start: (mode: "fleet" | "detail" = "fleet") => {
       detailMode = mode === "detail";
-      foregroundRefresh.start();
+      foregroundRefresh.start(false);
+      if (
+        !detailMode &&
+        (!snapshotAt.value ||
+          unavailable.value ||
+          Date.now() - snapshotAt.value.getTime() >= 60_000)
+      )
+        foregroundRefresh.request();
+      else if (!source) void connect();
     },
+    setSection: (hash: string) => {
+      activeSection = hash;
+      if (selected.value && !selecting.value && !selectionError.value)
+        loadActiveSection(selected.value.id);
+    },
+    clearSelection,
     stop,
     streamConnected,
     select,

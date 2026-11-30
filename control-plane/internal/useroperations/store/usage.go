@@ -15,18 +15,25 @@ import (
 var ErrInvalidUsageSample = errors.New("usage sample is invalid")
 
 type UsageSample struct {
-	SessionID  string
-	Username   string
-	Connected  time.Time
-	RXBytes    int64
-	TXBytes    int64
-	ObservedAt time.Time
+	Legacy                               bool
+	Generation, VPNIP, BootID            string
+	Instance                             uuid.UUID
+	RXMissing, TXMissing, StartEstimated bool
+	SessionID                            string
+	Username                             string
+	Connected                            time.Time
+	RXBytes                              int64
+	TXBytes                              int64
+	ObservedAt                           time.Time
 }
 
 type UsageCursor struct {
-	SessionID, Username   string
-	Connected, ObservedAt time.Time
-	RXBytes, TXBytes      int64
+	Generation, VPNIP, BootID         string
+	Instance                          uuid.UUID
+	Estimated, RXPositive, TXPositive bool
+	SessionID, Username               string
+	Connected, ObservedAt             time.Time
+	RXBytes, TXBytes                  int64
 }
 
 type UsageKey struct {
@@ -35,12 +42,12 @@ type UsageKey struct {
 }
 
 type UsageDelta struct {
-	Username    string
-	Period      string
-	PeriodStart time.Time
-	RXBytes     int64
-	TXBytes     int64
-	ObservedAt  time.Time
+	RXObservedAt, TXObservedAt *time.Time
+	Username                   string
+	Period                     string
+	PeriodStart                time.Time
+	RXBytes                    int64
+	TXBytes                    int64
 }
 
 // UsageStore executes usage cursor locking, cursor upserts, and usage
@@ -107,18 +114,38 @@ func RecordUsageTx(ctx context.Context, store UsageStore, nodeID uuid.UUID, samp
 		if hasPrior && !observed.After(prior.ObservedAt) {
 			continue
 		}
-		if hasPrior && sample.Username != prior.Username {
-			return ErrInvalidUsageSample
+		if hasPrior && !prior.continues(sample) {
+			prior, hasPrior = UsageCursor{}, false
 		}
-		deltaRX, deltaTX := sample.RXBytes-prior.RXBytes, sample.TXBytes-prior.TXBytes
-		if deltaRX < 0 {
-			deltaRX = sample.RXBytes
+		current.Generation, current.VPNIP, current.BootID, current.Instance = sample.Generation, sample.VPNIP, sample.BootID, sample.Instance
+		current.Estimated = sample.StartEstimated
+		if hasPrior && current.Generation == "" {
+			current.Generation = prior.Generation
 		}
-		if deltaTX < 0 {
-			deltaTX = sample.TXBytes
+		if sample.Legacy {
+			// A legacy cache miss emits zero. Only a fall from a positive reading
+			// in the same Agent process proves this zero was actually measured.
+			warmCache := hasPrior && prior.Instance == sample.Instance && prior.Connected.Equal(connected)
+			sample.RXMissing = sample.RXBytes == 0 && !(warmCache && prior.RXPositive)
+			sample.TXMissing = sample.TXBytes == 0 && !(warmCache && prior.TXPositive)
 		}
+		current.RXPositive, current.TXPositive = sample.RXBytes > 0, sample.TXBytes > 0
+		if !hasPrior && sample.StartEstimated {
+			// -1 represents a direction with no trustworthy baseline (SQL NULL).
+			prior.RXBytes, prior.TXBytes = -1, -1
+		}
+		if sample.RXMissing {
+			current.RXBytes = prior.RXBytes
+		}
+		if sample.TXMissing {
+			current.TXBytes = prior.TXBytes
+		}
+		deltaRX, deltaTX := usageIncrement(prior.RXBytes, current.RXBytes), usageIncrement(prior.TXBytes, current.TXBytes)
 		cursors[key] = current
 		dirtyCursors[key] = current
+		if sample.RXMissing && sample.TXMissing {
+			continue // Preserve cursor continuity without claiming a usage observation.
+		}
 		for _, period := range []struct {
 			kind  string
 			start time.Time
@@ -131,8 +158,11 @@ func RecordUsageTx(ctx context.Context, store UsageStore, nodeID uuid.UUID, samp
 			}
 			agg.RXBytes = saturatingAddInt64(agg.RXBytes, deltaRX)
 			agg.TXBytes = saturatingAddInt64(agg.TXBytes, deltaTX)
-			if observed.After(agg.ObservedAt) {
-				agg.ObservedAt = observed
+			if !sample.RXMissing && (agg.RXObservedAt == nil || observed.After(*agg.RXObservedAt)) {
+				agg.RXObservedAt = &observed
+			}
+			if !sample.TXMissing && (agg.TXObservedAt == nil || observed.After(*agg.TXObservedAt)) {
+				agg.TXObservedAt = &observed
 			}
 		}
 	}
@@ -155,6 +185,33 @@ func RecordUsageTx(ctx context.Context, store UsageStore, nodeID uuid.UUID, samp
 	}
 	slices.SortFunc(usageRows, compareUsageDelta)
 	return store.AddUsageBatch(ctx, nodeID, usageRows)
+}
+
+func (p UsageCursor) continues(s UsageSample) bool {
+	if p.Username != s.Username || p.BootID != "" && p.BootID != s.BootID ||
+		p.VPNIP != "" && s.VPNIP != "" && p.VPNIP != s.VPNIP ||
+		p.Generation != "" && s.Generation != "" && p.Generation != s.Generation {
+		return false
+	}
+	if p.Connected.Equal(s.Connected.Truncate(time.Microsecond)) {
+		return true
+	}
+	if s.StartEstimated {
+		return p.Instance != s.Instance || p.Instance == uuid.Nil || s.Legacy && s.VPNIP == ""
+	}
+	// Refining a first-seen or minute-only start cannot move it past the previous observation.
+	legacyEstimate := p.Instance == uuid.Nil && !p.Connected.Equal(p.Connected.Truncate(time.Minute))
+	return !s.Connected.After(p.ObservedAt) && (p.Estimated || legacyEstimate || p.Connected.Equal(s.Connected.Truncate(time.Minute)))
+}
+
+func usageIncrement(prior, current int64) int64 {
+	if prior < 0 {
+		return 0 // First measured value after an unknown start is the baseline.
+	}
+	if current < prior {
+		return current // A measured counter reset starts a new epoch.
+	}
+	return current - prior
 }
 
 func compareUsageKey(a, b UsageKey) int {

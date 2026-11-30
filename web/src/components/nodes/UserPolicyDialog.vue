@@ -1,5 +1,8 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref } from "vue";
+import { computed, onBeforeUnmount, ref } from "vue";
+import type { UserPolicy } from "@/api/models";
+import { bytes } from "@/shared/metrics";
+import { formatTimestamp } from "@/shared/timestamp";
 import { useI18n } from "vue-i18n";
 import { cachedWorkspaceId } from "../../api/workspace";
 import {
@@ -28,6 +31,16 @@ const emit = defineEmits<{ close: [] }>();
 const { t } = useI18n();
 
 const policyForm = ref<UserPolicyForm>(policyToForm());
+const policy = ref<UserPolicy>();
+const loadedOK = ref(false);
+const used = computed(() => {
+  const p = policy.value;
+  if (!p?.observed_at) return undefined;
+  return (
+    (p.quota_direction === "tx" ? 0 : p.observed_rx_bytes) +
+    (p.quota_direction === "rx" ? 0 : p.observed_tx_bytes)
+  );
+});
 const policyReason = ref("");
 const policyLoading = ref(false);
 const policyError = ref("");
@@ -55,7 +68,11 @@ async function loadPolicy(): Promise<void> {
       props.username,
       context.signal,
     );
-    if (policyWorkflow.isCurrent(context)) policyForm.value = loaded;
+    if (policyWorkflow.isCurrent(context)) {
+      policy.value = loaded;
+      policyForm.value = policyToForm(loaded);
+      loadedOK.value = true;
+    }
   } catch (error) {
     if (!policyWorkflow.isCurrent(context)) return;
     policyError.value =
@@ -72,6 +89,7 @@ async function submitPolicy(): Promise<void> {
     !context ||
     !policyWorkflow.isCurrent(context) ||
     policyLoading.value ||
+    !loadedOK.value ||
     !policyReason.value.trim()
   )
     return;
@@ -112,7 +130,32 @@ function updatePolicyField<K extends keyof UserPolicyForm>(
     @close="emit('close')"
     @submit="submitPolicy"
   >
-    <fieldset class="m-0 grid min-w-0 gap-4 border-0 p-0">
+    <p v-if="policy" class="bg-muted rounded-md p-3 text-sm">
+      Period start: {{ formatTimestamp(policy.period_start) }} · Observed:
+      {{ formatTimestamp(policy.observed_at) }}<br />Used: {{ bytes(used) }} ·
+      Remaining:
+      {{
+        policy.quota_period === "none"
+          ? $t("quotaNone")
+          : bytes(
+              used === undefined
+                ? undefined
+                : Math.max(0, policy.quota_bytes - used),
+            )
+      }}<br />{{
+        policy.exceeded
+          ? "Quota exceeded"
+          : policy.observed_at
+            ? "Within quota"
+            : "Usage unknown"
+      }}
+      · {{ policy.expired ? "Expired" : "Not expired" }} ·
+      {{ $t(`convergence_${policy.convergence}`) }}
+    </p>
+    <fieldset
+      :disabled="!loadedOK || policyLoading"
+      class="m-0 grid min-w-0 gap-4 border-0 p-0"
+    >
       <legend class="mb-4 p-0 text-sm font-semibold">
         {{ $t("quotaAndExpiry") }}
       </legend>
@@ -216,7 +259,10 @@ function updatePolicyField<K extends keyof UserPolicyForm>(
       />
     </FormField>
     <template #footer>
-      <Button type="submit" :disabled="policyLoading || !policyReason.trim()">
+      <Button
+        type="submit"
+        :disabled="!loadedOK || policyLoading || !policyReason.trim()"
+      >
         {{ $t("confirm") }}
       </Button>
     </template>

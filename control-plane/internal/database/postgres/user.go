@@ -43,7 +43,8 @@ func (s userOperationsStore) Policy(ctx context.Context, node uuid.UUID, name st
 	v.NodeID, v.Username = node, name
 	err = s.QueryRow(ctx, `SELECT p.quota_period,p.quota_direction,p.quota_bytes,p.expires_at,p.version,p.created_at,p.updated_at,
  CASE WHEN p.quota_period='monthly' THEN $3::timestamptz ELSE '1970-01-01T00:00:00Z'::timestamptz END,
- COALESCE(u.rx_bytes,0),COALESCE(u.tx_bytes,0),u.observed_at,n.status,d.enabled,d.revision,o.enabled,o.revision,latest.state
+ COALESCE(u.rx_bytes,0),COALESCE(u.tx_bytes,0),CASE p.quota_direction WHEN 'rx' THEN u.rx_observed_at WHEN 'tx' THEN u.tx_observed_at
+ ELSE CASE WHEN u.rx_observed_at IS NOT NULL AND u.tx_observed_at IS NOT NULL THEN LEAST(u.rx_observed_at,u.tx_observed_at) END END,n.status,d.enabled,d.revision,o.enabled,o.revision,latest.state
  FROM desired_user_policies p JOIN nodes n ON n.id=p.node_id JOIN desired_users d ON d.node_id=p.node_id AND d.username=p.username
  LEFT JOIN observed_users o ON o.node_id=p.node_id AND o.username=p.username
  LEFT JOIN observed_user_usage u ON u.node_id=p.node_id AND u.username=p.username AND u.period=CASE WHEN p.quota_period='monthly' THEN 'monthly' ELSE 'lifetime' END AND u.period_start=CASE WHEN p.quota_period='monthly' THEN $3::timestamptz ELSE '1970-01-01T00:00:00Z'::timestamptz END
@@ -64,6 +65,7 @@ func (s userOperationsStore) ResetCandidates(ctx context.Context, now, month tim
  JOIN LATERAL (SELECT resulting_user_version FROM user_policy_enforcements prior WHERE prior.node_id=p.node_id AND prior.username=p.username AND prior.policy_version=p.version AND prior.cause='quota' AND prior.period_start<$1 AND prior.operation_id IS NOT NULL ORDER BY prior.period_start DESC LIMIT 1) prior ON true
  WHERE p.quota_period='monthly' AND (p.expires_at IS NULL OR p.expires_at>$2)
  AND (u.enabled OR (`+attestationReadyForNode+`))
+ AND (usage.node_id IS NULL OR ((p.quota_direction='tx' OR usage.rx_observed_at IS NOT NULL) AND (p.quota_direction='rx' OR usage.tx_observed_at IS NOT NULL)))
  AND CASE p.quota_direction WHEN 'rx' THEN COALESCE(usage.rx_bytes,0)::numeric WHEN 'tx' THEN COALESCE(usage.tx_bytes,0)::numeric ELSE COALESCE(usage.rx_bytes,0)::numeric+COALESCE(usage.tx_bytes,0)::numeric END<p.quota_bytes::numeric
  AND ((u.enabled=false AND prior.resulting_user_version=u.version) OR EXISTS(SELECT 1 FROM user_policy_enforcements pending WHERE pending.node_id=p.node_id AND pending.username=p.username AND pending.policy_version=p.version AND pending.cause='quota_reset' AND pending.period_start=$1 AND (pending.source_user_version=u.version OR (u.enabled=true AND pending.source_user_version=u.version-1)) AND pending.operation_id IS NULL))
  AND NOT EXISTS(SELECT 1 FROM user_policy_enforcements reset WHERE reset.node_id=p.node_id AND reset.username=p.username AND reset.policy_version=p.version AND reset.cause='quota_reset' AND reset.period_start=$1 AND reset.operation_id IS NOT NULL)

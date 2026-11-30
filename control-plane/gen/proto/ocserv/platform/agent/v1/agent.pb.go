@@ -2248,14 +2248,20 @@ func (x *ObservedSnapshot) GetArchitecture() string {
 }
 
 type SessionObservation struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	SessionId     string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
-	Username      string                 `protobuf:"bytes,2,opt,name=username,proto3" json:"username,omitempty"`
-	ClientIp      string                 `protobuf:"bytes,3,opt,name=client_ip,json=clientIp,proto3" json:"client_ip,omitempty"`
-	ConnectedAt   *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=connected_at,json=connectedAt,proto3" json:"connected_at,omitempty"`
-	BytesIn       uint64                 `protobuf:"varint,5,opt,name=bytes_in,json=bytesIn,proto3" json:"bytes_in,omitempty"`
-	BytesOut      uint64                 `protobuf:"varint,6,opt,name=bytes_out,json=bytesOut,proto3" json:"bytes_out,omitempty"`
-	VpnIp         string                 `protobuf:"bytes,7,opt,name=vpn_ip,json=vpnIp,proto3" json:"vpn_ip,omitempty"`
+	state       protoimpl.MessageState `protogen:"open.v1"`
+	SessionId   string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	Username    string                 `protobuf:"bytes,2,opt,name=username,proto3" json:"username,omitempty"`
+	ClientIp    string                 `protobuf:"bytes,3,opt,name=client_ip,json=clientIp,proto3" json:"client_ip,omitempty"`
+	ConnectedAt *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=connected_at,json=connectedAt,proto3" json:"connected_at,omitempty"`
+	BytesIn     uint64                 `protobuf:"varint,5,opt,name=bytes_in,json=bytesIn,proto3" json:"bytes_in,omitempty"`
+	BytesOut    uint64                 `protobuf:"varint,6,opt,name=bytes_out,json=bytesOut,proto3" json:"bytes_out,omitempty"`
+	VpnIp       string                 `protobuf:"bytes,7,opt,name=vpn_ip,json=vpnIp,proto3" json:"vpn_ip,omitempty"`
+	// Older agents sent scalar counters without availability metadata.
+	BytesInMissing  bool  `protobuf:"varint,8,opt,name=bytes_in_missing,json=bytesInMissing,proto3" json:"bytes_in_missing,omitempty"`
+	BytesOutMissing bool  `protobuf:"varint,9,opt,name=bytes_out_missing,json=bytesOutMissing,proto3" json:"bytes_out_missing,omitempty"`
+	StartEstimated  *bool `protobuf:"varint,10,opt,name=start_estimated,json=startEstimated,proto3,oneof" json:"start_estimated,omitempty"`
+	// occtl's non-secret Full session identifier, not the administrative ID.
+	Generation    string `protobuf:"bytes,11,opt,name=generation,proto3" json:"generation,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2335,6 +2341,34 @@ func (x *SessionObservation) GetBytesOut() uint64 {
 func (x *SessionObservation) GetVpnIp() string {
 	if x != nil {
 		return x.VpnIp
+	}
+	return ""
+}
+
+func (x *SessionObservation) GetBytesInMissing() bool {
+	if x != nil {
+		return x.BytesInMissing
+	}
+	return false
+}
+
+func (x *SessionObservation) GetBytesOutMissing() bool {
+	if x != nil {
+		return x.BytesOutMissing
+	}
+	return false
+}
+
+func (x *SessionObservation) GetStartEstimated() bool {
+	if x != nil && x.StartEstimated != nil {
+		return *x.StartEstimated
+	}
+	return false
+}
+
+func (x *SessionObservation) GetGeneration() string {
+	if x != nil {
+		return x.Generation
 	}
 	return ""
 }
@@ -6170,7 +6204,7 @@ const file_ocserv_platform_agent_v1_agent_proto_rawDesc = "" +
 	"\adropped\x18\n" +
 	" \x01(\v2/.ocserv.platform.agent.v1.TelemetryDropCountersR\adropped\x12[\n" +
 	"\x0fupgrade_results\x18\v \x03(\v22.ocserv.platform.agent.v1.AgentUpgradeResultReportR\x0eupgradeResults\x12\"\n" +
-	"\farchitecture\x18\f \x01(\tR\farchitecture\"\xfa\x01\n" +
+	"\farchitecture\x18\f \x01(\tR\farchitecture\"\xb2\x03\n" +
 	"\x12SessionObservation\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x1a\n" +
@@ -6179,7 +6213,15 @@ const file_ocserv_platform_agent_v1_agent_proto_rawDesc = "" +
 	"\fconnected_at\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\vconnectedAt\x12\x19\n" +
 	"\bbytes_in\x18\x05 \x01(\x04R\abytesIn\x12\x1b\n" +
 	"\tbytes_out\x18\x06 \x01(\x04R\bbytesOut\x12\x15\n" +
-	"\x06vpn_ip\x18\a \x01(\tR\x05vpnIp\"j\n" +
+	"\x06vpn_ip\x18\a \x01(\tR\x05vpnIp\x12(\n" +
+	"\x10bytes_in_missing\x18\b \x01(\bR\x0ebytesInMissing\x12*\n" +
+	"\x11bytes_out_missing\x18\t \x01(\bR\x0fbytesOutMissing\x12,\n" +
+	"\x0fstart_estimated\x18\n" +
+	" \x01(\bH\x00R\x0estartEstimated\x88\x01\x01\x12\x1e\n" +
+	"\n" +
+	"generation\x18\v \x01(\tR\n" +
+	"generationB\x12\n" +
+	"\x10_start_estimated\"j\n" +
 	"\x10IpBanObservation\x12\x0e\n" +
 	"\x02ip\x18\x01 \x01(\tR\x02ip\x120\n" +
 	"\x11seconds_remaining\x18\x02 \x01(\x04H\x00R\x10secondsRemaining\x88\x01\x01B\x14\n" +
@@ -6754,6 +6796,7 @@ func file_ocserv_platform_agent_v1_agent_proto_init() {
 	if File_ocserv_platform_agent_v1_agent_proto != nil {
 		return
 	}
+	file_ocserv_platform_agent_v1_agent_proto_msgTypes[17].OneofWrappers = []any{}
 	file_ocserv_platform_agent_v1_agent_proto_msgTypes[18].OneofWrappers = []any{}
 	file_ocserv_platform_agent_v1_agent_proto_msgTypes[24].OneofWrappers = []any{
 		(*CommandEnvelope_SessionDisconnect)(nil),

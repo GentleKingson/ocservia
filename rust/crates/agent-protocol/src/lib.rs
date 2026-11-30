@@ -282,6 +282,9 @@ pub struct Session {
     /// Cumulative interface transmit bytes.
     #[prost(uint64, optional, tag = "7")]
     pub bytes_out: Option<u64>,
+    /// Non-secret occtl Full session identifier, when available.
+    #[prost(string, tag = "8")]
+    pub generation: String,
 }
 
 /// Stable list of sessions.

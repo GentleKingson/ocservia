@@ -103,11 +103,12 @@ func (s operationStore) ExpireQueued(ctx context.Context) error {
 	return err
 }
 
-const operationColumns = `o.id::text,o.state,o.node_id::text,o.command_id::text,o.version,o.created_at,o.updated_at,o.expires_at,COALESCE(x.state,''),COALESCE(x.failure_code,''),COALESCE(u.state,''),COALESCE(u.target_version,'')`
-const operationJoins = ` FROM operations o LEFT JOIN config_apply_operations x ON x.operation_id=o.id LEFT JOIN agent_upgrade_operations u ON u.operation_id=o.id`
+const operationColumns = `o.id::text,o.state,o.node_id::text,o.command_id::text,o.version,o.created_at,o.updated_at,o.expires_at,COALESCE(x.state,''),COALESCE(x.failure_code,''),COALESCE(u.state,''),COALESCE(u.target_version,''),COALESCE(c.payload_type,''),COALESCE(c.resource_key,''),COALESCE(n.name,''),COALESCE(u.from_version,''),COALESCE(CASE WHEN o.state IN ('failed','unknown','rolled_back') THEN (SELECT error_code FROM agent_command_results WHERE command_id=o.command_id ORDER BY created_at DESC,event_id DESC LIMIT 1) END,'')`
+const operationJoins = ` FROM operations o LEFT JOIN config_apply_operations x ON x.operation_id=o.id LEFT JOIN agent_upgrade_operations u ON u.operation_id=o.id LEFT JOIN commands c ON c.id=o.command_id LEFT JOIN nodes n ON n.id=o.node_id`
+const activeOperation = `state NOT IN ('succeeded','failed','expired','rolled_back','drifted','superseded','unknown')`
 
 func scanOperation(row interface{ Scan(...any) error }, hash *[]byte) (v operationstore.Operation, err error) {
-	args := []any{&v.ID, &v.State, &v.NodeID, &v.CommandID, &v.Version, &v.CreatedAt, &v.UpdatedAt, &v.ExpiresAt, &v.ConfigApplyState, &v.ConfigApplyFailureCode, &v.AgentUpgradeState, &v.AgentUpgradeTarget}
+	args := []any{&v.ID, &v.State, &v.NodeID, &v.CommandID, &v.Version, &v.CreatedAt, &v.UpdatedAt, &v.ExpiresAt, &v.ConfigApplyState, &v.ConfigApplyFailureCode, &v.AgentUpgradeState, &v.AgentUpgradeTarget, &v.Kind, &v.ResourceKey, &v.NodeName, &v.FromVersion, &v.FailureCode}
 	if hash != nil {
 		args = append(args, hash)
 	}
@@ -126,19 +127,21 @@ func (s operationStore) OperationState(ctx context.Context, id uuid.UUID) (state
 	return
 }
 
-func (s operationStore) ListInWorkspace(ctx context.Context, workspace, after uuid.UUID, limit int) ([]operationstore.Operation, error) {
-	var query string
-	var args []any
-	switch {
-	case workspace == uuid.Nil && after == uuid.Nil:
-		query, args = `SELECT `+operationColumns+operationJoins+` ORDER BY o.id DESC LIMIT $1`, []any{limit}
-	case workspace == uuid.Nil:
-		query, args = `SELECT `+operationColumns+operationJoins+` WHERE o.id<$1 ORDER BY o.id DESC LIMIT $2`, []any{after, limit}
-	case after == uuid.Nil:
-		query, args = `SELECT `+operationColumns+operationJoins+` WHERE o.workspace_id=$1 ORDER BY o.id DESC LIMIT $2`, []any{workspace, limit}
-	default:
-		query, args = `SELECT `+operationColumns+operationJoins+` WHERE o.workspace_id=$1 AND o.id<$2 ORDER BY o.id DESC LIMIT $3`, []any{workspace, after, limit}
+func (s operationStore) ListInWorkspace(ctx context.Context, workspace, after uuid.UUID, limit int, active bool) ([]operationstore.Operation, error) {
+	query := `SELECT ` + operationColumns + operationJoins + ` WHERE true`
+	args := []any{limit}
+	if workspace != uuid.Nil {
+		args = append(args, workspace)
+		query += ` AND o.workspace_id=$2`
 	}
+	if after != uuid.Nil {
+		args = append(args, after)
+		query += fmt.Sprintf(` AND o.id<$%d`, len(args))
+	}
+	if active {
+		query += ` AND o.` + activeOperation
+	}
+	query += ` ORDER BY o.id DESC LIMIT $1`
 	return collectRows(ctx, s.store, query, func(r Rows) (operationstore.Operation, error) {
 		return scanOperation(r, nil)
 	}, args...)
@@ -146,10 +149,10 @@ func (s operationStore) ListInWorkspace(ctx context.Context, workspace, after uu
 
 func (s operationStore) SummaryInWorkspace(ctx context.Context, workspace uuid.UUID) (v operationstore.Summary, err error) {
 	if workspace == uuid.Nil {
-		err = s.QueryRow(ctx, `SELECT count(*) FILTER (WHERE state NOT IN ('succeeded','failed','expired','rolled_back','drifted','superseded','unknown')),count(*) FILTER (WHERE state='unknown') FROM operations`).Scan(&v.Active, &v.Unknown)
+		err = s.QueryRow(ctx, `SELECT count(*) FILTER (WHERE `+activeOperation+`),count(*) FILTER (WHERE state='unknown') FROM operations`).Scan(&v.Active, &v.Unknown)
 		return
 	}
-	err = s.QueryRow(ctx, `SELECT count(*) FILTER (WHERE state NOT IN ('succeeded','failed','expired','rolled_back','drifted','superseded','unknown')),count(*) FILTER (WHERE state='unknown') FROM operations WHERE workspace_id=$1`, workspace).Scan(&v.Active, &v.Unknown)
+	err = s.QueryRow(ctx, `SELECT count(*) FILTER (WHERE `+activeOperation+`),count(*) FILTER (WHERE state='unknown') FROM operations WHERE workspace_id=$1`, workspace).Scan(&v.Active, &v.Unknown)
 	return
 }
 

@@ -176,6 +176,24 @@ function userRowActions(item: UserGroupResourceState): RowAction[] {
               >{{ $t("manualReconciliationRequired") }}</Badge
             >
           </span>
+          <span class="text-muted-foreground text-xs"
+            >Desired:
+            {{
+              item.desired_enabled === undefined
+                ? "—"
+                : item.desired_enabled
+                  ? "Enabled"
+                  : "Disabled"
+            }}
+            · Observed:
+            {{
+              item.observed_enabled === undefined
+                ? "—"
+                : item.observed_enabled
+                  ? "Enabled"
+                  : "Disabled"
+            }}</span
+          >
           <span class="flex shrink-0 gap-1">
             <Button
               v-if="item.desired_version"
@@ -245,6 +263,20 @@ function userRowActions(item: UserGroupResourceState): RowAction[] {
               >{{ $t("manualReconciliationRequired") }}</Badge
             >
           </span>
+          <span class="text-muted-foreground min-w-0 text-xs break-words"
+            >Desired members:
+            {{
+              item.desired_version
+                ? item.desired_members?.join(", ") || "None"
+                : "—"
+            }}
+            · Observed:
+            {{
+              item.observed_at
+                ? item.observed_members?.join(", ") || "None"
+                : "—"
+            }}</span
+          >
           <Button
             v-if="
               recoveryDialogKind(item) === 'group' || !item.recovery_required

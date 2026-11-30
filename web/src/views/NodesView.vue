@@ -1,13 +1,6 @@
 <script setup lang="ts">
 import { useIntervalFn, useNow } from "@vueuse/core";
-import {
-  computed,
-  onBeforeUnmount,
-  onMounted,
-  ref,
-  useTemplateRef,
-  watch,
-} from "vue";
+import { computed, onMounted, ref, useTemplateRef, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRoute, useRouter } from "vue-router";
 
@@ -40,6 +33,7 @@ import {
 import { agentVersionBadge } from "../shared/agent-version";
 import { useFleetStore } from "../shared/fleet";
 import { relativeTimestamp } from "../shared/timestamp";
+import { currentSessions, pathLatency } from "../shared/metrics";
 
 const fleet = useFleetStore();
 const route = useRoute();
@@ -49,9 +43,6 @@ const now = useNow({ scheduler: (update) => useIntervalFn(update, 30_000) });
 
 onMounted(() => {
   fleet.start();
-});
-onBeforeUnmount(() => {
-  fleet.stop();
 });
 
 // The URL query owns the list view state so refresh, history and returning
@@ -315,19 +306,15 @@ async function handleRolloutStarted(rolloutId: string): Promise<void> {
                   <TableHead class="wide-cell">{{
                     $t("lastHeartbeat")
                   }}</TableHead>
-                  <TableHead v-if="showColumn('path')" class="optional-cell">{{
+                  <TableHead v-if="showColumn('path')">{{
                     $t("path")
                   }}</TableHead>
-                  <TableHead
-                    v-if="showColumn('ocserv')"
-                    class="optional-cell"
-                    >{{ $t("ocserv") }}</TableHead
-                  >
-                  <TableHead
-                    v-if="showColumn('platform')"
-                    class="optional-cell"
-                    >{{ $t("archOs") }}</TableHead
-                  >
+                  <TableHead v-if="showColumn('ocserv')">{{
+                    $t("ocserv")
+                  }}</TableHead>
+                  <TableHead v-if="showColumn('platform')">{{
+                    $t("archOs")
+                  }}</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -396,7 +383,14 @@ async function handleRolloutStarted(rolloutId: string): Promise<void> {
                   <TableCell
                     class="sessions-cell text-right tabular-nums"
                     :data-label="$t('sessions')"
-                    >{{ node.session_count }}</TableCell
+                    >{{ node.freshness === "never" ? "—" : node.session_count
+                    }}<small
+                      v-if="
+                        node.freshness !== 'never' && !currentSessions(node)
+                      "
+                      class="text-muted-foreground block"
+                      >Last known</small
+                    ></TableCell
                   >
                   <TableCell class="agent-cell" :data-label="$t('agent')">
                     <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -417,23 +411,23 @@ async function handleRolloutStarted(rolloutId: string): Promise<void> {
                       "
                     />
                   </TableCell>
-                  <TableCell v-if="showColumn('path')" class="optional-cell">
+                  <TableCell v-if="showColumn('path')" :data-label="$t('path')">
                     {{ $t(node.path?.mode ?? "unknown") }}
                     <span
                       v-if="node.path"
                       class="text-muted-foreground block text-xs"
-                      >{{ Math.round(node.path.rtt_ms) }}
-                      {{ $t("milliseconds") }}</span
+                      >{{ pathLatency(node.path) }}</span
                     >
                   </TableCell>
                   <TableCell
                     v-if="showColumn('ocserv')"
-                    class="optional-cell"
-                    >{{ node.ocserv_version ?? $t("notAvailable") }}</TableCell
+                    :data-label="$t('ocserv')"
+                    >{{ node.ocserv?.service?.active_state || $t("unknown") }} ·
+                    {{ node.ocserv_version ?? $t("notAvailable") }}</TableCell
                   >
                   <TableCell
                     v-if="showColumn('platform')"
-                    class="optional-cell"
+                    :data-label="$t('archOs')"
                   >
                     {{ node.architecture || $t("unknown") }}
                     <span class="text-muted-foreground block text-xs">{{
@@ -463,11 +457,6 @@ async function handleRolloutStarted(rolloutId: string): Promise<void> {
 }
 .node-name {
   max-width: 20rem;
-}
-@container nodes (width < 1120px) {
-  .optional-cell {
-    display: none;
-  }
 }
 @container nodes (width < 960px) {
   .wide-cell {

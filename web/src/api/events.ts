@@ -38,12 +38,15 @@ export async function listEvents(
   );
 }
 
-export async function listAuditEvents(signal?: AbortSignal) {
+export type AuditQuery = NonNullable<
+  operations["listAuditEvents"]["parameters"]["query"]
+>;
+export async function listAuditEvents(query: AuditQuery, signal?: AbortSignal) {
   return read(
     client.GET("/audit/events", {
       params: {
         header: { "X-Workspace-ID": await getWorkspaceId() },
-        query: { page_size: 50 },
+        query: { page_size: 50, ...query },
       },
       signal: signal ?? null,
     }),
