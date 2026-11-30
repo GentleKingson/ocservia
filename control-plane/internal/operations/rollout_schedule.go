@@ -2,18 +2,15 @@ package operations
 
 import (
 	"context"
-
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strconv"
 	"time"
 
 	"github.com/GentleKingson/ocservia/control-plane/internal/audit"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database"
-	operationstore "github.com/GentleKingson/ocservia/control-plane/internal/operations/store"
+	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	tracecontext "github.com/GentleKingson/ocservia/control-plane/internal/platform/telemetry"
 	"github.com/google/uuid"
 )
@@ -29,8 +26,8 @@ func (s *Service) AdvanceAgentRollouts(ctx context.Context) error {
 		return nil
 	}
 	rolloutIDs := []uuid.UUID{}
-	err := database.Within(ctx, s.backend, database.ReadCommitted, func(tx database.Tx) (err error) {
-		rolloutIDs, err = operationstore.FromTransaction(tx).ActiveRollouts(ctx, rolloutAdvanceLimit)
+	err := postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) (err error) {
+		rolloutIDs, err = tx.OperationStore().ActiveRollouts(ctx, rolloutAdvanceLimit)
 		return err
 	})
 	if err != nil {
@@ -77,11 +74,12 @@ func (s *Service) advanceAgentRollout(ctx context.Context, rolloutID uuid.UUID) 
 // rollout moved forward and another pass may make further progress.
 func (s *Service) prepareRolloutAdvance(ctx context.Context, rolloutID uuid.UUID) ([]claimedRolloutNode, bool, error) {
 	now := s.now().UTC()
-	tx, q, err := s.beginRollout(ctx)
+	tx, err := postgres.Begin(ctx, s.backend, database.ReadCommitted)
 	if err != nil {
 		return nil, false, fmt.Errorf("begin rollout advance: %w", err)
 	}
-	defer rollbackRollout(tx)
+	defer tx.Cleanup()
+	q := tx.OperationStore()
 	rollout, err := q.Rollout(ctx, rolloutID, true)
 	if err != nil {
 		return nil, false, err
@@ -107,7 +105,6 @@ func (s *Service) prepareRolloutAdvance(ctx context.Context, rolloutID uuid.UUID
 		if err := q.SetRolloutState(ctx, rolloutID, "running", rollout.PauseCode, now); err != nil {
 			return nil, false, fmt.Errorf("start rollout: %w", err)
 		}
-		rollout.State = RolloutStateRunning
 		progressed = true
 		if err := appendEvent(map[string]any{"event": "batch_started", "batch": 0, "canary": true}); err != nil {
 			return nil, false, err
@@ -120,9 +117,6 @@ func (s *Service) prepareRolloutAdvance(ctx context.Context, rolloutID uuid.UUID
 	if err != nil {
 		return nil, false, err
 	}
-	if advanced || len(claimed) > 0 {
-		progressed = true
-	}
 	for _, event := range events {
 		if err := audit.AppendChainTx(ctx, tx, event); err != nil {
 			return nil, false, fmt.Errorf("append rollout audit: %w", err)
@@ -131,7 +125,7 @@ func (s *Service) prepareRolloutAdvance(ctx context.Context, rolloutID uuid.UUID
 	if err := tx.Commit(ctx); err != nil {
 		return nil, false, fmt.Errorf("commit rollout advance: %w", err)
 	}
-	return claimed, progressed, nil
+	return claimed, progressed || advanced || len(claimed) > 0, nil
 }
 
 // rollUpTerminalRolloutNodes copies terminal single-node upgrade outcomes
@@ -139,24 +133,22 @@ func (s *Service) prepareRolloutAdvance(ctx context.Context, rolloutID uuid.UUID
 // rule: a node succeeds only when its reconciled single-node operation
 // succeeded (durable outcome, online, fresh telemetry, target version
 // observed).
-func (s *Service) rollUpTerminalRolloutNodes(ctx context.Context, q operationstore.Store, rollout *rolloutRow, now time.Time, appendEvent func(map[string]any) error) error {
+func (s *Service) rollUpTerminalRolloutNodes(ctx context.Context, q postgres.OperationStore, rollout *rolloutRow, now time.Time, appendEvent func(map[string]any) error) error {
 	terminal, err := q.TerminalRolloutNodes(ctx, rollout.ID)
 	if err != nil {
 		return fmt.Errorf("read terminal rollout nodes: %w", err)
 	}
 	for _, node := range terminal {
-		if !slices.Contains([]string{"succeeded", "failed", "rolled_back", "unknown"}, node.Outcome) {
-			// The operation lifecycle closed without a reconciled upgrade
-			// outcome (expired command); the upgrade outcome is unknown.
-			node.Outcome = RolloutNodeUnknown
-		}
 		failureCode := ""
 		switch node.Outcome {
+		case RolloutNodeSucceeded:
 		case RolloutNodeFailed:
 			failureCode = "upgrade_failed"
 		case RolloutNodeRolledBack:
 			failureCode = "upgrade_rolled_back"
-		case RolloutNodeUnknown:
+		default:
+			// An expired operation can close without a reconciled upgrade outcome.
+			node.Outcome = RolloutNodeUnknown
 			failureCode = "outcome_unknown"
 		}
 		changed, err := q.SetRolloutNodeOutcome(ctx, rollout.ID, node.NodeID, node.Outcome, failureCode, now)
@@ -183,7 +175,7 @@ func (s *Service) rollUpTerminalRolloutNodes(ctx context.Context, q operationsto
 // batch. A skipped node can only be observed here after an operator resumes
 // the rollout; it never counts as an upgrade.
 // The second return reports whether the batch pointer advanced.
-func (s *Service) evaluateRolloutBatch(ctx context.Context, q operationstore.Store, rollout *rolloutRow, now time.Time, appendEvent func(map[string]any) error) ([]claimedRolloutNode, bool, error) {
+func (s *Service) evaluateRolloutBatch(ctx context.Context, q postgres.OperationStore, rollout *rolloutRow, now time.Time, appendEvent func(map[string]any) error) ([]claimedRolloutNode, bool, error) {
 	nodes, err := q.RolloutNodes(ctx, rollout.ID)
 	if err != nil {
 		return nil, false, err
@@ -202,32 +194,27 @@ func (s *Service) evaluateRolloutBatch(ctx context.Context, q operationstore.Sto
 		if err := q.SetRolloutState(ctx, rollout.ID, "paused", pauseCode, now); err != nil {
 			return nil, false, fmt.Errorf("pause rollout: %w", err)
 		}
-		rollout.State = RolloutStatePaused
 		if err := appendEvent(map[string]any{"event": "rollout_paused", "pause_code": pauseCode, "batch": blocked.Batch, "node_id": blocked.NodeID.String(), "node_state": blocked.State}); err != nil {
 			return nil, false, err
 		}
 		return nil, false, nil
 	}
 	var current []*rolloutNodeRow
+	currentPending := false
 	pendingElsewhere := false
 	for index := range nodes {
-		switch {
-		case nodes[index].Batch == rollout.CurrentBatch:
-			current = append(current, &nodes[index])
-		case nodes[index].State == RolloutNodePending || nodes[index].State == RolloutNodeRunning:
+		node := &nodes[index]
+		pending := node.State == RolloutNodePending || node.State == RolloutNodeRunning
+		if node.Batch == rollout.CurrentBatch {
+			current = append(current, node)
+			currentPending = currentPending || pending
+		} else if pending {
 			pendingElsewhere = true
 		}
 	}
-	batchComplete := len(current) > 0
-	for _, node := range current {
-		if node.State == RolloutNodePending || node.State == RolloutNodeRunning {
-			batchComplete = false
-			break
-		}
-	}
-	if !batchComplete {
+	if len(current) == 0 || currentPending {
 		claimed, err := s.claimRolloutPendingNodes(ctx, q, rollout, current, now, appendEvent)
-		return claimed, len(claimed) > 0, err
+		return claimed, false, err
 	}
 	if pendingElsewhere {
 		nextBatch := rollout.CurrentBatch + 1
@@ -237,7 +224,6 @@ func (s *Service) evaluateRolloutBatch(ctx context.Context, q operationstore.Sto
 		if err := appendEvent(map[string]any{"event": "batch_completed", "batch": rollout.CurrentBatch}); err != nil {
 			return nil, false, err
 		}
-		rollout.CurrentBatch = nextBatch
 		if err := appendEvent(map[string]any{"event": "batch_started", "batch": nextBatch, "canary": false}); err != nil {
 			return nil, false, err
 		}
@@ -246,7 +232,7 @@ func (s *Service) evaluateRolloutBatch(ctx context.Context, q operationstore.Sto
 	return nil, false, completeRollout(ctx, q, rollout, nodes, now, appendEvent)
 }
 
-func completeRollout(ctx context.Context, q operationstore.Store, rollout *rolloutRow, nodes []rolloutNodeRow, at time.Time, appendEvent func(map[string]any) error) error {
+func completeRollout(ctx context.Context, q postgres.OperationStore, rollout *rolloutRow, nodes []rolloutNodeRow, at time.Time, appendEvent func(map[string]any) error) error {
 	// Every node reached a terminal state: succeeded nodes count as upgrades,
 	// skipped nodes do not. A rollout that upgraded nothing failed.
 	succeeded, skipped := 0, 0
@@ -275,7 +261,6 @@ func completeRollout(ctx context.Context, q operationstore.Store, rollout *rollo
 	if err := appendEvent(map[string]any{"event": terminalEvent, "succeeded": succeeded, "skipped": skipped, "pause_code": terminalPauseCode}); err != nil {
 		return err
 	}
-	rollout.State = terminalState
 	return nil
 }
 
@@ -284,12 +269,8 @@ func completeRollout(ctx context.Context, q operationstore.Store, rollout *rollo
 // exclusion reason. A skipped node pauses the rollout so the operator sees
 // that the fleet no longer matches the approved request before the next
 // batch starts.
-func (s *Service) claimRolloutPendingNodes(ctx context.Context, q operationstore.Store, rollout *rolloutRow, current []*rolloutNodeRow, now time.Time, appendEvent func(map[string]any) error) ([]claimedRolloutNode, error) {
-	type eligibleClaim struct {
-		observation rolloutNodeObservation
-		digest      [sha256.Size]byte
-	}
-	eligible := make(map[uuid.UUID]eligibleClaim, len(current))
+func (s *Service) claimRolloutPendingNodes(ctx context.Context, q postgres.OperationStore, rollout *rolloutRow, current []*rolloutNodeRow, now time.Time, appendEvent func(map[string]any) error) ([]claimedRolloutNode, error) {
+	claims := make([]claimedRolloutNode, 0, len(current))
 	// Preflight the complete dispatchable batch before taking any leases. If
 	// one node changed eligibility, no peer from the approved batch may be
 	// dispatched until an operator explicitly resumes the rollout.
@@ -306,7 +287,7 @@ func (s *Service) claimRolloutPendingNodes(ctx context.Context, q operationstore
 			// rollout linkage is recorded. Try the pinned request first;
 			// Create validates live eligibility if no operation exists.
 			if digest, ok := s.releaseCatalog.Lookup(rollout.TargetVersion, observation.Architecture, observation.OSRelease); ok {
-				eligible[node.NodeID] = eligibleClaim{observation: observation, digest: digest}
+				claims = append(claims, claimedRolloutNode{rolloutNodeRow: *node, Observation: observation, Digest: digest})
 				continue
 			}
 		}
@@ -317,47 +298,33 @@ func (s *Service) claimRolloutPendingNodes(ctx context.Context, q operationstore
 			}
 			return nil, nil
 		}
-		eligible[node.NodeID] = eligibleClaim{observation: observation, digest: digest}
+		claims = append(claims, claimedRolloutNode{rolloutNodeRow: *node, Observation: observation, Digest: digest})
 	}
-	claimed := []claimedRolloutNode{}
-	for _, node := range current {
-		candidate, ok := eligible[node.NodeID]
-		if !ok {
-			continue
-		}
-		var nodeVersion int64
-		var err error
-		if node.DispatchVersion > 0 {
-			// A prior claim pinned the node version; a reclaim after a crash
-			// reuses it so the deterministic idempotency key replays the exact
-			// same operation instead of creating a duplicate upgrade.
-			nodeVersion = node.DispatchVersion
-		} else {
-			nodeVersion, err = q.RolloutNodeVersion(ctx, node.NodeID)
+	claimed := claims[:0]
+	for _, claim := range claims {
+		// A reclaim after a crash keeps the pinned version and attempt so
+		// Create replays the exact same operation.
+		if claim.DispatchVersion <= 0 {
+			version, err := q.RolloutNodeVersion(ctx, claim.NodeID)
 			if err != nil {
 				return nil, fmt.Errorf("read rollout node version: %w", err)
 			}
+			claim.DispatchVersion = version
 		}
-		attempt := node.DispatchAttempt
-		if attempt < 1 {
-			attempt = 1
-		}
-		lease := now.Add(rolloutDispatchLease)
-		changed, err := q.ClaimRolloutNode(ctx, rollout.ID, operationstore.RolloutNode{NodeID: node.NodeID, DispatchVersion: nodeVersion, DispatchAttempt: attempt}, lease, now)
+		claim.DispatchAttempt = max(1, claim.DispatchAttempt)
+		changed, err := q.ClaimRolloutNode(ctx, rollout.ID, claim.rolloutNodeRow, now.Add(rolloutDispatchLease), now)
 		if err != nil {
 			return nil, fmt.Errorf("claim rollout node: %w", err)
 		}
 		if !changed {
 			continue
 		}
-		node.DispatchVersion = nodeVersion
-		node.DispatchAttempt = attempt
-		claimed = append(claimed, claimedRolloutNode{rolloutNodeRow: *node, Observation: candidate.observation, Digest: candidate.digest})
+		claimed = append(claimed, claim)
 	}
 	return claimed, nil
 }
 
-func pauseRolloutForSkippedNode(ctx context.Context, q operationstore.Store, rollout *rolloutRow, node *rolloutNodeRow, reason string, now time.Time, appendEvent func(map[string]any) error) (bool, error) {
+func pauseRolloutForSkippedNode(ctx context.Context, q postgres.OperationStore, rollout *rolloutRow, node *rolloutNodeRow, reason string, now time.Time, appendEvent func(map[string]any) error) (bool, error) {
 	changed, err := q.SkipRolloutNode(ctx, rollout.ID, *node, reason, now)
 	if err != nil {
 		return false, fmt.Errorf("skip rollout node: %w", err)
@@ -365,10 +332,6 @@ func pauseRolloutForSkippedNode(ctx context.Context, q operationstore.Store, rol
 	if !changed {
 		return false, nil
 	}
-	node.State = RolloutNodeSkipped
-	node.FailureCode = reason
-	rollout.State = RolloutStatePaused
-	rollout.PauseCode = "node_skipped"
 	if err := appendEvent(map[string]any{"event": "node_skipped", "batch": node.Batch, "node_id": node.NodeID.String(), "reason": reason}); err != nil {
 		return false, err
 	}
@@ -435,11 +398,12 @@ func (s *Service) dispatchRolloutNode(ctx context.Context, rolloutID uuid.UUID, 
 	if err != nil {
 		return false, err
 	}
-	tx, q, err := s.beginRollout(ctx)
+	tx, err := postgres.Begin(ctx, s.backend, database.ReadCommitted)
 	if err != nil {
 		return false, fmt.Errorf("begin rollout dispatch record: %w", err)
 	}
-	defer rollbackRollout(tx)
+	defer tx.Cleanup()
+	q := tx.OperationStore()
 	if err := q.AttachRolloutOperation(ctx, rolloutID, node.NodeID, operationID, node.Observation.AgentVersion, now); err != nil {
 		return false, fmt.Errorf("record rollout dispatch: %w", err)
 	}
@@ -450,11 +414,12 @@ func (s *Service) dispatchRolloutNode(ctx context.Context, rolloutID uuid.UUID, 
 }
 
 func (s *Service) recordRolloutNodeSkipped(ctx context.Context, rolloutID uuid.UUID, nodeID uuid.UUID, reason string) (bool, error) {
-	tx, q, err := s.beginRollout(ctx)
+	tx, err := postgres.Begin(ctx, s.backend, database.ReadCommitted)
 	if err != nil {
 		return false, fmt.Errorf("begin rollout skip record: %w", err)
 	}
-	defer rollbackRollout(tx)
+	defer tx.Cleanup()
+	q := tx.OperationStore()
 	rollout, err := q.Rollout(ctx, rolloutID, true)
 	if err != nil {
 		return false, fmt.Errorf("lock rollout skip record: %w", err)
@@ -493,11 +458,12 @@ func (s *Service) recordRolloutNodeSkipped(ctx context.Context, rolloutID uuid.U
 }
 
 func (s *Service) releaseRolloutNodeClaim(ctx context.Context, rolloutID uuid.UUID, nodeID uuid.UUID) error {
-	tx, q, err := s.beginRollout(ctx)
+	tx, err := postgres.Begin(ctx, s.backend, database.ReadCommitted)
 	if err != nil {
 		return fmt.Errorf("begin rollout claim release: %w", err)
 	}
-	defer rollbackRollout(tx)
+	defer tx.Cleanup()
+	q := tx.OperationStore()
 	if err := q.ReleaseRolloutClaim(ctx, rolloutID, nodeID, s.now().UTC()); err != nil {
 		return fmt.Errorf("release rollout node claim: %w", err)
 	}
@@ -505,18 +471,4 @@ func (s *Service) releaseRolloutNodeClaim(ctx context.Context, rolloutID uuid.UU
 		return fmt.Errorf("commit rollout claim release: %w", err)
 	}
 	return nil
-}
-
-func (s *Service) beginRollout(ctx context.Context) (database.Tx, operationstore.Store, error) {
-	tx, err := s.backend.Begin(ctx, database.ReadCommitted)
-	if err != nil {
-		return nil, nil, err
-	}
-	return tx, operationstore.FromTransaction(tx), nil
-}
-
-func rollbackRollout(tx database.Tx) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	_ = tx.Rollback(ctx)
 }

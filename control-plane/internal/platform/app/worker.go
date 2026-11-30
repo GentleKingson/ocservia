@@ -6,7 +6,7 @@ import (
 	"log/slog"
 
 	"github.com/GentleKingson/ocservia/control-plane/internal/commandauth"
-	"github.com/GentleKingson/ocservia/control-plane/internal/database"
+	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	"github.com/GentleKingson/ocservia/control-plane/internal/devsim"
 	"github.com/GentleKingson/ocservia/control-plane/internal/enrollment"
 	"github.com/GentleKingson/ocservia/control-plane/internal/operations"
@@ -17,7 +17,7 @@ import (
 	"github.com/GentleKingson/ocservia/control-plane/internal/trustserver"
 )
 
-func startWorker(life *lifecycle, cfg config.Config, build BuildInfo, backend database.Backend, commandSigner *commandauth.Signer, operationService *operations.Service, logger *slog.Logger) (*transportevents.Service, *devsim.Service, func(), error) {
+func startWorker(life *lifecycle, cfg config.Config, build BuildInfo, backend postgres.Database, commandSigner *commandauth.Signer, operationService *operations.Service, logger *slog.Logger) (*transportevents.Service, *devsim.Service, func(), error) {
 	var err error
 	var workerTransport *transportclient.Client
 	var ownerSessions *ownersession.Manager

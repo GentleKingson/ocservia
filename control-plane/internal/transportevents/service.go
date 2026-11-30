@@ -15,7 +15,7 @@ import (
 	agentv1 "github.com/GentleKingson/ocservia/control-plane/gen/proto/ocserv/platform/agent/v1"
 	transportv1 "github.com/GentleKingson/ocservia/control-plane/gen/proto/ocserv/platform/transport/v1"
 	"github.com/GentleKingson/ocservia/control-plane/internal/commandauth"
-	"github.com/GentleKingson/ocservia/control-plane/internal/database"
+	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	"github.com/GentleKingson/ocservia/control-plane/internal/operations"
 	"github.com/GentleKingson/ocservia/control-plane/internal/ownersession"
 	"github.com/GentleKingson/ocservia/control-plane/internal/telemetry"
@@ -27,11 +27,11 @@ import (
 
 type Event = eventstore.Event
 
-type IngressHook func(ctx context.Context, tx database.Tx, nodeID uuid.UUID, eventType, traceparent string, occurredAt time.Time) error
-type GapHook func(ctx context.Context, readConnection transportclient.NodeConnectionReader) (func(context.Context, database.Tx) error, error)
+type IngressHook func(ctx context.Context, tx *postgres.Tx, nodeID uuid.UUID, eventType, traceparent string, occurredAt time.Time) error
+type GapHook func(ctx context.Context, readConnection transportclient.NodeConnectionReader) (func(context.Context, *postgres.Tx) error, error)
 
 type Service struct {
-	backend           database.Backend
+	backend           postgres.Database
 	now               func() time.Time
 	signer            *commandauth.Signer
 	commandRecovery   *operations.Service
@@ -60,11 +60,11 @@ func invalidEvent(reasonCode, detail string) error {
 	return &permanentInvalidEvent{reasonCode: reasonCode, detail: detail}
 }
 
-func New(backend database.Backend, signer *commandauth.Signer) *Service {
+func New(backend postgres.Database, signer *commandauth.Signer) *Service {
 	return &Service{backend: backend, signer: signer, now: func() time.Time { return time.Now().UTC() }}
 }
 
-func NewWithCommandRecovery(backend database.Backend, signer *commandauth.Signer, recovery *operations.Service, authority *ownersession.Manager) *Service {
+func NewWithCommandRecovery(backend postgres.Database, signer *commandauth.Signer, recovery *operations.Service, authority *ownersession.Manager) *Service {
 	service := New(backend, signer)
 	service.commandRecovery, service.recoveryAuthority = recovery, authority
 	return service

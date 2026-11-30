@@ -12,6 +12,7 @@ import (
 	"github.com/GentleKingson/ocservia/control-plane/internal/commandauth"
 	"github.com/GentleKingson/ocservia/control-plane/internal/connectionowner"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database"
+	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	operationstore "github.com/GentleKingson/ocservia/control-plane/internal/operations/store"
 	"github.com/google/uuid"
 	"google.golang.org/protobuf/proto"
@@ -35,7 +36,7 @@ type OwnerReconnect struct {
 
 // RecoverAmbiguousDispatched joins the caller's transaction. The session row
 // stays share-locked through all projections and the outbox update.
-func (s *Service) RecoverAmbiguousDispatched(ctx context.Context, tx database.Tx, reconnect OwnerReconnect) (int, error) {
+func (s *Service) RecoverAmbiguousDispatched(ctx context.Context, tx *postgres.Tx, reconnect OwnerReconnect) (int, error) {
 	if s.signer == nil {
 		return 0, errors.New("operations: reconciliation signer is unavailable")
 	}
@@ -46,10 +47,10 @@ func (s *Service) RecoverAmbiguousDispatched(ctx context.Context, tx database.Tx
 	if err != nil || connectionID.Version() != 7 {
 		return 0, ErrInvalidRequest
 	}
-	if err := operationstore.LockCommandAdmission(ctx, tx); err != nil {
+	if err := tx.CommandLimitStore().LockAdmission(ctx); err != nil {
 		return 0, fmt.Errorf("serialize reconnect recovery: %w", err)
 	}
-	store := operationstore.FromTransaction(tx)
+	store := tx.OperationStore()
 	err = store.ReconnectAuthority(ctx, reconnect.NodeID, connectionID, int64(reconnect.SessionEpoch))
 	if errors.Is(err, database.ErrNotFound) {
 		return 0, connectionowner.ErrNotOwner
@@ -159,7 +160,7 @@ func decodeClaimedEnvelope(dispatch Dispatch) (*agentv1.CommandEnvelope, error) 
 	return &sent, nil
 }
 
-func markRecoveryProjection(ctx context.Context, store operationstore.Store, operationID uuid.UUID, envelope *agentv1.CommandEnvelope, at time.Time) error {
+func markRecoveryProjection(ctx context.Context, store postgres.OperationStore, operationID uuid.UUID, envelope *agentv1.CommandEnvelope, at time.Time) error {
 	if envelope.GetAgentUpgrade() != nil {
 		acked, err := store.UpgradeSchedulingAcked(ctx, operationID)
 		if err != nil {

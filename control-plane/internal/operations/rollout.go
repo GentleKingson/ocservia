@@ -14,6 +14,7 @@ import (
 	"github.com/GentleKingson/ocservia/control-plane/internal/auth"
 	"github.com/GentleKingson/ocservia/control-plane/internal/canonicalcbor"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database"
+	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	operationstore "github.com/GentleKingson/ocservia/control-plane/internal/operations/store"
 	tracecontext "github.com/GentleKingson/ocservia/control-plane/internal/platform/telemetry"
 	"github.com/GentleKingson/ocservia/control-plane/internal/semanticpayload"
@@ -215,7 +216,7 @@ func rolloutFromRow(rollout rolloutRow, nodes []AgentRolloutNode) AgentRollout {
 	}
 }
 
-func loadRolloutNodeObservation(ctx context.Context, store operationstore.Store, nodeID, workspaceID uuid.UUID) (rolloutNodeObservation, error) {
+func loadRolloutNodeObservation(ctx context.Context, store postgres.OperationStore, nodeID, workspaceID uuid.UUID) (rolloutNodeObservation, error) {
 	node, err := store.RolloutObservation(ctx, nodeID, workspaceID)
 	if errors.Is(err, database.ErrNotFound) {
 		return node, ErrRolloutInvalid
@@ -226,8 +227,8 @@ func loadRolloutNodeObservation(ctx context.Context, store operationstore.Store,
 // GetAgentRollout reads the rollout header and its nodes in stable ordinal order.
 func (s *Service) GetAgentRollout(ctx context.Context, rolloutID uuid.UUID) (AgentRollout, error) {
 	var result AgentRollout
-	err := database.Within(ctx, s.backend, database.ReadCommitted, func(tx database.Tx) error {
-		store := operationstore.FromTransaction(tx)
+	err := postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) error {
+		store := tx.OperationStore()
 		rollout, err := store.Rollout(ctx, rolloutID, false)
 		if err != nil {
 			return err
@@ -249,8 +250,8 @@ func (s *Service) ListAgentRollouts(ctx context.Context, workspaceID uuid.UUID, 
 		limit = 50
 	}
 	rollouts := []AgentRollout{}
-	err := database.Within(ctx, s.backend, database.ReadCommitted, func(tx database.Tx) error {
-		store := operationstore.FromTransaction(tx)
+	err := postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) error {
+		store := tx.OperationStore()
 		rows, err := store.Rollouts(ctx, workspaceID, limit)
 		if err != nil {
 			return err
@@ -271,8 +272,8 @@ func (s *Service) ListAgentRollouts(ctx context.Context, workspaceID uuid.UUID, 
 // workspace-scoped request authorization.
 func (s *Service) RolloutWorkspace(ctx context.Context, rolloutID uuid.UUID) (uuid.UUID, error) {
 	var workspaceID uuid.UUID
-	err := database.Within(ctx, s.backend, database.ReadCommitted, func(tx database.Tx) (err error) {
-		workspaceID, err = operationstore.FromTransaction(tx).RolloutWorkspace(ctx, rolloutID)
+	err := postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) (err error) {
+		workspaceID, err = tx.OperationStore().RolloutWorkspace(ctx, rolloutID)
 		return err
 	})
 	return workspaceID, err
@@ -292,8 +293,8 @@ func rolloutNodeModels(rows []operationstore.RolloutNode) []AgentRolloutNode {
 
 func (s *Service) loadRollout(ctx context.Context, id uuid.UUID) (rolloutRow, error) {
 	var row rolloutRow
-	err := database.Within(ctx, s.backend, database.ReadCommitted, func(tx database.Tx) (err error) {
-		row, err = operationstore.FromTransaction(tx).Rollout(ctx, id, false)
+	err := postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) (err error) {
+		row, err = tx.OperationStore().Rollout(ctx, id, false)
 		return err
 	})
 	return row, err
@@ -320,16 +321,12 @@ func (s *Service) CreateAgentRollout(ctx context.Context, request CreateAgentRol
 	}
 	digest := agentRolloutRequestDigest(target, sorted, request)
 	now := s.now().UTC()
-	tx, err := s.backend.Begin(ctx, database.ReadCommitted)
+	tx, err := postgres.Begin(ctx, s.backend, database.ReadCommitted)
 	if err != nil {
 		return AgentRollout{}, false, fmt.Errorf("begin agent rollout creation: %w", err)
 	}
-	defer func() {
-		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = tx.Rollback(cleanup)
-	}()
-	store := operationstore.FromTransaction(tx)
+	defer tx.Cleanup()
+	store := tx.OperationStore()
 	if err := auth.AuthorizeMutationTx(ctx, tx, request.ActorIdentityID, request.ActorSessionID, request.WorkspaceID); err != nil {
 		return AgentRollout{}, false, err
 	}
@@ -407,11 +404,12 @@ func (s *Service) ResumeAgentRollout(ctx context.Context, rolloutID uuid.UUID, a
 		return AgentRollout{}, ErrRolloutInvalid
 	}
 	now := s.now().UTC()
-	tx, q, err := s.beginRollout(ctx)
+	tx, err := postgres.Begin(ctx, s.backend, database.ReadCommitted)
 	if err != nil {
 		return AgentRollout{}, fmt.Errorf("begin agent rollout resume: %w", err)
 	}
-	defer rollbackRollout(tx)
+	defer tx.Cleanup()
+	q := tx.OperationStore()
 	rollout, err := q.Rollout(ctx, rolloutID, true)
 	if err != nil {
 		return AgentRollout{}, err
@@ -450,7 +448,7 @@ type eligibleRolloutNode struct {
 	digest [sha256.Size]byte
 }
 
-func (s *Service) selectRolloutNodes(ctx context.Context, store operationstore.Store, workspaceID uuid.UUID, sorted []uuid.UUID, target string, now time.Time) ([]eligibleRolloutNode, []AgentRolloutExclusion, error) {
+func (s *Service) selectRolloutNodes(ctx context.Context, store postgres.OperationStore, workspaceID uuid.UUID, sorted []uuid.UUID, target string, now time.Time) ([]eligibleRolloutNode, []AgentRolloutExclusion, error) {
 	exclusions := make([]AgentRolloutExclusion, 0, len(sorted))
 	eligible := make([]eligibleRolloutNode, 0, len(sorted))
 	for _, nodeID := range sorted {

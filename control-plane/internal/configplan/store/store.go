@@ -1,10 +1,8 @@
 package store
 
 import (
-	"context"
 	"time"
 
-	"github.com/GentleKingson/ocservia/control-plane/internal/database"
 	"github.com/google/uuid"
 )
 
@@ -57,24 +55,4 @@ type PendingApply struct {
 	ExpectedRevision, DesiredRevision uint64
 	CandidateHash, PreviousHash       []byte
 	CreatedAt                         time.Time
-}
-
-type Store interface {
-	Node(context.Context, uuid.UUID) (Node, error)
-	Get(context.Context, uuid.UUID) (Plan, error)
-	// A committed retry retains its allocated revision and expected node version;
-	// Operations still compares the complete intent and owns approval consumption
-	// and revision fencing.
-	ApplyInput(context.Context, uuid.UUID, string) (ApplyInput, error)
-	Resource(context.Context, uuid.UUID) (uuid.UUID, uuid.UUID, error)
-	State(context.Context, uuid.UUID) (State, error)
-	Proof(context.Context, uuid.UUID) (Proof, error)
-	HasActiveApply(context.Context, uuid.UUID) (bool, error)
-	InsertPlan(context.Context, PendingPlan) error
-	InsertApply(context.Context, PendingApply) error
-	AdvanceDesiredRevision(context.Context, uuid.UUID, uint64, time.Time) (bool, error)
-}
-
-func FromTransaction(tx database.Tx) Store {
-	return database.Must[interface{ ConfigurationStore() Store }](tx).ConfigurationStore()
 }

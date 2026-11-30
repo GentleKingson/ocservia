@@ -3,22 +3,24 @@ package auth
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
-	"github.com/GentleKingson/ocservia/control-plane/internal/authstore"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database"
+	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
-type mutationTx struct {
-	database.Tx
-	authentication authstore.Store
+type mutationDB struct {
+	postgres.Database
+	tx *mutationAuthentication
 }
 
-func (t mutationTx) AuthenticationStore() authstore.Store { return t.authentication }
+func (b mutationDB) BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error) { return b.tx, nil }
 
 type mutationAuthentication struct {
-	authstore.Store
+	pgx.Tx
 	sessionErr        error
 	identity, session uuid.UUID
 	workspace         uuid.UUID
@@ -26,19 +28,25 @@ type mutationAuthentication struct {
 	queried           bool
 }
 
-func (a *mutationAuthentication) LockActiveSession(_ context.Context, identity, session uuid.UUID, local bool) error {
-	if local || identity != a.identity || session != a.session {
-		return database.ErrNotFound
-	}
-	return a.sessionErr
-}
+type mutationRow func([]any) error
 
-func (a *mutationAuthentication) IsWorkspaceAdminOrBreakGlass(_ context.Context, workspace, identity, session uuid.UUID) (bool, error) {
-	a.queried = true
-	if session == a.session && a.breakGlass {
-		return true, nil
-	}
-	return identity == a.identity && workspace == a.workspace, nil
+func (r mutationRow) Scan(dest ...any) error { return r(dest) }
+
+func (a *mutationAuthentication) QueryRow(_ context.Context, sql string, args ...any) pgx.Row {
+	return mutationRow(func(dest []any) error {
+		switch {
+		case strings.Contains(sql, "FROM identities") && args[0] == a.identity && args[1] == false:
+			return nil
+		case strings.Contains(sql, "FROM workspace_admins"):
+			a.queried = true
+			*dest[0].(*bool) = args[2] == a.session && a.breakGlass || args[1] == a.identity && args[0] == a.workspace
+			return nil
+		case strings.Contains(sql, "FROM auth_sessions") && args[0] == a.session && args[1] == a.identity && args[2] == false:
+			return a.sessionErr
+		default:
+			return pgx.ErrNoRows
+		}
+	})
 }
 
 func TestSingleAdminMutationAuthorization(t *testing.T) {
@@ -61,7 +69,11 @@ func TestSingleAdminMutationAuthorization(t *testing.T) {
 			if tc.crossWorkspace {
 				target = uuid.Must(uuid.NewV7())
 			}
-			err := AuthorizeMutationTx(t.Context(), mutationTx{authentication: authStore}, identity, session, target)
+			tx, err := postgres.Begin(t.Context(), mutationDB{tx: authStore}, database.ReadCommitted)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = AuthorizeMutationTx(t.Context(), tx, identity, session, target)
 			if tc.allowed && err != nil {
 				t.Fatal(err)
 			}

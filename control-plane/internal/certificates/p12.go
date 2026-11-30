@@ -14,6 +14,7 @@ import (
 	"github.com/GentleKingson/ocservia/control-plane/internal/auth"
 	certificatestore "github.com/GentleKingson/ocservia/control-plane/internal/certificates/store"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database"
+	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	"github.com/GentleKingson/ocservia/control-plane/internal/operations"
 	"github.com/google/uuid"
 )
@@ -26,7 +27,7 @@ func (s *Service) CreateP12(ctx context.Context, request P12Request) (ArtifactGr
 		return ArtifactGrant{}, false, ErrSignerUnavailable
 	}
 	var eligible certificatestore.ActionBinding
-	err := s.withStore(ctx, func(tx database.Tx, store certificatestore.Store) error {
+	err := s.withStore(ctx, func(tx *postgres.Tx, store postgres.CertificateStore) error {
 		var err error
 		eligible, err = store.P12Eligible(ctx, request.CertificateID)
 		if err != nil {
@@ -85,7 +86,7 @@ func (s *Service) CreateP12(ctx context.Context, request P12Request) (ArtifactGr
 }
 
 func (s *Service) artifactByRequest(ctx context.Context, workspace uuid.UUID, key string) (v certificatestore.Artifact, err error) {
-	err = s.withStore(ctx, func(_ database.Tx, store certificatestore.Store) error {
+	err = s.withStore(ctx, func(_ *postgres.Tx, store postgres.CertificateStore) error {
 		v, err = store.ArtifactByRequest(ctx, workspace, key)
 		return err
 	})
@@ -110,7 +111,7 @@ func (s *Service) prepareP12Secrets(ctx context.Context, nodeID uuid.UUID) (stri
 		return "", "", nil, fmt.Errorf("%w: %v", ErrSignerUnavailable, err)
 	}
 	var registeredKey bool
-	if err := s.withStore(ctx, func(_ database.Tx, store certificatestore.Store) error {
+	if err := s.withStore(ctx, func(_ *postgres.Tx, store postgres.CertificateStore) error {
 		var err error
 		registeredKey, err = store.SealingKeyExists(ctx, nodeID, uint32(sealed.GetVersion()), sealed.GetKeyId())
 		return err

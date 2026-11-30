@@ -12,8 +12,8 @@ import (
 	"github.com/GentleKingson/ocservia/control-plane/internal/certificates"
 	"github.com/GentleKingson/ocservia/control-plane/internal/commandauth"
 	"github.com/GentleKingson/ocservia/control-plane/internal/configplan"
-	"github.com/GentleKingson/ocservia/control-plane/internal/database"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database/connection"
+	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	"github.com/GentleKingson/ocservia/control-plane/internal/enrollment"
 	"github.com/GentleKingson/ocservia/control-plane/internal/historyretention"
 	"github.com/GentleKingson/ocservia/control-plane/internal/operations"
@@ -78,7 +78,7 @@ func Run(ctx context.Context, cfg config.Config, build BuildInfo, logger, access
 	return runErr
 }
 
-func runController(ctx context.Context, cfg config.Config, build BuildInfo, backend database.Backend, auditManager *audit.Manager, logger, accessLogger *slog.Logger, shutdownDeadline func() time.Time) (runErr error) {
+func runController(ctx context.Context, cfg config.Config, build BuildInfo, backend postgres.Database, auditManager *audit.Manager, logger, accessLogger *slog.Logger, shutdownDeadline func() time.Time) (runErr error) {
 	life := newLifecycle(ctx, shutdownDeadline, logger)
 	stopPprof := startPprof(cfg.PprofAddress, logger)
 	var closeWorkerTransport func()

@@ -124,7 +124,7 @@ A database-backed transactional outbox means task leasing, historical audit quer
 
 Separating `transportd`, `Agent`, `privd`, and `upgrader` into distinct OS processes adds local IPC hops and systemd coordination, in exchange for keeping network-facing parsing and unprivileged state management separate from root execution and package lifecycle scripts.
 
-End-to-end command throughput is bounded by database lock contention, outbox worker polling intervals, and serial execution of mutating commands on each node. The Controller [outbox worker](../control-plane/internal/operations/worker.go) dispatches across distinct nodes concurrently (up to 8 workers, at most one job per node per batch) while each node `Agent` runs mutating commands sequentially. The global [command limit](../control-plane/internal/operations/store/limit.go) enforces backpressure across nodes and workspaces.
+End-to-end command throughput is bounded by database lock contention, outbox worker polling intervals, and serial execution of mutating commands on each node. The Controller [outbox worker](../control-plane/internal/operations/worker.go) dispatches across distinct nodes concurrently (up to 8 workers, at most one job per node per batch) while each node `Agent` runs mutating commands sequentially. The global [command limit](../control-plane/internal/operations/limit.go) enforces backpressure across nodes and workspaces.
 
 Before tuning concurrency settings or splitting services, measure queue depth, maximum uncommitted task age, database lock wait times, and telemetry age under representative load. Low [queue metrics](reference/stable-contracts.md#controller-delivery) indicate fast dispatch from the Controller outbox, though downstream node execution still has to be verified separately. Proposals to split a subsystem into a standalone service require measured scaling, release-isolation, or fault-isolation needs and fault-recovery validation.
 
@@ -158,7 +158,7 @@ The development stack in `deploy/compose` pairs the Controller with a Rust trans
 
 ### Domain services and transactions
 
-Names follow the responsibility being described: domain services own behavior; stores expose transaction-bound persistence; backend adapters implement database dialects. Production transport events and development simulation are separate concepts even where they share a service. Node IDs name managed nodes, while Endpoint IDs name transport identities. An Operation describes business intent; a Command is the signed execution request. A privd receipt proves an execution effect, while a Web workflow reference only locates server state.
+Names follow the responsibility being described: domain services own behavior; PostgreSQL stores expose transaction-bound persistence. Production transport events and development simulation are separate concepts even where they share a service. Node IDs name managed nodes, while Endpoint IDs name transport identities. An Operation describes business intent; a Command is the signed execution request. A privd receipt proves an execution effect, while a Web workflow reference only locates server state.
 
 Each domain service owns its business invariants and opens its own transaction. Consumers depend on narrow method sets defined where they are used. These interfaces mark Go package boundaries and are not runtime authorization boundaries.
 
@@ -169,8 +169,8 @@ Each domain service owns its business invariants and opens its own transaction. 
 | `api.Server` config-plan handlers and parent authorization | `ConfigPlans` (`Create`, `Get`, `Apply`, `Resource`) | Resource authorization stays in the parent; ConfigPlan owns pre-read transactions and mutation authorization is rechecked inside the operation transaction. |
 
 - `platform/app` passes the configured service instances together with the caller's original request or scheduler context. Read-only and validation paths can run without a writer. A nil writer never falls back to another path and never lets a write succeed.
-- All stores that take part in one business operation bind to the same `database.Tx` inside `database.Within`. Business locks use PostgreSQL transaction advisory locks. A commit acknowledgement error leaves the outcome unknown, so callers do not replay writes blindly. Only database-only claim, completion, reaping, and lease work uses the retrying helper.
-- Upgrade preparation belongs to Operations. `PrepareAgentUpgrade` resolves the target through `operations/store.Store.UpgradeNode` and the operator-provisioned release catalog. `Create` still takes the locks, checks versions and replay state, validates node capabilities and attestation, revalidates mutation authority, and enforces the active-upgrade guard; preparing a target binds a trusted catalog entry without promising that the target is newer than the node's build.
+- All stores that take part in one business operation come from the same `postgres.Tx`; callers select the concrete store directly. Business locks use PostgreSQL transaction advisory locks. A commit acknowledgement error leaves the outcome unknown, so callers do not replay writes blindly. Only database-only claim, completion, reaping, and lease work uses the retrying helper.
+- Upgrade preparation belongs to Operations. `PrepareAgentUpgrade` resolves the target through `postgres.OperationStore.UpgradeNode` and the operator-provisioned release catalog. `Create` still takes the locks, checks versions and replay state, validates node capabilities and attestation, revalidates mutation authority, and enforces the active-upgrade guard; preparing a target binds a trusted catalog entry without promising that the target is newer than the node's build.
 - `configplan.Service` (`Create`, `Get`, `Apply`, `Resource`) validates plan status and expiry against the service clock while the HTTP routes check workspace administrator authorization and domain services own prechecks, desired-revision allocation, and transaction-time authorization.
 - Each new node connection increments its stored epoch. Connection ownership checks bind the node ID, connection ID, epoch and active state.
 
@@ -197,7 +197,7 @@ API ownership:
 
 - Handwritten modules under `web/src/api` use `openapi-fetch` with the generated OpenAPI types (`web/src/api/generated/schema.d.ts`) and hold no UI state. They never instantiate authentication stores, choose a workspace, navigate, or classify terminal operation states.
 - `api/transport.ts` owns the authenticated fetch wrapper, the `/api/v1` base URL, same-origin credentials, the development bearer header, and idempotency key generation. On a 401 (except `/auth/login`) it notifies the session coordinator in `shared/session.ts` (`redirectToLogin`) and throws `ResponseError` without retrying.
-- `api/workspace.ts` discovers and caches the single management workspace (`getWorkspace`, `getWorkspaceId`, `cachedWorkspaceId`). `api/platform.ts` provides an authentication probe that never changes workspace state.
+- `api/workspace.ts` discovers and caches the single management workspace for display and requests that need an explicit workspace ID in their payload. The Controller resolves collection and object scope without the console attaching a workspace header. `api/platform.ts` provides an independent authentication probe that never changes workspace state.
 - Domain API modules translate parameters, workspace scope, cursors, idempotency rules, and response decoding for their endpoints. `api/events.ts` decodes audit verification evidence on both HTTP 200 and 409; `api/agents.ts` decodes rollout exclusions and preserves unfamiliar stored JSON while mapping wire responses. Components import the owning module directly, with no barrel file. The client never retries mutations automatically.
 - Fleet, Overview, Operations, Audit, and Rollout use `shared/read-request.ts` for cancellation and stale-read fencing. Each independent read channel owns one instance; views and stores still own data, pagination, routes, workspace lifecycle, and refresh scheduling. Mutation tracking and SSE have separate lifecycles.
 - The Fleet Pinia store owns its event streams, abort controllers, and polling timers. Importing an API module starts nothing. [`foreground-refresh.ts`](../web/src/shared/foreground-refresh.ts) schedules refreshes so reads never overlap.
@@ -332,7 +332,7 @@ Each linked document holds the detailed behavioral and compatibility rules for i
 | Startup and assembly | `cmd` and `platform/app` wire dependencies, start the Controller runtime, and coordinate graceful shutdown. Domain packages must not import assembly packages. | [Controller assembly and roles](#controller-assembly-and-roles), [`platform/app`](../control-plane/internal/platform/app/) |
 | HTTP compatibility | HTTP handlers decode requests, bind caller authentication and authorization context, and encode responses. Business invariants and transactions stay in domain services. | [HTTP layer](#http-layer), [HTTP contracts](reference/stable-contracts.md#http-contracts) |
 | Controller services | Packages depend on narrow consumer interfaces defined where they are used, without speculative abstraction layers. | [Domain services and transactions](#domain-services-and-transactions) |
-| Data and transactions | Domain store interfaces decouple business logic from SQL drivers. The initiating domain service opens and commits `database.Tx` so multiple stores can share one atomic transaction without importing driver packages. | [`database` boundary](../control-plane/internal/database/database.go), [Database](reference/stable-contracts.md#database), [Controller delivery](reference/stable-contracts.md#controller-delivery) |
+| Data and transactions | The initiating domain service owns `postgres.Tx` and uses its concrete stores to share one atomic transaction. SQL and driver-specific error handling stay in PostgreSQL persistence. | [PostgreSQL persistence](../control-plane/internal/database/postgres/), [Database](reference/stable-contracts.md#database), [Controller delivery](reference/stable-contracts.md#controller-delivery) |
 | Runtime and privileges | `transportd` runs unprivileged on the Controller side for Iroh networking; `Agent`, `privd`, and `upgrader` run under separate OS accounts and systemd units on managed nodes. | [Transport](#transport), [Agent, privd and upgrader](#agent-privd-and-upgrader), [Agent lifecycle](operations/agent-lifecycle.md) |
 | Web API and workspace | Views compose feature workflows and shared stores, which call handwritten `api/*.ts` adapters over the generated client. Session and workspace state stay in their canonical stores. | [Web client](#web-client), [Web sessions and workspaces](reference/stable-contracts.md#web-sessions-and-workspaces), [Production authentication](operations/authentication.md) |
 | Users and telemetry | `userstate` and `useroperations` own desired state and policy. Telemetry ingestion and read models stay in the telemetry packages. | [Users, groups and policy](#users-groups-and-policy), [Telemetry and fleet views](#telemetry-and-fleet-views) |
@@ -357,9 +357,9 @@ flowchart LR
         App --> HTTP["internal/api"]
         App --> Domain["domain packages"]
         HTTP --> Domain
-        Domain --> DB["internal/database interfaces"]
-        App --> Drivers["database/postgres, connection"]
-        Drivers --> DB
+        Domain --> DB["database/postgres"]
+        App --> DB
+        App --> Connection["database/connection"]
     end
     subgraph Rust["rust/crates"]
         Agent["agent"] --> Journal["command-journal"]
@@ -378,7 +378,7 @@ Add a new diagram only when a change introduces a new process, trust boundary, o
 ### Intentional exceptions
 
 - A narrow consumer interface with a single production implementation is acceptable when it keeps a domain package decoupled from another subsystem or driver.
-- Multi-entity updates may share a single `database.Tx` across domain stores whenever atomic commit semantics require it.
+- Multi-entity updates share a single `postgres.Tx` across participating stores whenever atomic commit semantics require it.
 - HTTP request validation, in-transaction state re-checks, and node-side signature/fence verification guard different trust boundaries and are intentionally kept separate.
 - Cookie management in `auth`, engine-specific SQL in database adapters, and legacy route aliases may deviate from uniform layering where protocol or compatibility rules require it.
 - File length, shared DTOs, or package counts are review signals to inspect coupling, not standalone reasons to split packages without a concrete boundary violation.

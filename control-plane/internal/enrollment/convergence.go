@@ -9,6 +9,7 @@ import (
 
 	transportv1 "github.com/GentleKingson/ocservia/control-plane/gen/proto/ocserv/platform/transport/v1"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database"
+	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	enrollmentstore "github.com/GentleKingson/ocservia/control-plane/internal/enrollment/store"
 	"github.com/google/uuid"
 )
@@ -19,7 +20,7 @@ type TrustTransport interface {
 }
 
 type TrustConvergenceWorker struct {
-	backend   database.Backend
+	backend   postgres.Database
 	transport TrustTransport
 	logger    *slog.Logger
 	workerID  uuid.UUID
@@ -30,7 +31,7 @@ type trustConvergenceJob struct {
 	State transportv1.NodeTrustState
 }
 
-func NewTrustConvergenceWorker(backend database.Backend, transport TrustTransport, logger *slog.Logger) (*TrustConvergenceWorker, error) {
+func NewTrustConvergenceWorker(backend postgres.Database, transport TrustTransport, logger *slog.Logger) (*TrustConvergenceWorker, error) {
 	workerID, err := uuid.NewV7()
 	if err != nil {
 		return nil, err
@@ -73,7 +74,7 @@ func (w *TrustConvergenceWorker) executeLeased(ctx context.Context, job trustCon
 func (w *TrustConvergenceWorker) renew(ctx context.Context, job trustConvergenceJob) error {
 	ctx, cancel := context.WithTimeout(ctx, enrollmentstore.TrustLeaseTTL/3)
 	defer cancel()
-	return w.withTrust(ctx, func(store enrollmentstore.TrustStore) error {
+	return w.withTrust(ctx, func(store postgres.TrustConvergenceStore) error {
 		changed, err := store.Renew(ctx, job.TrustJob, w.workerID)
 		if err != nil {
 			return err
@@ -139,7 +140,7 @@ func (w *TrustConvergenceWorker) RunOnce(ctx context.Context) (bool, error) {
 		}
 		return true, nil
 	}
-	if err := w.withTrust(ctx, func(store enrollmentstore.TrustStore) error {
+	if err := w.withTrust(ctx, func(store postgres.TrustConvergenceStore) error {
 		return store.UnlockComplete(ctx, job.TrustJob, w.workerID)
 	}); err != nil {
 		return true, err
@@ -149,7 +150,7 @@ func (w *TrustConvergenceWorker) RunOnce(ctx context.Context) (bool, error) {
 
 func (w *TrustConvergenceWorker) claim(ctx context.Context) (trustConvergenceJob, error) {
 	var job trustConvergenceJob
-	err := w.withTrust(ctx, func(store enrollmentstore.TrustStore) error {
+	err := w.withTrust(ctx, func(store postgres.TrustConvergenceStore) error {
 		var err error
 		job.TrustJob, err = store.Claim(ctx, w.workerID)
 		if err != nil {
@@ -169,7 +170,7 @@ func (w *TrustConvergenceWorker) claim(ctx context.Context) (trustConvergenceJob
 }
 
 func (w *TrustConvergenceWorker) markUpdateApplied(ctx context.Context, job trustConvergenceJob) error {
-	return w.withTrust(ctx, func(store enrollmentstore.TrustStore) error {
+	return w.withTrust(ctx, func(store postgres.TrustConvergenceStore) error {
 		changed, err := store.MarkUpdateApplied(ctx, job.TrustJob, w.workerID)
 		if err != nil {
 			return fmt.Errorf("record trust update convergence: %w", err)
@@ -182,7 +183,7 @@ func (w *TrustConvergenceWorker) markUpdateApplied(ctx context.Context, job trus
 }
 
 func (w *TrustConvergenceWorker) markCloseApplied(ctx context.Context, job trustConvergenceJob) error {
-	return w.withTrust(ctx, func(store enrollmentstore.TrustStore) error {
+	return w.withTrust(ctx, func(store postgres.TrustConvergenceStore) error {
 		changed, err := store.MarkCloseApplied(ctx, job.TrustJob, w.workerID)
 		if err != nil {
 			return fmt.Errorf("record node close convergence: %w", err)
@@ -200,7 +201,7 @@ func (w *TrustConvergenceWorker) release(ctx context.Context, job trustConvergen
 	if len(detail) > 512 {
 		detail = detail[:512]
 	}
-	err := w.withTrust(ctx, func(store enrollmentstore.TrustStore) error {
+	err := w.withTrust(ctx, func(store postgres.TrustConvergenceStore) error {
 		return store.Release(ctx, job.TrustJob, w.workerID, delay, detail)
 	})
 	if err != nil {
@@ -209,8 +210,8 @@ func (w *TrustConvergenceWorker) release(ctx context.Context, job trustConvergen
 	return cause
 }
 
-func (w *TrustConvergenceWorker) withTrust(ctx context.Context, action func(enrollmentstore.TrustStore) error) error {
-	return database.Within(ctx, w.backend, database.ReadCommitted, func(tx database.Tx) error {
-		return action(enrollmentstore.Trust(tx))
+func (w *TrustConvergenceWorker) withTrust(ctx context.Context, action func(postgres.TrustConvergenceStore) error) error {
+	return postgres.Within(ctx, w.backend, database.ReadCommitted, func(tx *postgres.Tx) error {
+		return action(tx.TrustConvergenceStore())
 	})
 }

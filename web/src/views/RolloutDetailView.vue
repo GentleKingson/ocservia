@@ -18,7 +18,6 @@ import {
   resumeAgentRollout,
   type RolloutDetail,
 } from "../api/agents";
-import { getWorkspaceId } from "../api/workspace";
 import DataState from "../components/common/DataState.vue";
 import PageHeader from "../components/common/PageHeader.vue";
 import SectionCard from "../components/common/SectionCard.vue";
@@ -138,12 +137,9 @@ async function refresh(): Promise<void> {
   if (!rolloutId) return;
   const request = reads.begin();
   try {
-    const workspaceId = await getWorkspaceId();
-    if (!request.current()) return;
     const value = await getAgentRollout(rolloutId, request.signal);
     if (!request.current()) return;
-    if (value.id !== rolloutId || value.workspace_id !== workspaceId)
-      throw new Error("rollout outside the requested workspace");
+    if (value.id !== rolloutId) throw new Error("unexpected rollout response");
     rollout.value = value;
     unavailable.value = false;
     notFound.value = false;

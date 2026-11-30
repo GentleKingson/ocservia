@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/GentleKingson/ocservia/control-plane/internal/authstore"
-	"github.com/GentleKingson/ocservia/control-plane/internal/database"
+	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	"github.com/google/uuid"
 )
 
@@ -32,7 +32,7 @@ func (s *Service) reserveLocalAttempt(ctx context.Context, username string) (uui
 	defer cancel()
 	lease := uuid.New()
 	var admitted bool
-	err := s.withAuthentication(ctx, func(_ database.Tx, store authstore.Store) error {
+	err := s.withAuthentication(ctx, func(_ *postgres.Tx, store postgres.AuthenticationStore) error {
 		var err error
 		admitted, err = store.ReserveAttempt(ctx, username, lease, localAttemptCapacity, localAttemptWindow, localAttemptLease)
 		return err
@@ -52,7 +52,7 @@ func (s *Service) reserveLocalAttempt(ctx context.Context, username string) (uui
 func (s *Service) finishLocalAttempt(username string, lease uuid.UUID, failed bool) error {
 	ctx, cancel := context.WithTimeout(context.Background(), localAttemptDBTimeout)
 	defer cancel()
-	return s.withAuthentication(ctx, func(_ database.Tx, store authstore.Store) error {
+	return s.withAuthentication(ctx, func(_ *postgres.Tx, store postgres.AuthenticationStore) error {
 		return store.FinishAttempt(ctx, username, lease, failed)
 	})
 }

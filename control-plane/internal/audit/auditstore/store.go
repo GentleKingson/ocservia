@@ -2,10 +2,8 @@
 package auditstore
 
 import (
-	"context"
 	"time"
 
-	"github.com/GentleKingson/ocservia/control-plane/internal/database"
 	"github.com/google/uuid"
 )
 
@@ -83,26 +81,4 @@ type VpnAuditRecord struct {
 	DestinationPort *int32     `json:"destination_port,omitempty"`
 	Protocol        *string    `json:"protocol,omitempty"`
 	FlowStartedAt   *time.Time `json:"flow_started_at,omitempty"`
-}
-
-type Store interface {
-	VpnAuditRecords(context.Context, VpnAuditFilter) ([]VpnAuditRecord, error)
-	Lock(context.Context, uuid.UUID) error
-	Clock(context.Context) (time.Time, error)
-	Previous(context.Context, uuid.UUID) ([]byte, error)
-	Append(context.Context, EventRow) error
-	Events(context.Context, uuid.UUID, func(EventRow) error) error
-	EventsFrom(context.Context, uuid.UUID, time.Time, uuid.UUID, func(EventRow) error) error
-	LatestEvent(context.Context, uuid.UUID) (uuid.UUID, []byte, error)
-	RecentEvents(context.Context, uuid.UUID, uuid.UUID, string, string, int) ([]RecentEvent, error)
-	LatestCheckpoint(context.Context, uuid.UUID) (uuid.UUID, []byte, []byte, time.Time, int16, error)
-	AddCheckpoint(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, []byte, []byte) error
-	Workspaces(context.Context) ([]uuid.UUID, error)
-	ExpiredDetails(context.Context, time.Time) ([]EventRow, error)
-	CompactDetails(context.Context, uuid.UUID, []byte, string, []byte, time.Time) error
-	CompactSecurity(context.Context, time.Time) error
-}
-
-func Of(v any) Store {
-	return database.Must[interface{ AuditStore() Store }](v).AuditStore()
 }

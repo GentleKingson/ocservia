@@ -12,12 +12,12 @@ import (
 	"github.com/GentleKingson/ocservia/control-plane/internal/api"
 	"github.com/GentleKingson/ocservia/control-plane/internal/audit"
 	"github.com/GentleKingson/ocservia/control-plane/internal/auth"
-	"github.com/GentleKingson/ocservia/control-plane/internal/database"
+	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	"github.com/GentleKingson/ocservia/control-plane/internal/enrollment"
 	"github.com/GentleKingson/ocservia/control-plane/internal/platform/config"
 )
 
-func newHTTPServer(life *lifecycle, cfg config.Config, build BuildInfo, backend database.Backend, auditManager *audit.Manager, logger *slog.Logger, modules api.Modules) (*api.Server, error) {
+func newHTTPServer(life *lifecycle, cfg config.Config, build BuildInfo, backend postgres.Database, auditManager *audit.Manager, logger *slog.Logger, modules api.Modules) (*api.Server, error) {
 	var err error
 	if err := cfg.EventStreams.Validate(); err != nil {
 		return nil, fmt.Errorf("configure SSE admission: %w", err)

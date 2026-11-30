@@ -2,7 +2,7 @@ import createClient from "openapi-fetch";
 import type { paths } from "./generated/schema";
 import { redirectToLogin } from "../shared/session";
 
-export const devAuthToken = import.meta.env.DEV
+const devAuthToken = import.meta.env.DEV
   ? import.meta.env.VITE_DEV_AUTH_TOKEN
   : undefined;
 

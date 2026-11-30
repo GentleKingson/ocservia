@@ -8,8 +8,8 @@ import (
 	"fmt"
 
 	"github.com/GentleKingson/ocservia/control-plane/internal/audit"
-	"github.com/GentleKingson/ocservia/control-plane/internal/authstore"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database"
+	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	"github.com/google/uuid"
 )
 
@@ -34,7 +34,7 @@ func (s *Service) BootstrapLocalAdmin(ctx context.Context, username, password st
 		return uuid.Nil, err
 	}
 	id := uuid.Must(uuid.NewV7())
-	err = s.withAuthentication(ctx, func(tx database.Tx, store authstore.Store) error {
+	err = s.withAuthentication(ctx, func(tx *postgres.Tx, store postgres.AuthenticationStore) error {
 		if err := store.LockManagement(ctx); err != nil {
 			return err
 		}
@@ -86,8 +86,8 @@ func (s *Service) ResetLocalAdminPassword(ctx context.Context) (string, string, 
 	}
 
 	var username string
-	err = database.WithinRetry(ctx, s.backend, database.ReadCommitted, func(tx database.Tx) error {
-		store := authstore.From(tx)
+	err = postgres.WithinRetry(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) error {
+		store := tx.AuthenticationStore()
 		if err := store.LockManagement(ctx); err != nil {
 			return err
 		}

@@ -7,16 +7,17 @@ import (
 	"time"
 
 	"github.com/GentleKingson/ocservia/control-plane/internal/database"
+	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	enrollmentstore "github.com/GentleKingson/ocservia/control-plane/internal/enrollment/store"
 	"github.com/google/uuid"
 )
 
 // ExportSealingBinding is a local administrative operation. Its caller must
 // authenticate to the Controller database, never pass those credentials to Signer.
-func ExportSealingBinding(ctx context.Context, backend database.Backend, workspace, nodeID uuid.UUID, endpoint string) ([]byte, error) {
+func ExportSealingBinding(ctx context.Context, backend postgres.Database, workspace, nodeID uuid.UUID, endpoint string) ([]byte, error) {
 	var output []byte
-	err := database.Within(ctx, backend, database.RepeatableRead, func(tx database.Tx) error {
-		store := enrollmentstore.Enrollment(tx)
+	err := postgres.Within(ctx, backend, database.RepeatableRead, func(tx *postgres.Tx) error {
+		store := tx.EnrollmentStore()
 		node, err := store.NodeByID(ctx, nodeID, enrollmentstore.ForShare)
 		if err != nil {
 			return err

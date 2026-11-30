@@ -2,10 +2,8 @@
 package store
 
 import (
-	"context"
 	"time"
 
-	"github.com/GentleKingson/ocservia/control-plane/internal/database"
 	"github.com/google/uuid"
 )
 
@@ -46,22 +44,25 @@ type Candidate struct {
 	Enabled                                     bool
 }
 
-type Store interface {
-	LockUser(context.Context, uuid.UUID, string) (uuid.UUID, error)
-	Mutation(context.Context, uuid.UUID, string) (Mutation, error)
-	LockPolicy(context.Context, uuid.UUID, string) (int64, error)
-	PutPolicy(context.Context, Policy) error
-	InsertMutation(context.Context, Mutation) error
-	Policy(context.Context, uuid.UUID, string, time.Time) (PolicyState, error)
-	ActiveOperations(context.Context) (int, error)
-	ResetCandidates(context.Context, time.Time, time.Time, int) ([]Candidate, error)
-	EnforcementCandidates(context.Context, time.Time, time.Time, int) ([]Candidate, error)
-	EnsureEnforcement(context.Context, Candidate, time.Time) error
-	DeleteEnforcement(context.Context, Candidate, bool) error
-	CompleteEnforcement(context.Context, Candidate, uuid.UUID, int64) error
-	FindUserOperation(context.Context, uuid.UUID, string, string, string) (uuid.UUID, error)
+type UsageCursor struct {
+	Generation, VPNIP, BootID string
+	Instance                  uuid.UUID
+	Estimated                 bool
+	SessionID, Username       string
+	Connected, ObservedAt     time.Time
+	RXBytes, TXBytes          int64
 }
 
-func From(tx database.Tx) Store {
-	return database.Must[interface{ UserOperationsStore() Store }](tx).UserOperationsStore()
+type UsageKey struct {
+	SessionID string
+	Connected time.Time
+}
+
+type UsageDelta struct {
+	RXObservedAt, TXObservedAt *time.Time
+	Username                   string
+	Period                     string
+	PeriodStart                time.Time
+	RXBytes                    int64
+	TXBytes                    int64
 }

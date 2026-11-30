@@ -11,10 +11,10 @@ import (
 	"time"
 
 	agentv1 "github.com/GentleKingson/ocservia/control-plane/gen/proto/ocserv/platform/agent/v1"
-	certificatestore "github.com/GentleKingson/ocservia/control-plane/internal/certificates/store"
 	configurationstore "github.com/GentleKingson/ocservia/control-plane/internal/configplan/store"
 	"github.com/GentleKingson/ocservia/control-plane/internal/configprofile"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database"
+	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	"github.com/GentleKingson/ocservia/control-plane/internal/operations"
 	"github.com/google/uuid"
 	"google.golang.org/protobuf/proto"
@@ -78,12 +78,12 @@ type operationCreator interface {
 var _ operationCreator = (*operations.Service)(nil)
 
 type Service struct {
-	backend    database.Backend
+	backend    postgres.Database
 	operations operationCreator
 	now        func() time.Time
 }
 
-func New(backend database.Backend, operationService operationCreator) *Service {
+func New(backend postgres.Database, operationService operationCreator) *Service {
 	return &Service{backend: backend, operations: operationService, now: func() time.Time { return time.Now().UTC() }}
 }
 
@@ -93,11 +93,11 @@ func (s *Service) Create(ctx context.Context, request CreateRequest) (Plan, bool
 	}
 	var node configurationstore.Node
 	var hydrated Template
-	err := database.Within(ctx, s.backend, database.ReadCommitted, func(tx database.Tx) error {
+	err := postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) error {
 		hydrated = request.Template
 		hydrated.Directives = slices.Clone(request.Template.Directives)
 		var err error
-		node, err = configurationstore.FromTransaction(tx).Node(ctx, request.NodeID)
+		node, err = tx.ConfigurationStore().Node(ctx, request.NodeID)
 		if err != nil {
 			return err
 		}
@@ -109,7 +109,7 @@ func (s *Service) Create(ctx context.Context, request CreateRequest) (Plan, bool
 			if ref.ID == uuid.Nil || ref.Provider != "" || ref.Key != "" || ref.Version != "" {
 				return ErrInvalid
 			}
-			stored, err := certificatestore.FromTransaction(tx).GetSecretReference(ctx, ref.ID)
+			stored, err := tx.CertificateStore().GetSecretReference(ctx, ref.ID)
 			if errors.Is(err, database.ErrNotFound) {
 				return ErrInvalid
 			}
@@ -166,8 +166,8 @@ func (s *Service) Create(ctx context.Context, request CreateRequest) (Plan, bool
 
 func (s *Service) Get(ctx context.Context, id uuid.UUID) (Plan, error) {
 	var stored configurationstore.Plan
-	err := database.Within(ctx, s.backend, database.ReadCommitted, func(tx database.Tx) (err error) {
-		stored, err = configurationstore.FromTransaction(tx).Get(ctx, id)
+	err := postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) (err error) {
+		stored, err = tx.ConfigurationStore().Get(ctx, id)
 		return err
 	})
 	if err != nil {
@@ -231,8 +231,8 @@ func (s *Service) Apply(ctx context.Context, request ApplyRequest) (operations.O
 		return operations.Operation{}, false, ErrStaleRevision
 	}
 	var input configurationstore.ApplyInput
-	if err := database.Within(ctx, s.backend, database.ReadCommitted, func(tx database.Tx) (err error) {
-		input, err = configurationstore.FromTransaction(tx).ApplyInput(ctx, request.PlanID, request.IdempotencyKey)
+	if err := postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) (err error) {
+		input, err = tx.ConfigurationStore().ApplyInput(ctx, request.PlanID, request.IdempotencyKey)
 		return err
 	}); err != nil {
 		return operations.Operation{}, false, err
@@ -282,8 +282,8 @@ func (s *Service) Apply(ctx context.Context, request ApplyRequest) (operations.O
 }
 
 func (s *Service) Resource(ctx context.Context, id uuid.UUID) (workspaceID, nodeID uuid.UUID, err error) {
-	err = database.Within(ctx, s.backend, database.ReadCommitted, func(tx database.Tx) error {
-		workspaceID, nodeID, err = configurationstore.FromTransaction(tx).Resource(ctx, id)
+	err = postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) error {
+		workspaceID, nodeID, err = tx.ConfigurationStore().Resource(ctx, id)
 		return err
 	})
 	return

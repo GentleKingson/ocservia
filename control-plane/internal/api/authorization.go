@@ -5,18 +5,20 @@ import (
 	"crypto/subtle"
 	"errors"
 	"net/http"
-	"slices"
 	"strings"
 
 	"github.com/GentleKingson/ocservia/control-plane/internal/auth"
-	"github.com/GentleKingson/ocservia/control-plane/internal/authstore"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database"
 	platformconfig "github.com/GentleKingson/ocservia/control-plane/internal/platform/config"
 	"github.com/google/uuid"
 )
 
-type principalKey struct{}
-type workspaceKey struct{}
+type authorizationKey struct{}
+
+type routeAuthorization struct {
+	principal auth.Principal
+	workspace uuid.UUID
+}
 
 func (s *Server) authenticate(r *http.Request) (auth.Principal, error) {
 	if s.hasOperationPrincipal(r) {
@@ -32,102 +34,99 @@ func (s *Server) authenticate(r *http.Request) (auth.Principal, error) {
 	return s.auth.Authenticate(r.Context(), cookie)
 }
 
-func (s *Server) authorizeRoute(r *http.Request, principal auth.Principal) (context.Context, error) {
+func (s *Server) authorizeRoute(r *http.Request, principal auth.Principal) (routeAuthorization, error) {
+	scope := routeAuthorization{principal: principal}
 	if r.URL.Path == "/api/v1/auth/change-password" {
 		if s.auth == nil || principal.Issuer != auth.LocalIssuer || principal.BreakGlass || principal.IdentityID == uuid.Nil || principal.SessionID == uuid.Nil {
-			return nil, auth.ErrForbidden
+			return scope, auth.ErrForbidden
 		}
-		return context.WithValue(r.Context(), principalKey{}, principal), nil
+		return scope, nil
 	}
 	if r.URL.Path == "/api/v1/auth/logout" || r.URL.Path == "/api/v1/workspaces" {
-		return context.WithValue(r.Context(), principalKey{}, principal), nil
+		return scope, nil
 	}
 	if principal.Issuer == "development" {
-		ctx := context.WithValue(r.Context(), principalKey{}, principal)
 		if r.URL.Path != "/api/v1/events/stream" {
-			return ctx, nil
+			return scope, nil
 		}
 		workspaceID, parseErr := uuid.Parse(strings.TrimSpace(r.URL.Query().Get("workspace_id")))
 		if parseErr != nil || workspaceID.Version() != 7 || s.auth == nil {
-			return nil, auth.ErrForbidden
+			return scope, auth.ErrForbidden
 		}
 		if err := s.auth.WorkspaceExists(r.Context(), workspaceID); err != nil {
-			return nil, err
+			return scope, err
 		}
-		return context.WithValue(ctx, workspaceKey{}, workspaceID), nil
+		scope.workspace = workspaceID
+		return scope, nil
 	}
 	if s.auth == nil {
-		return nil, auth.ErrForbidden
+		return scope, auth.ErrForbidden
 	}
 
 	var workspaceID uuid.UUID
 	var err error
-	resourceScoped := true
 	switch {
 	case r.PathValue("node_id") != "":
 		nodeID, parseErr := parseUUIDv7(r.PathValue("node_id"))
 		if parseErr != nil {
-			return nil, database.ErrNotFound
+			return scope, database.ErrNotFound
 		}
 		workspaceID, err = s.auth.NodeWorkspace(r.Context(), nodeID)
 	case r.PathValue("operation_id") != "":
 		operationID, parseErr := parseUUIDv7(r.PathValue("operation_id"))
 		if parseErr != nil {
-			return nil, database.ErrNotFound
+			return scope, database.ErrNotFound
 		}
 		workspaceID, err = s.auth.OperationWorkspace(r.Context(), operationID)
 	case r.PathValue("rollout_id") != "":
 		rolloutID, parseErr := parseUUIDv7(r.PathValue("rollout_id"))
 		if parseErr != nil || s.operations == nil {
-			return nil, database.ErrNotFound
+			return scope, database.ErrNotFound
 		}
 		workspaceID, err = s.operations.RolloutWorkspace(r.Context(), rolloutID)
 	case r.PathValue("plan_id") != "":
 		planID, parseErr := parseUUIDv7(r.PathValue("plan_id"))
 		if parseErr != nil || s.configPlans == nil {
-			return nil, database.ErrNotFound
+			return scope, database.ErrNotFound
 		}
 		workspaceID, _, err = s.configPlans.Resource(r.Context(), planID)
 	case r.PathValue("certificate_id") != "":
 		certText := r.PathValue("certificate_id")
 		certID, parseErr := parseUUIDv7(strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(certText, ":revoke"), ":issue"), ":p12"))
 		if parseErr != nil || s.certificates == nil {
-			return nil, database.ErrNotFound
+			return scope, database.ErrNotFound
 		}
 		workspaceID, _, err = s.certificates.Resource(r.Context(), certID)
 	case r.PathValue("artifact_id") != "":
 		artifactID, parseErr := parseUUIDv7(r.PathValue("artifact_id"))
 		if parseErr != nil || s.certificates == nil {
-			return nil, database.ErrNotFound
+			return scope, database.ErrNotFound
 		}
 		workspaceID, _, err = s.certificates.ArtifactResource(r.Context(), artifactID)
 	case r.PathValue("secret_ref_id") != "":
 		secretText := r.PathValue("secret_ref_id")
 		secretID, parseErr := parseUUIDv7(strings.TrimSuffix(secretText, ":rotate"))
 		if parseErr != nil || s.certificates == nil {
-			return nil, database.ErrNotFound
+			return scope, database.ErrNotFound
 		}
 		workspaceID, err = s.certificates.SecretRefResource(r.Context(), secretID)
 	default:
-		resourceScoped = false
-		workspaceID, err = s.selectWorkspace(r, principal)
+		scope.workspace, err = s.selectWorkspace(r, principal)
+		return scope, err
 	}
 	if err != nil {
-		return nil, err
+		return scope, err
 	}
-	if resourceScoped {
-		if err := s.auth.AuthorizeWorkspace(r.Context(), principal, workspaceID); err != nil {
-			// Report a resource in an unauthorized workspace as 404 so a 403
-			// never confirms that an invisible resource exists.
-			if errors.Is(err, auth.ErrForbidden) {
-				return nil, database.ErrNotFound
-			}
-			return nil, err
+	if err := s.auth.AuthorizeWorkspace(r.Context(), principal, workspaceID); err != nil {
+		// Report a resource in an unauthorized workspace as 404 so a 403
+		// never confirms that an invisible resource exists.
+		if errors.Is(err, auth.ErrForbidden) {
+			return scope, database.ErrNotFound
 		}
+		return scope, err
 	}
-	ctx := context.WithValue(r.Context(), principalKey{}, principal)
-	ctx = context.WithValue(ctx, workspaceKey{}, workspaceID)
-	return ctx, nil
+	scope.workspace = workspaceID
+	return scope, nil
 }
 
 func (s *Server) selectWorkspace(r *http.Request, principal auth.Principal) (uuid.UUID, error) {
@@ -135,31 +134,21 @@ func (s *Server) selectWorkspace(r *http.Request, principal auth.Principal) (uui
 	if workspaceText == "" && r.URL.Path == "/api/v1/events/stream" {
 		workspaceText = strings.TrimSpace(r.URL.Query().Get("workspace_id"))
 	}
-	workspaces, err := s.auth.AuthorizedWorkspaces(r.Context(), principal)
-	if err != nil {
-		return uuid.Nil, err
-	}
-	if workspaceText == "" {
-		if len(workspaces) != 1 {
-			return uuid.Nil, auth.ErrForbidden
-		}
-		return workspaces[0].ID, nil
-	}
-	workspaceID, parseErr := parseUUIDv7(workspaceText)
-	if parseErr != nil || !slices.ContainsFunc(workspaces, func(w authstore.Workspace) bool { return w.ID == workspaceID }) {
+	workspaceID, ok := parseOptionalUUIDv7(workspaceText)
+	if !ok {
 		return uuid.Nil, auth.ErrForbidden
 	}
-	return workspaceID, nil
+	return s.auth.SelectWorkspace(r.Context(), principal, workspaceID)
 }
 
 func principal(r *http.Request) auth.Principal {
-	value, _ := r.Context().Value(principalKey{}).(auth.Principal)
-	return value
+	scope, _ := r.Context().Value(authorizationKey{}).(routeAuthorization)
+	return scope.principal
 }
 
 func workspace(r *http.Request) uuid.UUID {
-	value, _ := r.Context().Value(workspaceKey{}).(uuid.UUID)
-	return value
+	scope, _ := r.Context().Value(authorizationKey{}).(routeAuthorization)
+	return scope.workspace
 }
 
 func (s *Server) writeAuthorizationError(w http.ResponseWriter, r *http.Request, err error) {
@@ -186,12 +175,12 @@ func (s *Server) requireOperationAuth(next http.HandlerFunc) http.HandlerFunc {
 			writeProblem(w, r, http.StatusForbidden, "https://ocservia.dev/problems/cross-origin-request", "Cross-origin request", err.Error())
 			return
 		}
-		ctx, err := s.authorizeRoute(r, principal)
+		scope, err := s.authorizeRoute(r, principal)
 		if err != nil {
 			s.writeAuthorizationError(w, r, err)
 			return
 		}
-		next(w, r.WithContext(ctx))
+		next(w, r.WithContext(context.WithValue(r.Context(), authorizationKey{}, scope)))
 	}
 }
 

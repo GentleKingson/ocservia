@@ -1,23 +1,20 @@
 import type { operations } from "./generated/schema";
 import type { AuditVerification, Schemas } from "./models";
-import { client, devAuthToken, read } from "./transport";
-import { getWorkspaceId } from "./workspace";
+import { client, read } from "./transport";
+import { getWorkspace } from "./workspace";
 
 export const platformEventsEvent = "ocservia:platform-events";
 
 export async function eventStreamPath(after?: string): Promise<string> {
   const query = new URLSearchParams();
   if (after) query.set("after", after);
-  try {
-    query.set("workspace_id", await getWorkspaceId());
-  } catch (error) {
-    if (!devAuthToken) throw error;
-  }
+  // Both loopback and bearer development principals require explicit scope.
+  if (import.meta.env.DEV) query.set("workspace_id", (await getWorkspace()).id);
   const encoded = query.toString();
   return `/api/v1/events/stream${encoded ? `?${encoded}` : ""}`;
 }
 
-export async function listEvents(
+export function listEvents(
   after?: string,
   signal?: AbortSignal,
   order?: "asc" | "desc",
@@ -26,7 +23,6 @@ export async function listEvents(
   return read(
     client.GET("/events", {
       params: {
-        header: { "X-Workspace-ID": await getWorkspaceId() },
         query: {
           page_size: pageSize,
           ...(after ? { after } : {}),
@@ -41,11 +37,10 @@ export async function listEvents(
 export type AuditQuery = NonNullable<
   operations["listAuditEvents"]["parameters"]["query"]
 >;
-export async function listAuditEvents(query: AuditQuery, signal?: AbortSignal) {
+export function listAuditEvents(query: AuditQuery, signal?: AbortSignal) {
   return read(
     client.GET("/audit/events", {
       params: {
-        header: { "X-Workspace-ID": await getWorkspaceId() },
         query: { page_size: 50, ...query },
       },
       signal: signal ?? null,
@@ -56,9 +51,8 @@ export async function listAuditEvents(query: AuditQuery, signal?: AbortSignal) {
 export async function verifyAuditChain(
   signal?: AbortSignal,
 ): Promise<AuditVerification> {
-  const workspaceId = await getWorkspaceId();
+  const { id: workspaceId } = await getWorkspace();
   const result = await client.POST("/audit:verify", {
-    params: { header: { "X-Workspace-ID": workspaceId } },
     signal: signal ?? null,
   });
   const verification = (result.data ?? result.error) as Partial<
@@ -81,13 +75,13 @@ export type ListVpnAuditRecordsRequest = NonNullable<
   operations["listVpnAuditRecords"]["parameters"]["query"]
 >;
 
-export async function listVpnAuditRecords(
+export function listVpnAuditRecords(
   query: ListVpnAuditRecordsRequest,
   signal?: AbortSignal,
 ) {
   return read(
     client.GET("/audit/vpn", {
-      params: { header: { "X-Workspace-ID": await getWorkspaceId() }, query },
+      params: { query },
       signal: signal ?? null,
     }),
   );

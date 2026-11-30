@@ -17,6 +17,7 @@ import (
 	agentv1 "github.com/GentleKingson/ocservia/control-plane/gen/proto/ocserv/platform/agent/v1"
 	"github.com/GentleKingson/ocservia/control-plane/internal/audit"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database"
+	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	enrollmentstore "github.com/GentleKingson/ocservia/control-plane/internal/enrollment/store"
 	"github.com/GentleKingson/ocservia/control-plane/internal/privdattestation"
 	"github.com/google/uuid"
@@ -109,11 +110,12 @@ func (s *Service) InstallationConfig(ctx context.Context, root string) (Installa
 		return InstallationConfig{}, ErrInvalidToken
 	}
 	digest, _ := bootstrapTokenDigest(child)
-	tx, store, err := s.begin(ctx, database.ReadCommitted)
+	tx, err := postgres.Begin(ctx, s.backend, database.ReadCommitted)
 	if err != nil {
 		return InstallationConfig{}, err
 	}
-	defer rollback(tx)
+	defer tx.Cleanup()
+	store := tx.EnrollmentStore()
 	token, err := store.TokenByHash(ctx, digest[:], false)
 	if errors.Is(err, database.ErrNotFound) {
 		return InstallationConfig{}, ErrInvalidToken
@@ -159,7 +161,7 @@ func installationChallenge(root string, node uuid.UUID) InstallationChallenge {
 	return InstallationChallenge{NonceHex: hex.EncodeToString(nonce[:]), ContextHex: hex.EncodeToString(context[:])}
 }
 
-func (s *Service) lockInstallation(ctx context.Context, store enrollmentstore.EnrollmentStore, request InstallationBinding) (enrollmentstore.Token, error) {
+func (s *Service) lockInstallation(ctx context.Context, store postgres.EnrollmentStore, request InstallationBinding) (enrollmentstore.Token, error) {
 	child, ok := installationChild(request.Token, s.installation.Origin)
 	endpoint, err := hex.DecodeString(request.EndpointID)
 	if !ok || err != nil || len(endpoint) != 32 || request.NodeID.Version() != 7 {
@@ -186,16 +188,17 @@ func (s *Service) lockInstallation(ctx context.Context, store enrollmentstore.En
 // A consumed root token may only recover the same completed binding. Expiry
 // still prevents first registration; any key history prevents a second grant.
 func (s *Service) InstallationChallenge(ctx context.Context, request InstallationBinding) (InstallationChallenge, error) {
-	tx, store, err := s.begin(ctx, database.ReadCommitted)
+	tx, err := postgres.Begin(ctx, s.backend, database.ReadCommitted)
 	if err != nil {
 		return InstallationChallenge{}, err
 	}
-	defer rollback(tx)
+	defer tx.Cleanup()
+	store := tx.EnrollmentStore()
 	token, err := s.lockInstallation(ctx, store, request)
 	if err != nil {
 		return InstallationChallenge{}, err
 	}
-	keys := privdattestation.StoreFrom(tx)
+	keys := tx.PrivdAttestationStore()
 	_, key, err := keys.FirstKey(ctx, request.NodeID)
 	if err != nil && !errors.Is(err, database.ErrNotFound) {
 		return InstallationChallenge{}, err
@@ -218,11 +221,12 @@ func (s *Service) RegisterInstallationKey(ctx context.Context, request Installat
 	if hex.EncodeToString(registration.ControllerNonce) != challenge.NonceHex || hex.EncodeToString(registration.CredentialContextSha256) != challenge.ContextHex {
 		return "", ErrInvalidToken
 	}
-	tx, store, err := s.begin(ctx, database.ReadCommitted)
+	tx, err := postgres.Begin(ctx, s.backend, database.ReadCommitted)
 	if err != nil {
 		return "", err
 	}
-	defer rollback(tx)
+	defer tx.Cleanup()
+	store := tx.EnrollmentStore()
 	token, err := s.lockInstallation(ctx, store, request.InstallationBinding)
 	if err != nil {
 		return "", err
@@ -243,7 +247,7 @@ func (s *Service) RegisterInstallationKey(ctx context.Context, request Installat
 	if !match {
 		return "", ErrEndpointMismatch
 	}
-	keys := privdattestation.StoreFrom(tx)
+	keys := tx.PrivdAttestationStore()
 	existing, key, err := keys.FirstKey(ctx, request.NodeID)
 	if err == nil {
 		if existing != registration.PrivdAttestationKeyId || !slices.Equal(key.PublicKey, registration.PublicKey) || key.State != "active" || key.ValidUntil != nil {
@@ -258,7 +262,7 @@ func (s *Service) RegisterInstallationKey(ctx context.Context, request Installat
 		return "", ErrInvalidToken
 	}
 	now := s.now().UTC()
-	if err := keys.InsertKey(ctx, privdattestation.Key{NodeID: request.NodeID, KeyID: registration.PrivdAttestationKeyId, PublicKey: registration.PublicKey, CreatedAt: now, ApprovedAt: now, ActivatedAt: now}); err != nil {
+	if err := keys.InsertKey(ctx, postgres.AttestationKey{NodeID: request.NodeID, KeyID: registration.PrivdAttestationKeyId, PublicKey: registration.PublicKey, CreatedAt: now, ApprovedAt: now, ActivatedAt: now}); err != nil {
 		return "", err
 	}
 	if err := keys.ApproveCapability(ctx, request.NodeID, privdattestation.AttestationCapability); err != nil {

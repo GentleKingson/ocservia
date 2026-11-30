@@ -5,9 +5,10 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/GentleKingson/ocservia/control-plane/internal/database"
+	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	"github.com/GentleKingson/ocservia/control-plane/internal/testutil"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -35,10 +36,10 @@ func InsertWorkspaceAdminSession(t testing.TB, ctx context.Context, pool *pgxpoo
 	return identityID, sessionID
 }
 
-// CommitFaultBackend wraps a real database.Backend to inject commit failures
+// CommitFaultBackend wraps a real postgres.Database to inject commit failures
 // without introducing fake SQL storage.
 type CommitFaultBackend struct {
-	database.Backend
+	postgres.Database
 	CommitBeforeFail bool
 	Err              error
 	Always           bool
@@ -48,9 +49,9 @@ type CommitFaultBackend struct {
 // Arm enables commit failure injection for the next Begin call.
 func (b *CommitFaultBackend) Arm() { b.armed.Store(true) }
 
-// Begin intercepts transaction commits when Always or Arm is set.
-func (b *CommitFaultBackend) Begin(ctx context.Context, isolation database.Isolation) (database.Tx, error) {
-	tx, err := b.Backend.Begin(ctx, isolation)
+// BeginTx intercepts transaction commits when Always or Arm is set.
+func (b *CommitFaultBackend) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
+	tx, err := b.Database.BeginTx(ctx, options)
 	if err != nil {
 		return nil, err
 	}
@@ -61,7 +62,7 @@ func (b *CommitFaultBackend) Begin(ctx context.Context, isolation database.Isola
 }
 
 type commitFaultTx struct {
-	database.Tx
+	pgx.Tx
 	commitBeforeFail bool
 	err              error
 }
@@ -78,5 +79,3 @@ func (t *commitFaultTx) Commit(ctx context.Context) error {
 	}
 	return t.err
 }
-
-func (t *commitFaultTx) Unwrap() database.Tx { return t.Tx }

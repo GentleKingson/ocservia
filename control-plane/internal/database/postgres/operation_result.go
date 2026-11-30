@@ -11,11 +11,11 @@ import (
 	"github.com/google/uuid"
 )
 
-type commandResultStore struct{ *transaction }
+type CommandResultStore struct{ store }
 
-func (t *transaction) CommandResultStore() resultstore.ResultStore { return commandResultStore{t} }
+func (t *Tx) CommandResultStore() CommandResultStore { return CommandResultStore{t.store} }
 
-func (s commandResultStore) LoadCommand(ctx context.Context, command, node uuid.UUID) (v resultstore.ResultCommand, err error) {
+func (s CommandResultStore) LoadCommand(ctx context.Context, command, node uuid.UUID) (v resultstore.ResultCommand, err error) {
 	var outbox uuid.UUID
 	err = s.QueryRow(ctx, `SELECT id,receipt_recovery_attempt_limit IS NOT NULL FROM outbox_events WHERE command_id=$1 FOR UPDATE`, command).Scan(&outbox, &v.ReceiptRecovery)
 	if err != nil && !errors.Is(err, database.ErrNotFound) {
@@ -35,43 +35,43 @@ func (s commandResultStore) LoadCommand(ctx context.Context, command, node uuid.
 	return
 }
 
-func (s commandResultStore) Receipt(ctx context.Context, key string, sequence uint64) (id uuid.UUID, digest []byte, err error) {
+func (s CommandResultStore) Receipt(ctx context.Context, key string, sequence uint64) (id uuid.UUID, digest []byte, err error) {
 	err = s.QueryRow(ctx, `SELECT command_id,receipt_sha256 FROM agent_command_results WHERE privd_attestation_key_id=$1 AND effect_sequence=$2 AND receipt_verification_status='verified'`, key, sequence).Scan(&id, &digest)
 	return
 }
 
-func (s commandResultStore) InsertResult(ctx context.Context, v resultstore.Result) error {
+func (s CommandResultStore) InsertResult(ctx context.Context, v resultstore.Result) error {
 	_, err := s.Exec(ctx, `INSERT INTO agent_command_results(event_id,command_id,idempotency_key,payload_sha256,semantic_payload_hash_version,state,result,error_code,accepted_at,completed_at,replayed,created_at,receipt_verification_status,receipt_failure_reason,privd_attestation_key_id,effect_sequence,receipt_sha256,privileged_result_proof)
 	 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,clock_timestamp(),$12,$13,$14,$15,$16,$17)`, v.EventID, v.CommandID, v.IdempotencyKey, v.PayloadHash, v.HashVersion, v.State, v.Bytes, v.ErrorCode, v.AcceptedAt, v.CompletedAt, v.Replayed, v.VerificationStatus, v.FailureReason, v.KeyID, v.EffectSequence, v.ReceiptHash, v.Proof)
 	return err
 }
 
-func (s commandResultStore) Workspace(ctx context.Context, node uuid.UUID) (id uuid.UUID, err error) {
+func (s CommandResultStore) Workspace(ctx context.Context, node uuid.UUID) (id uuid.UUID, err error) {
 	err = s.QueryRow(ctx, `SELECT workspace_id FROM nodes WHERE id=$1`, node).Scan(&id)
 	return
 }
 
-func (s commandResultStore) Alert(ctx context.Context, id, workspace uuid.UUID, severity, kind string, at time.Time) error {
+func (s CommandResultStore) Alert(ctx context.Context, id, workspace uuid.UUID, severity, kind string, at time.Time) error {
 	_, err := s.Exec(ctx, `INSERT INTO security_alerts(id,workspace_id,severity,kind,created_at)VALUES($1,$2,$3,$4,$5)`, id, workspace, severity, kind, at)
 	return err
 }
 
-func (s commandResultStore) UpdateCommand(ctx context.Context, id uuid.UUID, state string, at time.Time) (bool, error) {
+func (s CommandResultStore) UpdateCommand(ctx context.Context, id uuid.UUID, state string, at time.Time) (bool, error) {
 	n, err := s.Exec(ctx, `UPDATE commands SET state=$2,updated_at=GREATEST(updated_at,$3) WHERE id=$1 AND state IN ('queued','dispatched','accepted','running','unknown')`, id, state, at)
 	return n != 0, err
 }
 
-func (s commandResultStore) UpdateOperation(ctx context.Context, operation, command uuid.UUID, state string, terminal bool, at time.Time) (v resultstore.ResultOperation, err error) {
+func (s CommandResultStore) UpdateOperation(ctx context.Context, operation, command uuid.UUID, state string, terminal bool, at time.Time) (v resultstore.ResultOperation, err error) {
 	err = s.QueryRow(ctx, `UPDATE operations SET state=$3,version=version+1,updated_at=GREATEST(updated_at,$4),completed_at=CASE WHEN $5::boolean THEN GREATEST(COALESCE(completed_at,$4),$4) ELSE NULL END WHERE id=$1 AND command_id=$2 AND state IN ('queued','dispatched','accepted','running','unknown') RETURNING id,workspace_id,request_id,COALESCE(trace_id,'')`, operation, command, state, at, terminal).Scan(&v.ID, &v.WorkspaceID, &v.RequestID, &v.TraceID)
 	return
 }
 
-func (s commandResultStore) CompleteOutbox(ctx context.Context, command uuid.UUID, at time.Time) error {
+func (s CommandResultStore) CompleteOutbox(ctx context.Context, command uuid.UUID, at time.Time) error {
 	_, err := s.Exec(ctx, `UPDATE outbox_events SET published_at=COALESCE(published_at,$2),locked_by=NULL,locked_until=NULL,last_error=NULL WHERE command_id=$1`, command, at)
 	return err
 }
 
-func (s commandResultStore) CloseDispatch(ctx context.Context, node, command, attempt, lease uuid.UUID) error {
+func (s CommandResultStore) CloseDispatch(ctx context.Context, node, command, attempt, lease uuid.UUID) error {
 	n, err := s.Exec(ctx, `UPDATE command_attempts SET state='sent',finished_at=clock_timestamp() WHERE id=$1 AND command_id=$2 AND state='sending' AND finished_at IS NULL`, attempt, command)
 	if err != nil {
 		return err
@@ -86,7 +86,7 @@ func (s commandResultStore) CloseDispatch(ctx context.Context, node, command, at
 	return err
 }
 
-func (s commandResultStore) ConfigOutcome(ctx context.Context, v resultstore.ConfigOutcome) (bool, error) {
+func (s CommandResultStore) ConfigOutcome(ctx context.Context, v resultstore.ConfigOutcome) (bool, error) {
 	if _, err := s.Exec(ctx, `UPDATE config_apply_operations SET state=$2,failure_code=$3,updated_at=$4 WHERE operation_id=$1`, v.OperationID, v.State, v.FailureCode, v.At); err != nil {
 		return false, err
 	}
@@ -106,32 +106,32 @@ func (s commandResultStore) ConfigOutcome(ctx context.Context, v resultstore.Con
 	return true, nil
 }
 
-func (s commandResultStore) CSROutcome(ctx context.Context, v resultstore.CSROutcome) error {
+func (s CommandResultStore) CSROutcome(ctx context.Context, v resultstore.CSROutcome) error {
 	_, err := s.Exec(ctx, `UPDATE certificates SET state=$2,version=version+1,csr_der=COALESCE($3,csr_der),public_key_sha256=COALESCE($4,public_key_sha256),csr_receipt_verified_at=COALESCE($7,csr_receipt_verified_at),csr_receipt_sha256=COALESCE($8,csr_receipt_sha256),csr_privd_attestation_key_id=COALESCE($9,csr_privd_attestation_key_id),csr_der_sha256=COALESCE($10,csr_der_sha256),updated_at=$5 WHERE id=$1 AND operation_id=$6`, v.CertificateID, v.State, v.DER, v.PublicHash, v.At, v.OperationID, v.VerifiedAt, v.ReceiptHash, v.KeyID, v.CSRHash)
 	return err
 }
 
-func (s commandResultStore) RevokeOutcome(ctx context.Context, v resultstore.RevokeOutcome) error {
+func (s CommandResultStore) RevokeOutcome(ctx context.Context, v resultstore.RevokeOutcome) error {
 	_, err := s.Exec(ctx, `UPDATE certificates SET state=$2,version=version+1,revoked_at=COALESCE($3,revoked_at),revocation_reason=CASE WHEN $2='revoked' THEN $4 ELSE revocation_reason END,updated_at=$5 WHERE id=$1 AND node_id=$6`, v.CertificateID, v.State, v.RevokedAt, v.Reason, v.At, v.NodeID)
 	return err
 }
 
-func (s commandResultStore) ArtifactOutcome(ctx context.Context, v resultstore.ArtifactOutcome) error {
+func (s CommandResultStore) ArtifactOutcome(ctx context.Context, v resultstore.ArtifactOutcome) error {
 	_, err := s.Exec(ctx, `UPDATE artifact_operations SET state=$2,content_sha256=COALESCE($3,content_sha256),content_size=COALESCE($4,content_size),updated_at=$5 WHERE id=$1 AND operation_id=$6`, v.ArtifactID, v.State, v.Digest, v.Size, v.At, v.OperationID)
 	return err
 }
 
-func (s commandResultStore) UpgradeOutcome(ctx context.Context, operation uuid.UUID, state string, scheduled *time.Time, at time.Time) error {
+func (s CommandResultStore) UpgradeOutcome(ctx context.Context, operation uuid.UUID, state string, scheduled *time.Time, at time.Time) error {
 	_, err := s.Exec(ctx, `UPDATE agent_upgrade_operations SET state=$2,scheduled_at=COALESCE($3,scheduled_at),updated_at=$4 WHERE operation_id=$1`, operation, state, scheduled, at)
 	return err
 }
 
-func (s commandResultStore) AppendEvent(ctx context.Context, id, operation uuid.UUID, state string, at time.Time) error {
+func (s CommandResultStore) AppendEvent(ctx context.Context, id, operation uuid.UUID, state string, at time.Time) error {
 	_, err := s.Exec(ctx, `INSERT INTO operation_events(id,operation_id,state,occurred_at)VALUES($1,$2,$3,$4)`, id, operation, state, at)
 	return err
 }
 
-func (s commandResultStore) ScheduleRecovery(ctx context.Context, command uuid.UUID, payload []byte, expires, at time.Time, receiptFailed bool) error {
+func (s CommandResultStore) ScheduleRecovery(ctx context.Context, command uuid.UUID, payload []byte, expires, at time.Time, receiptFailed bool) error {
 	const receiptRecoveryAttemptLimit = 3
 	var attempts, limit int
 	var published, locked bool

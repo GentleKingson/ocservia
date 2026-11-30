@@ -12,6 +12,7 @@ import (
 	certificatestore "github.com/GentleKingson/ocservia/control-plane/internal/certificates/store"
 	"github.com/GentleKingson/ocservia/control-plane/internal/commandauth"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database"
+	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	"github.com/GentleKingson/ocservia/control-plane/internal/operations"
 	"github.com/google/uuid"
 )
@@ -57,7 +58,7 @@ type RevokeSignerRequest struct {
 }
 
 type Service struct {
-	backend     database.Backend
+	backend     postgres.Database
 	operations  *operations.Service
 	signer      Signer
 	sealer      SecretSealer
@@ -131,7 +132,7 @@ type ArtifactDownload struct {
 
 // New uses common certificate transactions. CSR/P12/revocation also
 // require an operations service configured for the same backend.
-func New(backend database.Backend, operationService *operations.Service, signer Signer, sealer SecretSealer, artifacts ArtifactFetcher, grantSigner *commandauth.Signer) *Service {
+func New(backend postgres.Database, operationService *operations.Service, signer Signer, sealer SecretSealer, artifacts ArtifactFetcher, grantSigner *commandauth.Signer) *Service {
 	return &Service{backend: backend, operations: operationService, signer: signer, sealer: sealer, artifacts: artifacts, grantSigner: grantSigner, now: func() time.Time { return time.Now().UTC() }}
 }
 
@@ -176,26 +177,26 @@ func (s *Service) Create(ctx context.Context, request CreateRequest) (Certificat
 	return certificate, false, err
 }
 
-func (s *Service) withStore(ctx context.Context, fn func(database.Tx, certificatestore.Store) error) error {
-	return database.Within(ctx, s.backend, database.ReadCommitted, func(tx database.Tx) error {
-		return fn(tx, certificatestore.FromTransaction(tx))
+func (s *Service) withStore(ctx context.Context, fn func(*postgres.Tx, postgres.CertificateStore) error) error {
+	return postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) error {
+		return fn(tx, tx.CertificateStore())
 	})
 }
 
-func (s *Service) withArtifactStore(ctx context.Context, fn func(database.Tx, certificatestore.ArtifactStore) error) error {
-	return database.Within(ctx, s.backend, database.ReadCommitted, func(tx database.Tx) error {
-		return fn(tx, certificatestore.ArtifactFromTransaction(tx))
+func (s *Service) withArtifactStore(ctx context.Context, fn func(*postgres.Tx, postgres.ArtifactStore) error) error {
+	return postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) error {
+		return fn(tx, tx.ArtifactStore())
 	})
 }
 
 func (s *Service) releaseOperation(ctx context.Context, operationID, certificateID uuid.UUID) error {
-	return s.withStore(ctx, func(_ database.Tx, store certificatestore.Store) error {
+	return s.withStore(ctx, func(_ *postgres.Tx, store postgres.CertificateStore) error {
 		return store.ReleaseOperation(ctx, operationID, certificateID)
 	})
 }
 
 func (s *Service) operationExists(ctx context.Context, workspace uuid.UUID, key string) (exists bool, err error) {
-	err = s.withStore(ctx, func(_ database.Tx, store certificatestore.Store) error {
+	err = s.withStore(ctx, func(_ *postgres.Tx, store postgres.CertificateStore) error {
 		exists, err = store.OperationExists(ctx, workspace, key)
 		return err
 	})
@@ -209,14 +210,14 @@ func (s *Service) Maintain(ctx context.Context) error {
 	if err := s.reconcileConsumingArtifacts(ctx); err != nil {
 		return err
 	}
-	return s.withStore(ctx, func(_ database.Tx, store certificatestore.Store) error {
+	return s.withStore(ctx, func(_ *postgres.Tx, store postgres.CertificateStore) error {
 		return store.Maintain(ctx, s.now())
 	})
 }
 
 func (s *Service) Get(ctx context.Context, id uuid.UUID) (Certificate, error) {
 	var result certificatestore.Certificate
-	err := s.withStore(ctx, func(_ database.Tx, store certificatestore.Store) error {
+	err := s.withStore(ctx, func(_ *postgres.Tx, store postgres.CertificateStore) error {
 		var err error
 		result, err = store.Get(ctx, id)
 		return err
@@ -226,7 +227,7 @@ func (s *Service) Get(ctx context.Context, id uuid.UUID) (Certificate, error) {
 
 func (s *Service) ListNode(ctx context.Context, nodeID uuid.UUID) ([]Certificate, error) {
 	values := make([]Certificate, 0)
-	err := s.withStore(ctx, func(_ database.Tx, store certificatestore.Store) error {
+	err := s.withStore(ctx, func(_ *postgres.Tx, store postgres.CertificateStore) error {
 		rows, err := store.ListNode(ctx, nodeID)
 		if err != nil {
 			return err
@@ -241,7 +242,7 @@ func (s *Service) ListNode(ctx context.Context, nodeID uuid.UUID) ([]Certificate
 
 func (s *Service) GetByOperation(ctx context.Context, operationID uuid.UUID, replay bool) (Certificate, bool, error) {
 	var result certificatestore.Certificate
-	err := s.withStore(ctx, func(_ database.Tx, store certificatestore.Store) error {
+	err := s.withStore(ctx, func(_ *postgres.Tx, store postgres.CertificateStore) error {
 		var err error
 		result, err = store.GetByOperation(ctx, operationID)
 		return err
@@ -250,7 +251,7 @@ func (s *Service) GetByOperation(ctx context.Context, operationID uuid.UUID, rep
 }
 
 func (s *Service) Resource(ctx context.Context, id uuid.UUID) (workspaceID, nodeID uuid.UUID, err error) {
-	err = s.withStore(ctx, func(_ database.Tx, store certificatestore.Store) error {
+	err = s.withStore(ctx, func(_ *postgres.Tx, store postgres.CertificateStore) error {
 		workspaceID, nodeID, err = store.Resource(ctx, id)
 		return err
 	})

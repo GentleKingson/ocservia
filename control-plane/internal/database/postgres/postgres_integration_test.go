@@ -1,22 +1,24 @@
 //go:build integration
 
-package postgres
+package postgres_test
 
 import (
 	"context"
 	"errors"
-	"github.com/GentleKingson/ocservia/control-plane/internal/testutil"
 	"os"
 	"testing"
 	"time"
 
+	"github.com/GentleKingson/ocservia/control-plane/internal/testutil"
+
 	"github.com/GentleKingson/ocservia/control-plane/internal/database"
-	userstore "github.com/GentleKingson/ocservia/control-plane/internal/useroperations/store"
+	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
+	"github.com/GentleKingson/ocservia/control-plane/internal/telemetry"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-func testBackend(t *testing.T) *Backend {
+func testBackend(t *testing.T) *postgres.Backend {
 	t.Helper()
 	dsn := os.Getenv("OCSERV_TEST_DATABASE_URL")
 	if dsn == "" {
@@ -28,16 +30,16 @@ func testBackend(t *testing.T) *Backend {
 	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
 	testutil.NoError(t, err)
 	t.Cleanup(pool.Close)
-	return WrapPool(pool)
+	return postgres.WrapPool(pool)
 }
 
 func TestTransactionCancellationRollbackIntegration(t *testing.T) {
 	b := testBackend(t)
 	ctx := context.Background()
 	for isolation, want := range map[database.Isolation]string{database.DefaultIsolation: "", database.ReadCommitted: "read committed", database.RepeatableRead: "repeatable read", database.Serializable: "serializable"} {
-		err := database.Within(ctx, b, isolation, func(tx database.Tx) error {
+		err := postgres.Within(ctx, b, isolation, func(tx *postgres.Tx) error {
 			var level string
-			if err := tx.(*transaction).QueryRow(ctx, "SHOW transaction_isolation").Scan(&level); err != nil {
+			if err := tx.QueryRow(ctx, "SHOW transaction_isolation").Scan(&level); err != nil {
 				return err
 			}
 			if want != "" && level != want {
@@ -47,10 +49,10 @@ func TestTransactionCancellationRollbackIntegration(t *testing.T) {
 		})
 		testutil.NoError(t, err)
 	}
-	err := database.Within(ctx, b, database.ReadCommitted, func(tx database.Tx) error {
+	err := postgres.Within(ctx, b, database.ReadCommitted, func(tx *postgres.Tx) error {
 		cancelled, cancel := context.WithCancel(ctx)
 		cancel()
-		_, err := tx.(*transaction).Exec(cancelled, "SELECT 1")
+		_, err := tx.Exec(cancelled, "SELECT 1")
 		return err
 	})
 	if !errors.Is(err, context.Canceled) {
@@ -58,17 +60,17 @@ func TestTransactionCancellationRollbackIntegration(t *testing.T) {
 	}
 	deadline, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
 	defer cancel()
-	err = database.Within(deadline, b, database.ReadCommitted, func(tx database.Tx) error {
-		_, err := tx.(*transaction).Exec(deadline, "SELECT pg_sleep(5)")
+	err = postgres.Within(deadline, b, database.ReadCommitted, func(tx *postgres.Tx) error {
+		_, err := tx.Exec(deadline, "SELECT pg_sleep(5)")
 		return err
 	})
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("deadline: %v", err)
 	}
-	if err := b.pool.Ping(ctx); err != nil {
+	if err := b.Pool().Ping(ctx); err != nil {
 		t.Fatalf("pool after cleanup: %v", err)
 	}
-	tx, err := b.Begin(ctx, database.ReadCommitted)
+	tx, err := postgres.Begin(ctx, b, database.ReadCommitted)
 	testutil.NoError(t, err)
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatal(err)
@@ -92,8 +94,8 @@ func TestUsageCrossStoreTransactionIntegration(t *testing.T) {
 	}
 	for _, rollback := range []bool{true, false} {
 		sentinel := errors.New("business failure")
-		err := database.Within(ctx, b, database.ReadCommitted, func(tx database.Tx) error {
-			checkSessionQuota(t, tx.(*transaction))
+		err := postgres.Within(ctx, b, database.ReadCommitted, func(tx *postgres.Tx) error {
+			checkSessionQuota(t, tx)
 			if rollback {
 				return sentinel
 			}
@@ -112,18 +114,19 @@ func TestUsageCrossStoreTransactionIntegration(t *testing.T) {
 	}
 }
 
-func checkSessionQuota(t *testing.T, tx *transaction) {
+func checkSessionQuota(t *testing.T, tx *postgres.Tx) {
 	t.Helper()
 	ctx, node := context.Background(), uuid.New()
 	start := time.Date(2026, 1, 5, 0, 0, 1, 0, time.UTC)
-	s := userstore.UsageSample{SessionID: "17", Username: "alice", Instance: uuid.New(), StartEstimated: true, TXMissing: true, Connected: start, ObservedAt: start}
+	snap := telemetry.Snapshot{AgentInstance: uuid.New(), ObservedAt: start}
+	s := telemetry.Session{ID: "17", Username: "alice", StartEstimated: true, BytesOutMissing: true, ConnectedAt: start}
 	observe := func(rx, want int64) {
 		t.Helper()
-		s.RXBytes = rx
-		s.ObservedAt = s.ObservedAt.Add(time.Second)
-		testutil.NoError(t, userstore.RecordUsageTx(ctx, tx, node, []userstore.UsageSample{s, s}))
+		s.BytesIn = rx
+		snap.ObservedAt = snap.ObservedAt.Add(time.Second)
+		testutil.NoError(t, telemetry.RecordUsageTx(ctx, tx, node, snap, []telemetry.Session{s, s}))
 		_, err := tx.Exec(ctx, `INSERT INTO node_sessions(node_id,session_id,connected_at,start_estimated,bytes_in) VALUES($1,$2,$3,$4,$5)
-		 ON CONFLICT(node_id,session_id) DO UPDATE SET connected_at=EXCLUDED.connected_at,start_estimated=EXCLUDED.start_estimated,bytes_in=EXCLUDED.bytes_in`, node, s.SessionID, s.Connected, s.StartEstimated, rx)
+		 ON CONFLICT(node_id,session_id) DO UPDATE SET connected_at=EXCLUDED.connected_at,start_estimated=EXCLUDED.start_estimated,bytes_in=EXCLUDED.bytes_in`, node, s.ID, s.ConnectedAt, s.StartEstimated, rx)
 		testutil.NoError(t, err)
 		var got int64
 		var rxAt, txAt *time.Time
@@ -134,20 +137,20 @@ func checkSessionQuota(t *testing.T, tx *transaction) {
 	}
 	observe(100, 0) // Estimated start: baseline only.
 	observe(105, 5)
-	s.Instance, s.Connected = uuid.New(), s.ObservedAt.Add(time.Second)
-	s.RXMissing = true
+	snap.AgentInstance, s.ConnectedAt = uuid.New(), snap.ObservedAt.Add(time.Second)
+	s.BytesInMissing = true
 	observe(0, 5) // No measurement after restart; retain the previous baseline.
 	observe(0, 5)
-	s.RXMissing = false
+	s.BytesInMissing = false
 	observe(120, 20)
 	observe(0, 20) // A measured reset to zero is not a missing reading.
 	observe(7, 27)
 	s.StartEstimated = false
-	s.Connected, s.Generation = start.Truncate(time.Minute), "one"
+	s.ConnectedAt, s.Generation = start.Truncate(time.Minute), "one"
 	observe(9, 29) // Refining the start doesn't start a new epoch.
-	s.RXMissing = true
+	s.BytesInMissing = true
 	observe(0, 29)
-	s.RXMissing = false
+	s.BytesInMissing = false
 	observe(12, 32)
 	observe(3, 35) // A measured nonzero decrease is also a reset.
 	s.Generation = "two"

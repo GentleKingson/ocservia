@@ -2,10 +2,8 @@
 package store
 
 import (
-	"context"
 	"time"
 
-	"github.com/GentleKingson/ocservia/control-plane/internal/database"
 	"github.com/google/uuid"
 )
 
@@ -22,26 +20,20 @@ type Revision struct {
 }
 
 type Resource struct {
-	Kind, Name, NodeStatus                            string
-	DesiredEnabled, ObservedEnabled                   *bool
-	DesiredMembers, ObservedMembers                   []string
-	DesiredVersion, DesiredRevision, ObservedRevision *int64
-	OperationID                                       *uuid.UUID
-	OperationState, CommandState, PayloadType         *string
-	ObservedAt                                        *time.Time
-}
-
-type Store interface {
-	HasSealingKey(context.Context, uuid.UUID, uint32, string) (bool, error)
-	LockDesired(context.Context, uuid.UUID, string, bool) (int64, int64, error)
-	LastRevision(context.Context, uuid.UUID, string, string, int64) (Revision, error)
-	CountResources(context.Context, uuid.UUID, string, bool, time.Time) (int, error)
-	CountMemberships(context.Context, uuid.UUID, string, time.Time) (int, error)
-	WriteDesired(context.Context, Desired) error
-	SupersedePending(context.Context, uuid.UUID, string, string, string, int64, time.Time) (bool, error)
-	List(context.Context, uuid.UUID) ([]Resource, error)
-}
-
-func From(tx database.Tx) Store {
-	return database.Must[interface{ UserStateStore() Store }](tx).UserStateStore()
+	Kind             string     `json:"kind"`
+	Name             string     `json:"name"`
+	DesiredEnabled   *bool      `json:"desired_enabled,omitempty"`
+	ObservedEnabled  *bool      `json:"observed_enabled,omitempty"`
+	DesiredMembers   []string   `json:"desired_members,omitempty"`
+	ObservedMembers  []string   `json:"observed_members,omitempty"`
+	DesiredVersion   *int64     `json:"desired_version,omitempty"`
+	DesiredRevision  *int64     `json:"desired_revision,omitempty"`
+	ObservedRevision *int64     `json:"observed_revision,omitempty"`
+	OperationID      *uuid.UUID `json:"operation_id,omitempty"`
+	OperationState   *string    `json:"operation_state,omitempty"`
+	ObservedAt       *time.Time `json:"observed_at,omitempty"`
+	// These fields drive convergence and recovery, but are not API fields.
+	NodeStatus   string  `json:"-"`
+	CommandState *string `json:"-"`
+	PayloadType  *string `json:"-"`
 }

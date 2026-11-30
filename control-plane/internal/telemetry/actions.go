@@ -4,7 +4,7 @@ import (
 	"context"
 
 	"github.com/GentleKingson/ocservia/control-plane/internal/configprofile"
-	"github.com/GentleKingson/ocservia/control-plane/internal/enrollment/store"
+	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	"github.com/google/uuid"
 )
 
@@ -27,7 +27,7 @@ var actionCapabilities = map[string]string{
 	"service.reload":                 "ocserv.service.reload",
 }
 
-func nodeActions(ctx context.Context, enrollment store.EnrollmentStore, id uuid.UUID, status string) (map[string]ActionAvailability, error) {
+func nodeActions(ctx context.Context, enrollment postgres.EnrollmentStore, id uuid.UUID, status string) (map[string]ActionAvailability, error) {
 	available := status == "active" || status == "offline"
 	var approved map[string]bool
 	if available {

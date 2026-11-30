@@ -9,7 +9,7 @@ import (
 
 	agentv1 "github.com/GentleKingson/ocservia/control-plane/gen/proto/ocserv/platform/agent/v1"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database"
-	operationstore "github.com/GentleKingson/ocservia/control-plane/internal/operations/store"
+	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	"github.com/google/uuid"
 )
 
@@ -18,9 +18,9 @@ func (s *Service) Claim(ctx context.Context, workerID uuid.UUID, limit int, leas
 		return nil, ErrInvalidRequest
 	}
 	var claimed []Dispatch
-	err := database.WithinRetry(ctx, s.backend, database.ReadCommitted, func(tx database.Tx) error {
+	err := postgres.WithinRetry(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) error {
 		claimed = nil
-		available, err := operationstore.AvailableCommandSlots(ctx, tx, s.commandLimit)
+		available, err := availableCommandSlots(ctx, tx, s.commandLimit)
 		if err != nil {
 			return fmt.Errorf("reserve global dispatch capacity: %w", err)
 		}
@@ -28,7 +28,7 @@ func (s *Service) Claim(ctx context.Context, workerID uuid.UUID, limit int, leas
 			claimed = []Dispatch{}
 			return nil
 		}
-		store := operationstore.FromTransaction(tx)
+		store := tx.OperationStore()
 		at, err := tx.WallTime(ctx)
 		if err != nil {
 			return err
@@ -59,11 +59,11 @@ func (s *Service) Claim(ctx context.Context, workerID uuid.UUID, limit int, leas
 		// evidence is missing or expired, send nothing and let reaping resolve it.
 		check, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		if confirmed := database.Within(check, s.backend, database.ReadCommitted, func(tx database.Tx) error {
-			if err := operationstore.LockCommandAdmission(check, tx); err != nil {
+		if confirmed := postgres.Within(check, s.backend, database.ReadCommitted, func(tx *postgres.Tx) error {
+			if err := tx.CommandLimitStore().LockAdmission(check); err != nil {
 				return err
 			}
-			store := operationstore.FromTransaction(tx)
+			store := tx.OperationStore()
 			for _, d := range claimed {
 				if err := store.LockDispatchOutbox(check, d); err != nil {
 					return err
@@ -107,17 +107,17 @@ func (s *Service) MarkFailed(ctx context.Context, dispatch Dispatch, cause error
 	return s.markFailed(ctx, dispatch, message)
 }
 
-func (s *Service) withinDispatchTx(ctx context.Context, fn func(database.Tx, operationstore.Store) error) error {
-	return database.WithinRetry(ctx, s.backend, database.ReadCommitted, func(tx database.Tx) error {
-		if err := operationstore.LockCommandAdmission(ctx, tx); err != nil {
+func (s *Service) withinDispatchTx(ctx context.Context, fn func(*postgres.Tx, postgres.OperationStore) error) error {
+	return postgres.WithinRetry(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) error {
+		if err := tx.CommandLimitStore().LockAdmission(ctx); err != nil {
 			return fmt.Errorf("serialize dispatch completion: %w", err)
 		}
-		return fn(tx, operationstore.FromTransaction(tx))
+		return fn(tx, tx.OperationStore())
 	})
 }
 
 func (s *Service) markFailed(ctx context.Context, d Dispatch, message string) error {
-	return s.withinDispatchTx(ctx, func(tx database.Tx, store operationstore.Store) error {
+	return s.withinDispatchTx(ctx, func(tx *postgres.Tx, store postgres.OperationStore) error {
 		if err := store.LockDispatchOutbox(ctx, d); err != nil {
 			return err
 		}
@@ -137,7 +137,7 @@ func (s *Service) markFailed(ctx context.Context, d Dispatch, message string) er
 }
 
 func (s *Service) markSent(ctx context.Context, d Dispatch, envelope *agentv1.CommandEnvelope) error {
-	err := s.withinDispatchTx(ctx, func(tx database.Tx, store operationstore.Store) error {
+	err := s.withinDispatchTx(ctx, func(tx *postgres.Tx, store postgres.OperationStore) error {
 		// Take this lock in its own statement, so the following read observes a
 		// result transaction that committed while this statement was waiting.
 		if err := store.LockDispatchOutbox(ctx, d); err != nil {
@@ -194,8 +194,8 @@ func (s *Service) markSent(ctx context.Context, d Dispatch, envelope *agentv1.Co
 	if errors.Is(err, database.ErrCommitUnknown) {
 		check, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		if confirmed := database.Within(check, s.backend, database.ReadCommitted, func(tx database.Tx) error {
-			status, err := operationstore.FromTransaction(tx).CompletedDispatch(check, d)
+		if confirmed := postgres.Within(check, s.backend, database.ReadCommitted, func(tx *postgres.Tx) error {
+			status, err := tx.OperationStore().CompletedDispatch(check, d)
 			if err != nil {
 				return err
 			}
@@ -230,8 +230,8 @@ func (s *Service) WorkspaceMetrics(ctx context.Context, workspaceID uuid.UUID) (
 }
 
 func (s *Service) queueMetrics(ctx context.Context, workspaceID uuid.UUID, all bool) (m QueueMetrics, err error) {
-	err = database.Within(ctx, s.backend, database.ReadCommitted, func(tx database.Tx) error {
-		m, err = operationstore.FromTransaction(tx).QueueMetrics(ctx, workspaceID, all)
+	err = postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) error {
+		m, err = tx.OperationStore().QueueMetrics(ctx, workspaceID, all)
 		return err
 	})
 	return

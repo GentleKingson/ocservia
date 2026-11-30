@@ -13,6 +13,7 @@ import (
 	"github.com/GentleKingson/ocservia/control-plane/internal/audit"
 	"github.com/GentleKingson/ocservia/control-plane/internal/commandauth"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database"
+	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	"github.com/GentleKingson/ocservia/control-plane/internal/operations"
 	"github.com/GentleKingson/ocservia/control-plane/internal/privdattestation"
 	resultstore "github.com/GentleKingson/ocservia/control-plane/internal/transportevents/store"
@@ -22,7 +23,7 @@ import (
 
 // IngestCommandResult verifies and applies one result inside the ingress
 // transaction. The caller owns node trust, the event row and commit/rollback.
-func IngestCommandResult(ctx context.Context, tx database.Tx, eventID, nodeID uuid.UUID, payload []byte, occurredAt, observedAt time.Time, signer *commandauth.Signer) error {
+func IngestCommandResult(ctx context.Context, tx *postgres.Tx, eventID, nodeID uuid.UUID, payload []byte, occurredAt, observedAt time.Time, signer *commandauth.Signer) error {
 	var result agentv1.CommandResult
 	if err := proto.Unmarshal(payload, &result); err != nil {
 		return invalidCommandResult("structured Agent command result protobuf is invalid")
@@ -60,7 +61,7 @@ func IngestCommandResult(ctx context.Context, tx database.Tx, eventID, nodeID uu
 	default:
 		return invalidCommandResult("command result state is invalid")
 	}
-	store := resultstore.Results(tx)
+	store := tx.CommandResultStore()
 	at := observedAt.UTC()
 	completed := completedTime.UTC()
 	stored, err := store.LoadCommand(ctx, commandID, nodeID)
@@ -224,7 +225,7 @@ func IngestCommandResult(ctx context.Context, tx database.Tx, eventID, nodeID uu
 	return nil
 }
 
-func scheduleCommandRecovery(ctx context.Context, store resultstore.ResultStore, commandID uuid.UUID, command resultstore.ResultCommand, envelope *agentv1.CommandEnvelope, reason string, receiptFailed bool, observedAt time.Time, signer *commandauth.Signer) error {
+func scheduleCommandRecovery(ctx context.Context, store postgres.CommandResultStore, commandID uuid.UUID, command resultstore.ResultCommand, envelope *agentv1.CommandEnvelope, reason string, receiptFailed bool, observedAt time.Time, signer *commandauth.Signer) error {
 	var mode agentv1.CommandDeliveryMode
 	switch reason {
 	case "effect_absent":

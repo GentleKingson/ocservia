@@ -9,6 +9,7 @@ import (
 
 	agentv1 "github.com/GentleKingson/ocservia/control-plane/gen/proto/ocserv/platform/agent/v1"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database"
+	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -25,12 +26,12 @@ func (p Policy) Validate() error {
 }
 
 type Service struct {
-	backend database.Backend
+	backend postgres.Database
 	policy  Policy
 	now     func() time.Time
 }
 
-func New(backend database.Backend, policy Policy) (*Service, error) {
+func New(backend postgres.Database, policy Policy) (*Service, error) {
 	if err := policy.Validate(); err != nil {
 		return nil, err
 	}
@@ -42,8 +43,8 @@ func New(backend database.Backend, policy Policy) (*Service, error) {
 func (s *Service) RunOnce(ctx context.Context) error {
 	now := s.now().UTC().Truncate(time.Microsecond)
 	cutoff := now.Add(-time.Duration(s.policy.CommandDays) * 24 * time.Hour)
-	err := database.Within(ctx, s.backend, database.ReadCommitted, func(tx database.Tx) error {
-		store := database.Must[interface{ HistoryRetentionStore() Store }](tx).HistoryRetentionStore()
+	err := postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) error {
+		store := tx.HistoryRetentionStore()
 		ids, err := store.Candidates(ctx, cutoff)
 		if err != nil {
 			return err
@@ -70,11 +71,11 @@ func (s *Service) RunOnce(ctx context.Context) error {
 		return err
 	}
 	retiredCutoff := now.Add(-time.Duration(s.policy.RetiredNodeDays) * 24 * time.Hour)
-	return database.Within(ctx, s.backend, database.ReadCommitted, func(tx database.Tx) error {
-		return database.Must[interface{ HistoryRetentionStore() Store }](tx).HistoryRetentionStore().CompactRetired(ctx, retiredCutoff)
+	return postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) error {
+		return tx.HistoryRetentionStore().CompactRetired(ctx, retiredCutoff)
 	})
 }
-func compactEnvelope(command Command, now time.Time) ([]byte, error) {
+func compactEnvelope(command postgres.RetainedCommand, now time.Time) ([]byte, error) {
 	var envelope agentv1.CommandEnvelope
 	if err := proto.Unmarshal(command.Envelope, &envelope); err != nil {
 		return nil, err

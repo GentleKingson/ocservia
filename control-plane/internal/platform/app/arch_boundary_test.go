@@ -13,7 +13,7 @@ import (
 // TestArchitectureImportBoundaries enforces the compile-time dependency rules
 // documented in docs/architecture.md:
 //   - Domain and HTTP packages never import assembly (internal/platform/app).
-//   - Business packages stay decoupled from SQL drivers (database/postgres, pgx).
+//   - Business packages use PostgreSQL stores, not pgx or pool assembly directly.
 //   - No Go package imports Iroh.
 func TestArchitectureImportBoundaries(t *testing.T) {
 	moduleRoot, err := filepath.Abs(filepath.Join("..", "..", ".."))
@@ -49,8 +49,7 @@ func TestArchitectureImportBoundaries(t *testing.T) {
 			if imp == appPkg && !strings.HasPrefix(rel, "cmd/") && rel != "internal/platform/app" {
 				t.Errorf("%s must not import assembly package %s", rel, appPkg)
 			}
-			isDriverImport := imp == modulePrefix+"internal/database/postgres" ||
-				strings.HasPrefix(imp, "github.com/jackc/pgx/")
+			isDriverImport := strings.HasPrefix(imp, "github.com/jackc/pgx/")
 			allowedDriverConsumer := strings.HasPrefix(rel, "cmd/") ||
 				rel == "internal/platform/app" ||
 				rel == "internal/database/postgres" ||

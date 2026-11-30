@@ -10,7 +10,7 @@ import (
 	"github.com/google/uuid"
 )
 
-func (s operationStore) DispatchCandidates(ctx context.Context, limit, available int, at time.Time) ([]operationstore.Dispatch, error) {
+func (s OperationStore) DispatchCandidates(ctx context.Context, limit, available int, at time.Time) ([]operationstore.Dispatch, error) {
 	return collectRows(ctx, s.store, `WITH ranked AS (
 		SELECT outbox.id AS outbox_id,command.id AS command_id,command.state,outbox.available_at,
 		row_number() OVER(PARTITION BY command.node_id ORDER BY CASE WHEN command.state='unknown' THEN 0 ELSE 1 END,outbox.available_at,outbox.id) AS node_rank
@@ -40,7 +40,7 @@ func (s operationStore) DispatchCandidates(ctx context.Context, limit, available
 	}, limit, available, at, operationstore.ReconciliationAttemptLimit)
 }
 
-func (s operationStore) ClaimDispatch(ctx context.Context, d operationstore.Dispatch, worker uuid.UUID, until, at time.Time) (bool, error) {
+func (s OperationStore) ClaimDispatch(ctx context.Context, d operationstore.Dispatch, worker uuid.UUID, until, at time.Time) (bool, error) {
 	n, err := s.Exec(ctx, `INSERT INTO node_command_leases(node_id,command_id,lease_token,worker_id,leased_until,created_at)
 		VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(node_id) DO NOTHING`, d.NodeID, d.CommandID, d.LeaseToken, worker, until, at)
 	if err != nil || n == 0 {
@@ -55,12 +55,12 @@ func (s operationStore) ClaimDispatch(ctx context.Context, d operationstore.Disp
 	return err == nil, err
 }
 
-func (s operationStore) LockDispatchOutbox(ctx context.Context, d operationstore.Dispatch) error {
+func (s OperationStore) LockDispatchOutbox(ctx context.Context, d operationstore.Dispatch) error {
 	var id uuid.UUID
 	return s.QueryRow(ctx, `SELECT /* mark_sent_outbox_lock */ id FROM outbox_events WHERE id=$1 AND command_id=$2 FOR UPDATE`, d.OutboxID, d.CommandID).Scan(&id)
 }
 
-func (s operationStore) DispatchStatus(ctx context.Context, d operationstore.Dispatch) (v operationstore.DispatchStatus, err error) {
+func (s OperationStore) DispatchStatus(ctx context.Context, d operationstore.Dispatch) (v operationstore.DispatchStatus, err error) {
 	err = s.QueryRow(ctx, `SELECT lease.leased_until>clock_timestamp(),
 		attempt.state='sending' AND attempt.finished_at IS NULL AND attempt.worker_id=lease.worker_id AND attempt.attempt_number=outbox.attempts,
 		COALESCE(outbox.locked_by=lease.worker_id AND outbox.locked_until>clock_timestamp(),false),
@@ -75,7 +75,7 @@ func (s operationStore) DispatchStatus(ctx context.Context, d operationstore.Dis
 	return
 }
 
-func (s operationStore) CompletedDispatch(ctx context.Context, d operationstore.Dispatch) (v operationstore.DispatchStatus, err error) {
+func (s OperationStore) CompletedDispatch(ctx context.Context, d operationstore.Dispatch) (v operationstore.DispatchStatus, err error) {
 	err = s.QueryRow(ctx, `SELECT command.state,command.envelope,
 		EXISTS(SELECT 1 FROM agent_command_results AS result WHERE result.command_id=command.id AND result.created_at>=attempt.started_at)
 		FROM outbox_events AS outbox JOIN commands AS command ON command.id=outbox.command_id
@@ -88,7 +88,7 @@ func (s operationStore) CompletedDispatch(ctx context.Context, d operationstore.
 	return
 }
 
-func (s operationStore) PublishDispatch(ctx context.Context, d operationstore.Dispatch, at time.Time) error {
+func (s OperationStore) PublishDispatch(ctx context.Context, d operationstore.Dispatch, at time.Time) error {
 	n, err := s.Exec(ctx, `UPDATE outbox_events SET published_at=$3,locked_by=NULL,locked_until=NULL,last_error=NULL
 		WHERE id=$1 AND locked_by=(SELECT worker_id FROM node_command_leases WHERE lease_token=$2)`, d.OutboxID, d.LeaseToken, at)
 	if err == nil && n != 1 {
@@ -97,7 +97,7 @@ func (s operationStore) PublishDispatch(ctx context.Context, d operationstore.Di
 	return err
 }
 
-func (s operationStore) RecordDispatched(ctx context.Context, d operationstore.Dispatch, unknown bool, at time.Time) error {
+func (s OperationStore) RecordDispatched(ctx context.Context, d operationstore.Dispatch, unknown bool, at time.Time) error {
 	if unknown {
 		_, err := s.Exec(ctx, `UPDATE commands SET updated_at=$2 WHERE id=$1 AND state='unknown'`, d.CommandID, at)
 		return err
@@ -119,7 +119,7 @@ func (s operationStore) RecordDispatched(ctx context.Context, d operationstore.D
 	return err
 }
 
-func (s operationStore) CloseDispatch(ctx context.Context, d operationstore.Dispatch, at time.Time) error {
+func (s OperationStore) CloseDispatch(ctx context.Context, d operationstore.Dispatch, at time.Time) error {
 	n, err := s.Exec(ctx, `UPDATE command_attempts SET state='sent',finished_at=$4 WHERE id=$1 AND command_id=$2 AND outbox_event_id=$3 AND state='sending'`, d.AttemptID, d.CommandID, d.OutboxID, at)
 	if err != nil {
 		return err
@@ -134,7 +134,7 @@ func (s operationStore) CloseDispatch(ctx context.Context, d operationstore.Disp
 	return err
 }
 
-func (s operationStore) FailDispatch(ctx context.Context, d operationstore.Dispatch, message string, at time.Time) error {
+func (s OperationStore) FailDispatch(ctx context.Context, d operationstore.Dispatch, message string, at time.Time) error {
 	var valid bool
 	if err := s.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM node_command_leases WHERE node_id=$1 AND command_id=$2 AND lease_token=$3 AND leased_until>$4)`, d.NodeID, d.CommandID, d.LeaseToken, at).Scan(&valid); err != nil {
 		return err
@@ -157,11 +157,11 @@ func (s operationStore) FailDispatch(ctx context.Context, d operationstore.Dispa
 	return err
 }
 
-func (s operationStore) RecoveryClock(ctx context.Context) (time.Time, error) {
+func (s OperationStore) RecoveryClock(ctx context.Context) (time.Time, error) {
 	return wallTime(ctx, s.store)
 }
 
-func (s operationStore) ExpiredApplyCommands(ctx context.Context) ([]operationstore.RecoveryCommand, error) {
+func (s OperationStore) ExpiredApplyCommands(ctx context.Context) ([]operationstore.RecoveryCommand, error) {
 	ids, err := collectColumn[uuid.UUID](ctx, s.store, `SELECT c.id FROM outbox_events o JOIN commands c ON c.id=o.command_id
 		JOIN config_apply_operations a ON a.operation_id=c.operation_id
 		WHERE c.state IN ('dispatched','accepted','running') AND a.state IN ('dispatched','accepted','running') AND c.expires_at<=now()
@@ -195,11 +195,11 @@ const reapingSendingFrom = ` FROM commands c JOIN operations p ON p.id=c.operati
 	AND NOT(c.payload_type='agent_upgrade' AND EXISTS(SELECT 1 FROM agent_command_results r WHERE r.command_id=c.id AND r.state='succeeded' AND r.receipt_verification_status='verified'))
 	AND o.published_at IS NULL AND o.locked_by=l.worker_id`
 
-func (s operationStore) ExpiredSendingCommands(ctx context.Context, limit int) ([]uuid.UUID, error) {
+func (s OperationStore) ExpiredSendingCommands(ctx context.Context, limit int) ([]uuid.UUID, error) {
 	return collectColumn[uuid.UUID](ctx, s.store, `SELECT c.id`+reapingSendingFrom+` ORDER BY l.leased_until,c.id LIMIT $1 FOR UPDATE OF o SKIP LOCKED`, limit)
 }
 
-func (s operationStore) LockExpiredSendingCommand(ctx context.Context, id uuid.UUID) (v operationstore.RecoveryCommand, err error) {
+func (s OperationStore) LockExpiredSendingCommand(ctx context.Context, id uuid.UUID) (v operationstore.RecoveryCommand, err error) {
 	v.CommandID = id
 	err = s.QueryRow(ctx, `SELECT c.operation_id,c.node_id,c.envelope,o.id,a.id,c.state,p.state,o.attempts,c.expires_at,LEAST($2,COALESCE(o.receipt_recovery_attempt_limit,$2))`+reapingSendingFrom+` AND c.id=$1 FOR UPDATE OF c,p`,
 		id, operationstore.ReconciliationAttemptLimit).
@@ -214,11 +214,11 @@ const reapingSentFrom = ` FROM commands c JOIN operations p ON p.id=c.operation_
 	AND o.published_at IS NOT NULL AND o.locked_by IS NULL AND a.state='sent' AND a.attempt_number=o.attempts
 	AND NOT EXISTS(SELECT 1 FROM node_command_leases l WHERE l.command_id=c.id)`
 
-func (s operationStore) StaleSentCommands(ctx context.Context, timeout time.Duration, limit int) ([]uuid.UUID, error) {
+func (s OperationStore) StaleSentCommands(ctx context.Context, timeout time.Duration, limit int) ([]uuid.UUID, error) {
 	return collectColumn[uuid.UUID](ctx, s.store, `SELECT c.id`+reapingSentFrom+` AND a.finished_at<=clock_timestamp()-$1::interval ORDER BY a.finished_at,c.id LIMIT $2 FOR UPDATE OF o SKIP LOCKED`, timeout.String(), limit)
 }
 
-func (s operationStore) LockStaleSentCommand(ctx context.Context, id uuid.UUID, timeout time.Duration) (v operationstore.RecoveryCommand, err error) {
+func (s OperationStore) LockStaleSentCommand(ctx context.Context, id uuid.UUID, timeout time.Duration) (v operationstore.RecoveryCommand, err error) {
 	v.CommandID = id
 	err = s.QueryRow(ctx, `SELECT c.operation_id,c.node_id,c.envelope,o.id,o.attempts,c.expires_at,LEAST($3,COALESCE(o.receipt_recovery_attempt_limit,$3))`+reapingSentFrom+`
 		AND c.id=$1 AND a.finished_at<=clock_timestamp()-$2::interval FOR UPDATE OF c,p`, id, timeout.String(), operationstore.ReconciliationAttemptLimit).
@@ -226,7 +226,7 @@ func (s operationStore) LockStaleSentCommand(ctx context.Context, id uuid.UUID, 
 	return
 }
 
-func (s operationStore) StaleReconciliations(ctx context.Context, maxAttempts int, timeout time.Duration, limit int) ([]operationstore.RecoveryCommand, error) {
+func (s OperationStore) StaleReconciliations(ctx context.Context, maxAttempts int, timeout time.Duration, limit int) ([]operationstore.RecoveryCommand, error) {
 	return collectRows(ctx, s.store, `SELECT c.id,c.operation_id,c.node_id,c.envelope,o.id FROM commands c
 		JOIN operations p ON p.id=c.operation_id JOIN outbox_events o ON o.command_id=c.id
 		JOIN LATERAL(SELECT state,started_at,finished_at FROM command_attempts WHERE command_id=c.id ORDER BY attempt_number DESC LIMIT 1) a ON true
@@ -240,13 +240,13 @@ func (s operationStore) StaleReconciliations(ctx context.Context, maxAttempts in
 	}, maxAttempts, timeout.String(), limit)
 }
 
-func (s operationStore) DeleteExpiredLeases(ctx context.Context) error {
+func (s OperationStore) DeleteExpiredLeases(ctx context.Context) error {
 	_, err := s.Exec(ctx, `DELETE FROM node_command_leases l WHERE l.leased_until<=now()
 		AND NOT EXISTS(SELECT 1 FROM command_attempts a WHERE a.command_id=l.command_id AND a.state='sending')`)
 	return err
 }
 
-func (s operationStore) ReconcileExpiredApply(ctx context.Context, v operationstore.RecoveryUpdate) error {
+func (s OperationStore) ReconcileExpiredApply(ctx context.Context, v operationstore.RecoveryUpdate) error {
 	if _, err := s.Exec(ctx, `UPDATE commands SET state='unknown',envelope=$2,expires_at=$3,updated_at=$4 WHERE id=$1 AND state IN ('dispatched','accepted','running')`, v.Command.CommandID, v.Envelope, v.ExpiresAt, v.At); err != nil {
 		return err
 	}
@@ -264,7 +264,7 @@ func (s operationStore) ReconcileExpiredApply(ctx context.Context, v operationst
 	return s.recoveryEvent(ctx, v.Command.OperationID, v.At)
 }
 
-func (s operationStore) recoveryEvent(ctx context.Context, operation uuid.UUID, at time.Time) error {
+func (s OperationStore) recoveryEvent(ctx context.Context, operation uuid.UUID, at time.Time) error {
 	id, err := uuid.NewV7()
 	if err != nil {
 		return err
@@ -273,7 +273,7 @@ func (s operationStore) recoveryEvent(ctx context.Context, operation uuid.UUID, 
 	return err
 }
 
-func (s operationStore) ReconcileExpiredSending(ctx context.Context, v operationstore.RecoveryUpdate) (bool, error) {
+func (s OperationStore) ReconcileExpiredSending(ctx context.Context, v operationstore.RecoveryUpdate) (bool, error) {
 	c := v.Command
 	n, err := s.Exec(ctx, `UPDATE command_attempts SET state='unknown',finished_at=$2,error_code='lease_expired_outcome_unknown' WHERE id=$1 AND state='sending' AND finished_at IS NULL`, c.AttemptID, v.At)
 	if err != nil || n != 1 {
@@ -320,7 +320,7 @@ func (s operationStore) ReconcileExpiredSending(ctx context.Context, v operation
 	return true, nil
 }
 
-func (s operationStore) ReconcileMissingResult(ctx context.Context, v operationstore.RecoveryUpdate) (bool, error) {
+func (s OperationStore) ReconcileMissingResult(ctx context.Context, v operationstore.RecoveryUpdate) (bool, error) {
 	c := v.Command
 	n, err := s.Exec(ctx, `UPDATE commands SET state='unknown',envelope=$2,expires_at=$3,updated_at=$4 WHERE id=$1 AND state IN ('dispatched','accepted','running')`, c.CommandID, v.Envelope, v.ExpiresAt, v.At)
 	if err != nil || n != 1 {
@@ -347,7 +347,7 @@ func (s operationStore) ReconcileMissingResult(ctx context.Context, v operations
 	return true, s.recoveryEvent(ctx, c.OperationID, v.At)
 }
 
-func (s operationStore) ContinueReconciliation(ctx context.Context, v operationstore.RecoveryUpdate) (bool, error) {
+func (s OperationStore) ContinueReconciliation(ctx context.Context, v operationstore.RecoveryUpdate) (bool, error) {
 	n, err := s.Exec(ctx, `UPDATE commands SET envelope=$2,updated_at=$3 WHERE id=$1 AND state='unknown'`, v.Command.CommandID, v.Envelope, v.At)
 	if err != nil || n != 1 {
 		return false, err
@@ -362,11 +362,11 @@ func (s operationStore) ContinueReconciliation(ctx context.Context, v operations
 	return true, nil
 }
 
-func (s operationStore) ReconnectAuthority(ctx context.Context, node, connection uuid.UUID, epoch int64) error {
+func (s OperationStore) ReconnectAuthority(ctx context.Context, node, connection uuid.UUID, epoch int64) error {
 	return assertConnectionOwner(ctx, s.store, node[:], connection[:], epoch)
 }
 
-func (s operationStore) AmbiguousDispatches(ctx context.Context, node uuid.UUID, limit int) ([]uuid.UUID, error) {
+func (s OperationStore) AmbiguousDispatches(ctx context.Context, node uuid.UUID, limit int) ([]uuid.UUID, error) {
 	return collectColumn[uuid.UUID](ctx, s.store, `SELECT command.id FROM commands AS command JOIN operations AS operation ON operation.id=command.operation_id
 		JOIN outbox_events AS outbox ON outbox.command_id=command.id
 		WHERE command.node_id=$1 AND command.state IN ('dispatched','accepted','running','unknown')
@@ -378,7 +378,7 @@ func (s operationStore) AmbiguousDispatches(ctx context.Context, node uuid.UUID,
 		ORDER BY command.created_at,command.id LIMIT $2 FOR UPDATE OF outbox SKIP LOCKED`, node, limit, operationstore.ReconciliationAttemptLimit)
 }
 
-func (s operationStore) LockAmbiguousDispatch(ctx context.Context, command, node uuid.UUID) (v operationstore.AmbiguousDispatch, err error) {
+func (s OperationStore) LockAmbiguousDispatch(ctx context.Context, command, node uuid.UUID) (v operationstore.AmbiguousDispatch, err error) {
 	err = s.QueryRow(ctx, `SELECT command.operation_id,command.envelope,command.expires_at FROM commands AS command
 		JOIN operations AS operation ON operation.id=command.operation_id JOIN outbox_events AS outbox ON outbox.command_id=command.id
 		WHERE command.id=$1 AND command.node_id=$2 AND command.state IN ('dispatched','accepted','running','unknown')
@@ -391,13 +391,13 @@ func (s operationStore) LockAmbiguousDispatch(ctx context.Context, command, node
 	return
 }
 
-func (s operationStore) UpgradeSchedulingAcked(ctx context.Context, operation uuid.UUID) (acked bool, err error) {
+func (s OperationStore) UpgradeSchedulingAcked(ctx context.Context, operation uuid.UUID) (acked bool, err error) {
 	err = s.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM commands AS command JOIN agent_command_results AS result ON result.command_id=command.id
 		WHERE command.operation_id=$1 AND command.payload_type='agent_upgrade' AND result.state='succeeded' AND result.receipt_verification_status='verified')`, operation).Scan(&acked)
 	return
 }
 
-func (s operationStore) MarkRecoveryProjection(ctx context.Context, v operationstore.RecoveryProjection) error {
+func (s OperationStore) MarkRecoveryProjection(ctx context.Context, v operationstore.RecoveryProjection) error {
 	if v.ConfigApply {
 		if _, err := s.Exec(ctx, `UPDATE config_apply_operations SET state='unknown',updated_at=$2 WHERE operation_id=$1 AND state IN ('queued','dispatched','accepted','running','unknown')`, v.OperationID, v.At); err != nil {
 			return err
@@ -416,7 +416,7 @@ func (s operationStore) MarkRecoveryProjection(ctx context.Context, v operations
 	return nil
 }
 
-func (s operationStore) ScheduleReconnectRecovery(ctx context.Context, command, operation uuid.UUID, payload []byte, expires, at time.Time) error {
+func (s OperationStore) ScheduleReconnectRecovery(ctx context.Context, command, operation uuid.UUID, payload []byte, expires, at time.Time) error {
 	n, err := s.Exec(ctx, `UPDATE commands SET state='unknown',envelope=$2,expires_at=$3,updated_at=$4 WHERE id=$1 AND state IN ('dispatched','accepted','running','unknown')`, command, payload, expires, at)
 	if err != nil {
 		return err

@@ -1,10 +1,8 @@
 package store
 
 import (
-	"context"
 	"time"
 
-	"github.com/GentleKingson/ocservia/control-plane/internal/database"
 	"github.com/google/uuid"
 )
 
@@ -33,23 +31,4 @@ type PendingConsumption struct {
 	Grant, Digest        []byte
 	Size                 int64
 	ExpiresAt            time.Time
-}
-type ArtifactStore interface {
-	Resource(context.Context, uuid.UUID) (uuid.UUID, uuid.UUID, error)
-	LockCapacity(context.Context) error
-	Active(context.Context) (int, error)
-	Eligible(context.Context, uuid.UUID, []byte) (Eligible, error)
-	Lease(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, time.Time) error
-	StartConsumption(context.Context, Consumption) (bool, error)
-	ExactReplay(context.Context, Consumption) (bool, error)
-	Finalize(context.Context, uuid.UUID, uuid.UUID) (Finalized, error)
-	State(context.Context, uuid.UUID, uuid.UUID) (string, error)
-	Abort(context.Context, uuid.UUID, uuid.UUID) error
-	PendingConsumptions(context.Context) ([]PendingConsumption, error)
-	FailConsumption(context.Context, uuid.UUID, uuid.UUID, []byte) error
-	ResetConsumption(context.Context, uuid.UUID, uuid.UUID, bool) error
-}
-
-func ArtifactFromTransaction(tx database.Tx) ArtifactStore {
-	return database.Must[interface{ ArtifactStore() ArtifactStore }](tx).ArtifactStore()
 }

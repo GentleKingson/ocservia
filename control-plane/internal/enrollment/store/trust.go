@@ -1,11 +1,9 @@
 package store
 
 import (
-	"context"
 	"errors"
 	"time"
 
-	"github.com/GentleKingson/ocservia/control-plane/internal/database"
 	"github.com/google/uuid"
 )
 
@@ -31,17 +29,3 @@ type TrustJob struct {
 // RecordSynchronized settles only the exact queued intent (node, endpoint,
 // state, revision and reason) whose fenced mutations a caller already
 // completed; closed records the close only when one is required.
-type TrustStore interface {
-	Enqueue(context.Context, TrustJob, time.Time) error
-	Claim(context.Context, uuid.UUID) (TrustJob, error)
-	Renew(context.Context, TrustJob, uuid.UUID) (bool, error)
-	MarkUpdateApplied(context.Context, TrustJob, uuid.UUID) (bool, error)
-	MarkCloseApplied(context.Context, TrustJob, uuid.UUID) (bool, error)
-	UnlockComplete(context.Context, TrustJob, uuid.UUID) error
-	Release(context.Context, TrustJob, uuid.UUID, time.Duration, string) error
-	RecordSynchronized(context.Context, TrustJob, bool) (bool, error)
-}
-
-func Trust(tx database.Tx) TrustStore {
-	return database.Must[interface{ TrustConvergenceStore() TrustStore }](tx).TrustConvergenceStore()
-}

@@ -9,7 +9,9 @@ import (
 	"net"
 	"time"
 
+	"github.com/GentleKingson/ocservia/control-plane/internal/authstore"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -25,7 +27,21 @@ type Backend struct {
 	store
 	pool *pgxpool.Pool
 }
-type transaction struct {
+
+// Database is the PostgreSQL pool boundary. Tests can wrap BeginTx to exercise
+// transaction failures without replacing individual stores.
+type Database interface {
+	BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error)
+	CheckReadiness(context.Context) error
+	PoolStats() database.PoolStats
+	AuditStore() AuditStore
+	HasLocalCredential(context.Context, uuid.UUID) (bool, error)
+	ReadLocalCredential(context.Context, string) (authstore.Credential, error)
+}
+
+// Tx is the single transaction shared by all stores in a business operation.
+// The transaction owner alone decides when to commit or roll it back.
+type Tx struct {
 	store
 	tx pgx.Tx
 }
@@ -34,7 +50,11 @@ func WrapPool(pool *pgxpool.Pool) *Backend { return &Backend{store{pool}, pool} 
 
 func (b *Backend) Pool() *pgxpool.Pool { return b.pool }
 
-func (b *Backend) Begin(ctx context.Context, isolation database.Isolation) (database.Tx, error) {
+func (b *Backend) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
+	return b.pool.BeginTx(ctx, options)
+}
+
+func Begin(ctx context.Context, db Database, isolation database.Isolation) (*Tx, error) {
 	var level pgx.TxIsoLevel
 	switch isolation {
 	case database.DefaultIsolation:
@@ -47,11 +67,11 @@ func (b *Backend) Begin(ctx context.Context, isolation database.Isolation) (data
 	default:
 		return nil, database.ErrUnsupported
 	}
-	tx, err := b.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: level})
+	tx, err := db.BeginTx(ctx, pgx.TxOptions{IsoLevel: level})
 	if err != nil {
 		return nil, classify(err)
 	}
-	return &transaction{store{tx}, tx}, nil
+	return &Tx{store{tx}, tx}, nil
 }
 
 func (s store) Exec(ctx context.Context, sql string, args ...any) (int64, error) {
@@ -121,8 +141,8 @@ func wallTime(ctx context.Context, s store) (at time.Time, err error) {
 	return at.UTC(), err
 }
 
-func (t *transaction) Commit(ctx context.Context) error   { return classify(t.tx.Commit(ctx)) }
-func (t *transaction) Rollback(ctx context.Context) error { return classify(t.tx.Rollback(ctx)) }
+func (t *Tx) Commit(ctx context.Context) error   { return classify(t.tx.Commit(ctx)) }
+func (t *Tx) Rollback(ctx context.Context) error { return classify(t.tx.Rollback(ctx)) }
 
 // Keep the original error chain for existing callers during migration. New
 // business code uses errors.Is with database sentinels, never SQLSTATE/pgconn.
@@ -174,10 +194,11 @@ func classify(err error) error {
 	return errors.Join(kind, err)
 }
 
-var _ database.Backend = (*Backend)(nil)
-var _ database.Tx = (*transaction)(nil)
+var _ Database = (*Backend)(nil)
 
-func (t *transaction) WallTime(ctx context.Context) (time.Time, error) {
+// WallTime must be read after acquiring authority locks; transaction time
+// can predate a lock wait and must not authorize an expired lease's renewal.
+func (t *Tx) WallTime(ctx context.Context) (time.Time, error) {
 	return wallTime(ctx, t.store)
 }
 

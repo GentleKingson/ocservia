@@ -6,8 +6,8 @@ import (
 	"fmt"
 
 	"github.com/GentleKingson/ocservia/control-plane/internal/database"
+	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	"github.com/GentleKingson/ocservia/control-plane/internal/transportclient"
-	eventstore "github.com/GentleKingson/ocservia/control-plane/internal/transportevents/store"
 	"github.com/google/uuid"
 )
 
@@ -24,8 +24,8 @@ func (s *Service) ListEventsInWorkspace(ctx context.Context, workspace, after uu
 		return nil, false, errors.New("event order must be asc or desc")
 	}
 	var events []Event
-	err := database.Within(ctx, s.backend, database.ReadCommitted, func(tx database.Tx) (err error) {
-		events, err = eventstore.FromTransaction(tx).Events(ctx, workspace, after, limit+1, order == ListEventsDescending)
+	err := postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) (err error) {
+		events, err = tx.TransportEventStore().Events(ctx, workspace, after, limit+1, order == ListEventsDescending)
 		return err
 	})
 	if err != nil {
@@ -43,8 +43,8 @@ func (s *Service) EventSequenceInWorkspace(ctx context.Context, workspace, event
 		return 0, false, nil
 	}
 	var sequence int64
-	err := database.Within(ctx, s.backend, database.ReadCommitted, func(tx database.Tx) (err error) {
-		sequence, err = eventstore.FromTransaction(tx).EventSequence(ctx, workspace, event)
+	err := postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) (err error) {
+		sequence, err = tx.TransportEventStore().EventSequence(ctx, workspace, event)
 		return err
 	})
 	if errors.Is(err, database.ErrNotFound) {
@@ -57,7 +57,7 @@ func (s *Service) EventSequenceInWorkspace(ctx context.Context, workspace, event
 }
 
 func (s *Service) ReconcileEventGap(ctx context.Context, readConnection transportclient.NodeConnectionReader) error {
-	var applyGap func(context.Context, database.Tx) error
+	var applyGap func(context.Context, *postgres.Tx) error
 	if s.gapHook != nil {
 		var err error
 		applyGap, err = s.gapHook(ctx, readConnection)
@@ -65,8 +65,8 @@ func (s *Service) ReconcileEventGap(ctx context.Context, readConnection transpor
 			return err
 		}
 	}
-	return database.Within(ctx, s.backend, database.ReadCommitted, func(tx database.Tx) error {
-		if err := eventstore.FromTransaction(tx).InvalidateCursor(ctx); err != nil {
+	return postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) error {
+		if err := tx.TransportEventStore().InvalidateCursor(ctx); err != nil {
 			return fmt.Errorf("invalidate transport cursor after event gap: %w", err)
 		}
 		if applyGap != nil {

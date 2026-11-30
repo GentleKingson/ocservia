@@ -9,6 +9,7 @@ import (
 	"time"
 
 	agentv1 "github.com/GentleKingson/ocservia/control-plane/gen/proto/ocserv/platform/agent/v1"
+	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	"github.com/GentleKingson/ocservia/control-plane/internal/privdattestation"
 	"github.com/GentleKingson/ocservia/control-plane/internal/semanticpayload"
 	resultstore "github.com/GentleKingson/ocservia/control-plane/internal/transportevents/store"
@@ -86,7 +87,7 @@ func validateDispatchedResult(envelope *agentv1.CommandEnvelope, result *agentv1
 	return nil
 }
 
-func applyConfigOutcome(ctx context.Context, store resultstore.ResultStore, apply *configApplyIdentity, result *agentv1.CommandResult, applyResult *agentv1.ConfigApplyResult, operationState string, operationID, nodeID, workspaceID uuid.UUID, at time.Time) error {
+func applyConfigOutcome(ctx context.Context, store postgres.CommandResultStore, apply *configApplyIdentity, result *agentv1.CommandResult, applyResult *agentv1.ConfigApplyResult, operationState string, operationID, nodeID, workspaceID uuid.UUID, at time.Time) error {
 	applyState := operationState
 	failureCode := resultText("")
 	if result.GetErrorCode() != "" {
@@ -115,7 +116,7 @@ func applyConfigOutcome(ctx context.Context, store resultstore.ResultStore, appl
 	return nil
 }
 
-func applyCSROutcome(ctx context.Context, store resultstore.ResultStore, csr *agentv1.CertificateCsr, csrResult *agentv1.CertificateCsrResult, verification privdattestation.Verification, effectiveState string, operationID uuid.UUID, at time.Time) error {
+func applyCSROutcome(ctx context.Context, store postgres.CommandResultStore, csr *agentv1.CertificateCsr, csrResult *agentv1.CertificateCsrResult, verification privdattestation.Verification, effectiveState string, operationID uuid.UUID, at time.Time) error {
 	certificateID, parseErr := uuid.FromBytes(csr.GetCertificateId())
 	if parseErr != nil {
 		return invalidCommandResult("certificate command ID is invalid")
@@ -141,7 +142,7 @@ func applyCSROutcome(ctx context.Context, store resultstore.ResultStore, csr *ag
 	return nil
 }
 
-func applyRevokeOutcome(ctx context.Context, store resultstore.ResultStore, revoke *agentv1.CertificateRevoke, revokeResult *agentv1.CertificateRevokeResult, effectiveState string, nodeID uuid.UUID, at time.Time) error {
+func applyRevokeOutcome(ctx context.Context, store postgres.CommandResultStore, revoke *agentv1.CertificateRevoke, revokeResult *agentv1.CertificateRevokeResult, effectiveState string, nodeID uuid.UUID, at time.Time) error {
 	certificateID, parseErr := uuid.FromBytes(revoke.GetCertificateId())
 	if parseErr != nil {
 		return invalidCommandResult("certificate revoke ID is invalid")
@@ -160,7 +161,7 @@ func applyRevokeOutcome(ctx context.Context, store resultstore.ResultStore, revo
 	return nil
 }
 
-func applyArtifactOutcome(ctx context.Context, store resultstore.ResultStore, artifact *agentv1.CertificateP12, artifactResult *agentv1.CertificateArtifactResult, effectiveState string, operationID uuid.UUID, at time.Time) error {
+func applyArtifactOutcome(ctx context.Context, store postgres.CommandResultStore, artifact *agentv1.CertificateP12, artifactResult *agentv1.CertificateArtifactResult, effectiveState string, operationID uuid.UUID, at time.Time) error {
 	artifactID, parseErr := uuid.FromBytes(artifact.GetArtifactId())
 	if parseErr != nil {
 		return invalidCommandResult("certificate artifact ID is invalid")
@@ -212,7 +213,7 @@ func normalizeCommandOutcome(envelope *agentv1.CommandEnvelope, state string, da
 	return outcome, err
 }
 
-func (outcome commandOutcome) apply(ctx context.Context, store resultstore.ResultStore, envelope *agentv1.CommandEnvelope, result *agentv1.CommandResult, verification privdattestation.Verification, operation resultstore.ResultOperation, nodeID uuid.UUID, operationState string, at time.Time) error {
+func (outcome commandOutcome) apply(ctx context.Context, store postgres.CommandResultStore, envelope *agentv1.CommandEnvelope, result *agentv1.CommandResult, verification privdattestation.Verification, operation resultstore.ResultOperation, nodeID uuid.UUID, operationState string, at time.Time) error {
 	switch apply := configApplyBinding(envelope); {
 	case apply != nil:
 		return applyConfigOutcome(ctx, store, apply, result, outcome.config, operationState, operation.ID, nodeID, operation.WorkspaceID, at)

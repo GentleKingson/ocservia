@@ -18,6 +18,7 @@ import (
 
 	"github.com/GentleKingson/ocservia/control-plane/internal/audit/auditstore"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database"
+	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	"github.com/google/uuid"
 )
 
@@ -67,18 +68,18 @@ type Verification struct {
 }
 
 type Manager struct {
-	backend       database.Backend
+	backend       postgres.Database
 	checkpointKey []byte
 	eventKeys     map[string][sha256.Size]byte
 	current       eventAuthenticator
 }
 
-func NewManager(backend database.Backend, checkpointKey []byte) *Manager {
+func NewManager(backend postgres.Database, checkpointKey []byte) *Manager {
 	auth := currentEventAuthenticator()
 	return newManager(backend, checkpointKey, auth)
 }
 
-func NewManagerWithEventKey(backend database.Backend, checkpointKey []byte, keyID string, key []byte) (*Manager, error) {
+func NewManagerWithEventKey(backend postgres.Database, checkpointKey []byte, keyID string, key []byte) (*Manager, error) {
 	auth, err := configureEventAuthenticator(keyID, key)
 	if err != nil {
 		return nil, err
@@ -86,7 +87,7 @@ func NewManagerWithEventKey(backend database.Backend, checkpointKey []byte, keyI
 	return newManager(backend, checkpointKey, auth), nil
 }
 
-func newManager(backend database.Backend, checkpointKey []byte, auth eventAuthenticator) *Manager {
+func newManager(backend postgres.Database, checkpointKey []byte, auth eventAuthenticator) *Manager {
 	return &Manager{
 		backend: backend, checkpointKey: append([]byte(nil), checkpointKey...), current: auth,
 		eventKeys: map[string][sha256.Size]byte{auth.keyID: auth.key},
@@ -153,15 +154,15 @@ func signEvent(key [sha256.Size]byte, eventHash []byte) []byte {
 	return mac.Sum(nil)
 }
 
-func LockChainTx(ctx context.Context, tx database.Tx, workspaceID uuid.UUID) error {
-	if err := auditstore.Of(tx).Lock(ctx, workspaceID); err != nil {
+func LockChainTx(ctx context.Context, tx *postgres.Tx, workspaceID uuid.UUID) error {
+	if err := tx.AuditStore().Lock(ctx, workspaceID); err != nil {
 		return fmt.Errorf("lock audit chain: %w", err)
 	}
 	return nil
 }
 
-func AppendChainTx(ctx context.Context, tx database.Tx, record ChainRecord) error {
-	s := auditstore.Of(tx)
+func AppendChainTx(ctx context.Context, tx *postgres.Tx, record ChainRecord) error {
+	s := tx.AuditStore()
 	auth := currentEventAuthenticator()
 	if record.Result == "" {
 		record.Result = chainResultIntent
@@ -298,7 +299,7 @@ func (m *Manager) Verify(ctx context.Context, workspaceID uuid.UUID) (Verificati
 	}
 	defer verificationAdmission.Unlock()
 	var verified chainVerification
-	err := database.Within(ctx, m.backend, database.RepeatableRead, func(tx database.Tx) error {
+	err := postgres.Within(ctx, m.backend, database.RepeatableRead, func(tx *postgres.Tx) error {
 		var err error
 		verified, err = m.verifyTx(ctx, tx, workspaceID)
 		return err
@@ -355,8 +356,8 @@ func (m *Manager) validEventMAC(event auditstore.EventRow) bool {
 	return ok && hmac.Equal(event.EventMAC, signEvent(key, event.EventHash))
 }
 
-func (m *Manager) verifyTx(ctx context.Context, tx database.Tx, workspaceID uuid.UUID) (chainVerification, error) {
-	s := auditstore.Of(tx)
+func (m *Manager) verifyTx(ctx context.Context, tx *postgres.Tx, workspaceID uuid.UUID) (chainVerification, error) {
+	s := tx.AuditStore()
 	latestID, latestHash, latestSignature, _, _, err := s.LatestCheckpoint(ctx, workspaceID)
 	if err != nil && !errors.Is(err, database.ErrNotFound) {
 		return chainVerification{}, err
@@ -408,11 +409,11 @@ func (m *Manager) Checkpoint(ctx context.Context, workspaceID uuid.UUID) error {
 	}
 	// Lease renewal can invalidate this snapshot before the final fence check.
 	// Retry only a rolled-back transaction, rechecking the chain and the fence.
-	return database.WithinRetry(ctx, m.backend, database.RepeatableRead, func(tx database.Tx) error {
+	return postgres.WithinRetry(ctx, m.backend, database.RepeatableRead, func(tx *postgres.Tx) error {
 		if err := LockChainTx(ctx, tx, workspaceID); err != nil {
 			return err
 		}
-		s := auditstore.Of(tx)
+		s := tx.AuditStore()
 		lastID, lastHash, alreadyCheckpointed, err := m.verifyCheckpointDeltaTx(ctx, tx, s, workspaceID, true)
 		if err != nil {
 			return err
@@ -429,7 +430,7 @@ func (m *Manager) Checkpoint(ctx context.Context, workspaceID uuid.UUID) error {
 // verifyCheckpointDeltaTx validates the authenticated checkpoint anchor and
 // the appended suffix under the workspace advisory lock. If the chain has yet
 // to be anchored, the caller can request a full genesis scan.
-func (m *Manager) verifyCheckpointDeltaTx(ctx context.Context, tx database.Tx, s auditstore.Store, workspaceID uuid.UUID, verifyGenesis bool) (uuid.UUID, []byte, bool, error) {
+func (m *Manager) verifyCheckpointDeltaTx(ctx context.Context, tx *postgres.Tx, s postgres.AuditStore, workspaceID uuid.UUID, verifyGenesis bool) (uuid.UUID, []byte, bool, error) {
 	tailID, tailHash, err := s.LatestEvent(ctx, workspaceID)
 	if errors.Is(err, database.ErrNotFound) && !verifyGenesis {
 		return uuid.Nil, nil, false, nil
@@ -498,7 +499,7 @@ func (m *Manager) CheckpointAll(ctx context.Context) error {
 	if len(m.checkpointKey) == 0 {
 		return nil
 	}
-	workspaces, err := auditstore.Of(m.backend).Workspaces(ctx)
+	workspaces, err := m.backend.AuditStore().Workspaces(ctx)
 	if err != nil {
 		return err
 	}
@@ -511,7 +512,7 @@ func (m *Manager) CheckpointAll(ctx context.Context) error {
 }
 
 func (m *Manager) EnsureAuthenticity(ctx context.Context) error {
-	workspaces, err := auditstore.Of(m.backend).Workspaces(ctx)
+	workspaces, err := m.backend.AuditStore().Workspaces(ctx)
 	if err != nil {
 		return fmt.Errorf("list audit workspaces: %w", err)
 	}
@@ -524,11 +525,11 @@ func (m *Manager) EnsureAuthenticity(ctx context.Context) error {
 }
 
 func (m *Manager) ensureWorkspaceAuthenticity(ctx context.Context, workspaceID uuid.UUID) error {
-	return database.Within(ctx, m.backend, database.RepeatableRead, func(tx database.Tx) error {
+	return postgres.Within(ctx, m.backend, database.RepeatableRead, func(tx *postgres.Tx) error {
 		if err := LockChainTx(ctx, tx, workspaceID); err != nil {
 			return err
 		}
-		s := auditstore.Of(tx)
+		s := tx.AuditStore()
 		if lastID, _, _, err := m.verifyCheckpointDeltaTx(ctx, tx, s, workspaceID, false); err != nil || lastID != uuid.Nil {
 			return err
 		}

@@ -14,6 +14,7 @@ import (
 	"github.com/GentleKingson/ocservia/control-plane/internal/auth"
 	"github.com/GentleKingson/ocservia/control-plane/internal/configplan"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database"
+	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	"github.com/GentleKingson/ocservia/control-plane/internal/enrollment"
 	"github.com/GentleKingson/ocservia/control-plane/internal/eventstream"
 	"github.com/GentleKingson/ocservia/control-plane/internal/operations"
@@ -37,7 +38,7 @@ func testHTTPConfig(devAuth bool) HTTPConfig {
 	}
 }
 
-func newTestServer(t *testing.T, config HTTPConfig, backend database.Backend, modules Modules, authorization Authorization) *Server {
+func newTestServer(t *testing.T, config HTTPConfig, backend postgres.Database, modules Modules, authorization Authorization) *Server {
 	t.Helper()
 	s, err := NewServer(config, backend, BuildInfo{Version: "test", Commit: "abc"}, quietLogger(), modules, authorization)
 	testutil.NoError(t, err)

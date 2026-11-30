@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/GentleKingson/ocservia/control-plane/internal/connectionowner"
-	"github.com/GentleKingson/ocservia/control-plane/internal/database"
+	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 )
 
 const gapReconciliationConcurrency = 32
@@ -44,7 +44,7 @@ type nodeLock struct {
 
 // Manager tracks live per-node sessions for the single active Controller.
 type Manager struct {
-	backend          database.Backend
+	backend          postgres.Database
 	publicationGrace time.Duration
 	now              func() time.Time
 	logger           *slog.Logger
@@ -54,7 +54,7 @@ type Manager struct {
 	nodeLocks map[[16]byte]*nodeLock
 }
 
-func NewManager(backend database.Backend, logger *slog.Logger) (*Manager, error) {
+func NewManager(backend postgres.Database, logger *slog.Logger) (*Manager, error) {
 	if backend == nil {
 		return nil, errors.New("ownersession: backend is required")
 	}

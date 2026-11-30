@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	userstore "github.com/GentleKingson/ocservia/control-plane/internal/userstate/store"
 	"github.com/google/uuid"
 )
 
@@ -71,25 +72,28 @@ func TestMutationValidationEnforcesTransportSafeGroupCapacity(t *testing.T) {
 func TestConvergenceRequiresAppliedRevisionAndPendingWins(t *testing.T) {
 	desired, observed := int64(2), int64(1)
 	enabled := true
-	state := ResourceState{
+	state := userstore.Resource{
 		Kind:             "user",
+		NodeStatus:       "active",
 		DesiredEnabled:   &enabled,
 		ObservedEnabled:  &enabled,
 		DesiredVersion:   &desired,
 		DesiredRevision:  &desired,
 		ObservedRevision: &observed,
 	}
-	if got := convergence(state, "active"); got != "drifted" {
+	if got := convergence(state); got != "drifted" {
 		t.Fatalf("stale applied revision reported %q", got)
 	}
 	pending := "queued"
 	state.OperationState = &pending
-	if got := convergence(state, "offline"); got != "offline_pending" {
+	state.NodeStatus = "offline"
+	if got := convergence(state); got != "offline_pending" {
 		t.Fatalf("offline queued revision reported %q", got)
 	}
 	state.OperationState = nil
 	state.ObservedRevision = &desired
-	if got := convergence(state, "active"); got != "converged" {
+	state.NodeStatus = "active"
+	if got := convergence(state); got != "converged" {
 		t.Fatalf("matching revision and enabled state reported %q", got)
 	}
 }

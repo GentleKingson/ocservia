@@ -62,7 +62,7 @@ func TestUnavailableConnectionClassification(t *testing.T) {
 
 func TestIsolationFailClosed(t *testing.T) {
 	b := WrapPool(nil)
-	if _, err := b.Begin(context.Background(), database.Isolation(255)); !errors.Is(err, database.ErrUnsupported) {
+	if _, err := Begin(context.Background(), b, database.Isolation(255)); !errors.Is(err, database.ErrUnsupported) {
 		t.Fatal(err)
 	}
 }

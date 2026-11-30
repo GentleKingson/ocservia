@@ -7,6 +7,7 @@ import (
 	"github.com/GentleKingson/ocservia/control-plane/internal/audit"
 	"github.com/GentleKingson/ocservia/control-plane/internal/authstore"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database"
+	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	"github.com/google/uuid"
 )
 
@@ -26,7 +27,7 @@ func (s *Service) ChangeLocalPassword(ctx context.Context, actor Principal, curr
 		return err
 	}
 	var username string
-	if err := s.withAuthentication(ctx, func(_ database.Tx, store authstore.Store) error {
+	if err := s.withAuthentication(ctx, func(_ *postgres.Tx, store postgres.AuthenticationStore) error {
 		var err error
 		username, err = store.ActiveLocalUsername(ctx, actor.IdentityID)
 		return err
@@ -72,7 +73,7 @@ func (s *Service) ChangeLocalPassword(ctx context.Context, actor Principal, curr
 	if err != nil {
 		return err
 	}
-	err = s.withAuthentication(ctx, func(tx database.Tx, store authstore.Store) error {
+	err = s.withAuthentication(ctx, func(tx *postgres.Tx, store postgres.AuthenticationStore) error {
 		if err := store.LockActiveSession(ctx, actor.IdentityID, actor.SessionID, true); err != nil {
 			return ErrUnauthenticated
 		}

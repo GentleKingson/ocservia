@@ -1,6 +1,5 @@
 import type { AgentRollout, NodeObservedState, Schemas } from "./models";
 import { client, fencedHeaders, newIdempotencyKey, read } from "./transport";
-import { getWorkspaceId } from "./workspace";
 
 export type RolloutDetail = Omit<AgentRollout, "excluded"> & {
   excluded: Array<{ node_id: string; reason: string; raw: string }>;
@@ -52,7 +51,7 @@ export function upgradeNodeAgent(
   );
 }
 
-export async function createAgentRollout(
+export function createAgentRollout(
   targetVersion: string,
   nodeIds: string[],
   batchSize: number,
@@ -63,7 +62,6 @@ export async function createAgentRollout(
     client.POST("/agent-rollouts", {
       params: {
         header: {
-          "X-Workspace-ID": await getWorkspaceId(),
           "Idempotency-Key": newIdempotencyKey(),
         },
       },
@@ -82,7 +80,6 @@ export async function listAgentRollouts(limit?: number, signal?: AbortSignal) {
   const data = await read(
     client.GET("/agent-rollouts", {
       params: {
-        header: { "X-Workspace-ID": await getWorkspaceId() },
         ...(limit === undefined ? {} : { query: { limit } }),
       },
       signal: signal ?? null,
@@ -91,28 +88,23 @@ export async function listAgentRollouts(limit?: number, signal?: AbortSignal) {
   return { rollouts: data.rollouts.map(rolloutDetail) };
 }
 
-export async function getAgentRollout(rolloutId: string, signal?: AbortSignal) {
+export function getAgentRollout(rolloutId: string, signal?: AbortSignal) {
   return readRollout(
     client.GET("/agent-rollouts/{rollout_id}", {
       params: {
         path: { rollout_id: rolloutId },
-        header: { "X-Workspace-ID": await getWorkspaceId() },
       },
       signal: signal ?? null,
     }),
   );
 }
 
-export async function resumeAgentRollout(
-  rolloutId: string,
-  signal?: AbortSignal,
-) {
+export function resumeAgentRollout(rolloutId: string, signal?: AbortSignal) {
   return readRollout(
     client.POST("/agent-rollouts/{rollout_id}/resume", {
       params: {
         path: { rollout_id: rolloutId },
         header: {
-          "X-Workspace-ID": await getWorkspaceId(),
           "Idempotency-Key": newIdempotencyKey(),
         },
       },

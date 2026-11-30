@@ -7,25 +7,24 @@ import (
 
 	"github.com/GentleKingson/ocservia/control-plane/internal/database"
 	enrollmentstore "github.com/GentleKingson/ocservia/control-plane/internal/enrollment/store"
-	"github.com/GentleKingson/ocservia/control-plane/internal/privdattestation"
 	"github.com/google/uuid"
 )
 
-type enrollmentStore struct{ *transaction }
+type EnrollmentStore struct{ store }
 
-func (t *transaction) EnrollmentStore() enrollmentstore.EnrollmentStore { return enrollmentStore{t} }
+func (t *Tx) EnrollmentStore() EnrollmentStore { return EnrollmentStore{t.store} }
 
-func (s enrollmentStore) WorkspaceExists(ctx context.Context, id uuid.UUID) (v bool, err error) {
+func (s EnrollmentStore) WorkspaceExists(ctx context.Context, id uuid.UUID) (v bool, err error) {
 	err = s.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM workspaces WHERE id=$1)`, id).Scan(&v)
 	return
 }
 
-func (s enrollmentStore) InsertToken(ctx context.Context, v enrollmentstore.Token) error {
+func (s EnrollmentStore) InsertToken(ctx context.Context, v enrollmentstore.Token) error {
 	_, err := s.Exec(ctx, `INSERT INTO node_bootstrap_tokens(id,workspace_id,token_hash,expected_environment,expected_node_name,expires_at,created_by,created_at,expected_endpoint_id)VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`, v.ID, v.WorkspaceID, v.Hash, v.Environment, v.ExpectedName, v.ExpiresAt, v.CreatedBy, v.CreatedAt, v.ExpectedEndpoint)
 	return err
 }
 
-func (s enrollmentStore) TokenByHash(ctx context.Context, hash []byte, lock bool) (v enrollmentstore.Token, err error) {
+func (s EnrollmentStore) TokenByHash(ctx context.Context, hash []byte, lock bool) (v enrollmentstore.Token, err error) {
 	q := `SELECT id,workspace_id,expected_environment,expected_node_name,bound_endpoint_id,expires_at,consumed_at,consumed_node_id,created_at,expected_endpoint_id FROM node_bootstrap_tokens WHERE token_hash=$1`
 	if lock {
 		q += " FOR UPDATE"
@@ -34,7 +33,7 @@ func (s enrollmentStore) TokenByHash(ctx context.Context, hash []byte, lock bool
 	return
 }
 
-func (s enrollmentStore) ConsumeToken(ctx context.Context, token, node uuid.UUID, endpoint []byte, at time.Time) (bool, error) {
+func (s EnrollmentStore) ConsumeToken(ctx context.Context, token, node uuid.UUID, endpoint []byte, at time.Time) (bool, error) {
 	n, err := s.Exec(ctx, `UPDATE node_bootstrap_tokens SET bound_endpoint_id=$1,consumed_node_id=$2,consumed_at=$3 WHERE id=$4 AND consumed_at IS NULL`, endpoint, node, at, token)
 	return n == 1, err
 }
@@ -57,7 +56,7 @@ func scanEnrollmentNode(row Row) (v enrollmentstore.Node, err error) {
 	return
 }
 
-func (s enrollmentStore) NodeByEndpoint(ctx context.Context, endpoint []byte, workspace uuid.UUID, lock enrollmentstore.Lock) (enrollmentstore.Node, error) {
+func (s EnrollmentStore) NodeByEndpoint(ctx context.Context, endpoint []byte, workspace uuid.UUID, lock enrollmentstore.Lock) (enrollmentstore.Node, error) {
 	var scope any
 	if workspace != uuid.Nil {
 		scope = workspace
@@ -65,48 +64,48 @@ func (s enrollmentStore) NodeByEndpoint(ctx context.Context, endpoint []byte, wo
 	return scanEnrollmentNode(s.QueryRow(ctx, enrollmentNodeColumns+`WHERE k.endpoint_id=$1 AND ($2::uuid IS NULL OR n.workspace_id=$2)`+enrollmentNodeLock(lock), endpoint, scope))
 }
 
-func (s enrollmentStore) NodeByID(ctx context.Context, id uuid.UUID, lock enrollmentstore.Lock) (enrollmentstore.Node, error) {
+func (s EnrollmentStore) NodeByID(ctx context.Context, id uuid.UUID, lock enrollmentstore.Lock) (enrollmentstore.Node, error) {
 	return scanEnrollmentNode(s.QueryRow(ctx, enrollmentNodeColumns+`WHERE n.id=$1`+enrollmentNodeLock(lock), id))
 }
 
-func (s enrollmentStore) EndpointExists(ctx context.Context, endpoint []byte) (v bool, err error) {
+func (s EnrollmentStore) EndpointExists(ctx context.Context, endpoint []byte) (v bool, err error) {
 	err = s.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM node_endpoint_keys WHERE endpoint_id=$1)`, endpoint).Scan(&v)
 	return
 }
 
-func (s enrollmentStore) InsertNode(ctx context.Context, id, workspace uuid.UUID, name string, at time.Time) error {
+func (s EnrollmentStore) InsertNode(ctx context.Context, id, workspace uuid.UUID, name string, at time.Time) error {
 	_, err := s.Exec(ctx, `INSERT INTO nodes(id,workspace_id,name,status,created_at,updated_at)VALUES($1,$2,$3,'pending',$4,$4)`, id, workspace, name, at)
 	return err
 }
 
-func (s enrollmentStore) InsertEndpoint(ctx context.Context, id uuid.UUID, endpoint []byte, at time.Time) error {
+func (s EnrollmentStore) InsertEndpoint(ctx context.Context, id uuid.UUID, endpoint []byte, at time.Time) error {
 	_, err := s.Exec(ctx, `INSERT INTO node_endpoint_keys(node_id,endpoint_id,state,bound_at)VALUES($1,$2,'pending',$3)`, id, endpoint, at)
 	return err
 }
 
-func (s enrollmentStore) InsertSealingKey(ctx context.Context, id uuid.UUID, key enrollmentstore.SealingKey, at time.Time) error {
+func (s EnrollmentStore) InsertSealingKey(ctx context.Context, id uuid.UUID, key enrollmentstore.SealingKey, at time.Time) error {
 	_, err := s.Exec(ctx, `INSERT INTO node_sealing_keys(node_id,purpose,version,key_id,public_key_sha256,created_at)VALUES($1,$2,$3,$4,$5,$6)`, id, key.Purpose, key.Version, key.ID, key.Digest, at)
 	return err
 }
 
-func (s enrollmentStore) SealingKeys(ctx context.Context, id uuid.UUID) ([]enrollmentstore.SealingKey, error) {
+func (s EnrollmentStore) SealingKeys(ctx context.Context, id uuid.UUID) ([]enrollmentstore.SealingKey, error) {
 	return collectRows(ctx, s.store, `SELECT purpose,version,key_id,public_key_sha256 FROM node_sealing_keys WHERE node_id=$1 ORDER BY purpose`, func(r Rows) (key enrollmentstore.SealingKey, err error) {
 		err = r.Scan(&key.Purpose, &key.Version, &key.ID, &key.Digest)
 		return
 	}, id)
 }
 
-func (s enrollmentStore) Capabilities(ctx context.Context, id uuid.UUID, approved bool) ([]string, error) {
+func (s EnrollmentStore) Capabilities(ctx context.Context, id uuid.UUID, approved bool) ([]string, error) {
 	return collectColumn[string](ctx, s.store, `SELECT capability FROM node_capabilities WHERE node_id=$1 AND (NOT $2::boolean OR approved) ORDER BY capability`, id, approved)
 }
 
-func (s enrollmentStore) InsertCapabilities(ctx context.Context, id uuid.UUID, capabilities, unapproved []string) error {
+func (s EnrollmentStore) InsertCapabilities(ctx context.Context, id uuid.UUID, capabilities, unapproved []string) error {
 	_, err := s.Exec(ctx, `INSERT INTO node_capabilities(node_id,capability,approved)
 		SELECT $1, capability, capability <> ALL($3::text[]) FROM unnest($2::text[]) AS capability`, id, capabilities, unapproved)
 	return err
 }
 
-func (s enrollmentStore) Activate(ctx context.Context, id uuid.UUID, labels, policy string, at time.Time) (revision uint64, err error) {
+func (s EnrollmentStore) Activate(ctx context.Context, id uuid.UUID, labels, policy string, at time.Time) (revision uint64, err error) {
 	err = s.QueryRow(ctx, `UPDATE nodes SET status='active',labels=$2::jsonb,policy=$3,version=version+1,authorization_revision=authorization_revision+1,updated_at=$4 WHERE id=$1 RETURNING authorization_revision`, id, labels, policy, at).Scan(&revision)
 	if err == nil {
 		_, err = s.Exec(ctx, `UPDATE node_endpoint_keys SET state='active' WHERE node_id=$1`, id)
@@ -114,7 +113,7 @@ func (s enrollmentStore) Activate(ctx context.Context, id uuid.UUID, labels, pol
 	return
 }
 
-func (s enrollmentStore) Revoke(ctx context.Context, id uuid.UUID, at time.Time) (revision uint64, err error) {
+func (s EnrollmentStore) Revoke(ctx context.Context, id uuid.UUID, at time.Time) (revision uint64, err error) {
 	err = s.QueryRow(ctx, `UPDATE nodes SET status='revoked',version=version+1,authorization_revision=authorization_revision+1,updated_at=$2 WHERE id=$1 RETURNING authorization_revision`, id, at).Scan(&revision)
 	if err == nil {
 		_, err = s.Exec(ctx, `UPDATE node_endpoint_keys SET state='revoked',revoked_at=$2 WHERE node_id=$1`, id, at)
@@ -122,7 +121,7 @@ func (s enrollmentStore) Revoke(ctx context.Context, id uuid.UUID, at time.Time)
 	return
 }
 
-func (s enrollmentStore) EndpointPermitted(ctx context.Context, endpoint []byte, enroll bool) (v bool, err error) {
+func (s EnrollmentStore) EndpointPermitted(ctx context.Context, endpoint []byte, enroll bool) (v bool, err error) {
 	q := `SELECT EXISTS(SELECT 1 FROM nodes n JOIN node_endpoint_keys k ON k.node_id=n.id WHERE k.endpoint_id=$1 AND n.status IN ('active','offline') AND k.state='active')`
 	if enroll {
 		q = `SELECT NOT EXISTS(SELECT 1 FROM node_endpoint_keys WHERE endpoint_id=$1 AND state='revoked')`
@@ -131,18 +130,35 @@ func (s enrollmentStore) EndpointPermitted(ctx context.Context, endpoint []byte,
 	return
 }
 
-func (s enrollmentStore) TrustSnapshot(ctx context.Context) ([]enrollmentstore.Node, error) {
+func (s EnrollmentStore) TrustSnapshot(ctx context.Context) ([]enrollmentstore.Node, error) {
 	return collectRows(ctx, s.store, `SELECT n.id,k.endpoint_id,CASE WHEN n.status='revoked' OR k.state='revoked' THEN 'revoked' ELSE 'active' END,n.authorization_revision FROM nodes n JOIN node_endpoint_keys k ON k.node_id=n.id WHERE (n.status IN ('active','offline') AND k.state='active') OR k.state='revoked' ORDER BY n.id`, func(r Rows) (n enrollmentstore.Node, err error) {
 		err = r.Scan(&n.ID, &n.Endpoint, &n.Status, &n.AuthorizationRevision)
 		return
 	})
 }
 
-type privdAttestationStore struct{ tx *transaction }
+type AttestationKey struct {
+	NodeID                uuid.UUID
+	KeyID                 string
+	PublicKey             []byte
+	CreatedAt, ApprovedAt time.Time
+	ActivatedAt           time.Time
+	ValidUntil            *time.Time
+	PredecessorKeyID      *string
+}
 
-func (t *transaction) PrivdAttestationStore() privdattestation.Store { return privdAttestationStore{t} }
+type AttestationVerificationKey struct {
+	PublicKey   []byte
+	State       string
+	ActivatedAt time.Time
+	ValidUntil  *time.Time // NULL means unlimited validity.
+}
 
-func (s privdAttestationStore) KeyStateCounts(ctx context.Context) (map[string]int64, error) {
+type PrivdAttestationStore struct{ tx *Tx }
+
+func (t *Tx) PrivdAttestationStore() PrivdAttestationStore { return PrivdAttestationStore{t} }
+
+func (s PrivdAttestationStore) KeyStateCounts(ctx context.Context) (map[string]int64, error) {
 	counts := make(map[string]int64)
 	err := walkRows(ctx, s.tx.store, `SELECT state,count(*) FROM node_privd_attestation_keys GROUP BY state`, func(r Rows) error {
 		var state string
@@ -159,42 +175,42 @@ func (s privdAttestationStore) KeyStateCounts(ctx context.Context) (map[string]i
 	return counts, nil
 }
 
-func (s privdAttestationStore) VerificationKey(ctx context.Context, node uuid.UUID, id string) (privdattestation.VerificationKey, error) {
-	var k privdattestation.VerificationKey
+func (s PrivdAttestationStore) VerificationKey(ctx context.Context, node uuid.UUID, id string) (AttestationVerificationKey, error) {
+	var k AttestationVerificationKey
 	err := s.tx.QueryRow(ctx, `SELECT public_key,state,activated_at,valid_until FROM node_privd_attestation_keys WHERE node_id=$1 AND key_id=$2`, node, id).Scan(&k.PublicKey, &k.State, &k.ActivatedAt, &k.ValidUntil)
 	return k, err
 }
 
-func (s privdAttestationStore) InsertKey(ctx context.Context, k privdattestation.Key) error {
+func (s PrivdAttestationStore) InsertKey(ctx context.Context, k AttestationKey) error {
 	_, err := s.tx.Exec(ctx, `INSERT INTO node_privd_attestation_keys(node_id,key_id,algorithm,public_key,state,created_at,approved_at,activated_at,predecessor_key_id) VALUES($1,$2,'ed25519',$3,'active',$4,$4,$4,$5)`,
 		k.NodeID, k.KeyID, k.PublicKey, k.CreatedAt, k.PredecessorKeyID)
 	return err
 }
 
-func (s privdAttestationStore) ApproveCapability(ctx context.Context, node uuid.UUID, capability string) error {
+func (s PrivdAttestationStore) ApproveCapability(ctx context.Context, node uuid.UUID, capability string) error {
 	_, err := s.tx.Exec(ctx, `INSERT INTO node_capabilities(node_id,capability,approved) VALUES($1,$2,true) ON CONFLICT(node_id,capability) DO UPDATE SET approved=true`, node, capability)
 	return err
 }
 
-func (s privdAttestationStore) BumpNodeRevision(ctx context.Context, node uuid.UUID, now time.Time) error {
+func (s PrivdAttestationStore) BumpNodeRevision(ctx context.Context, node uuid.UUID, now time.Time) error {
 	_, err := s.tx.Exec(ctx, `UPDATE nodes SET authorization_revision=authorization_revision+1,version=version+1,updated_at=$2 WHERE id=$1`, node, now)
 	return err
 }
 
-func (s privdAttestationStore) FirstKey(ctx context.Context, node uuid.UUID) (string, privdattestation.VerificationKey, error) {
+func (s PrivdAttestationStore) FirstKey(ctx context.Context, node uuid.UUID) (string, AttestationVerificationKey, error) {
 	var id string
-	var k privdattestation.VerificationKey
+	var k AttestationVerificationKey
 	err := s.tx.QueryRow(ctx, `SELECT key_id,public_key,state,activated_at,valid_until FROM node_privd_attestation_keys WHERE node_id=$1 ORDER BY created_at,key_id LIMIT 1`, node).Scan(&id, &k.PublicKey, &k.State, &k.ActivatedAt, &k.ValidUntil)
 	return id, k, err
 }
 
-type trustConvergenceStore struct{ *transaction }
+type TrustConvergenceStore struct{ store }
 
-func (t *transaction) TrustConvergenceStore() enrollmentstore.TrustStore {
-	return trustConvergenceStore{t}
+func (t *Tx) TrustConvergenceStore() TrustConvergenceStore {
+	return TrustConvergenceStore{t.store}
 }
 
-func (s trustConvergenceStore) Enqueue(ctx context.Context, v enrollmentstore.TrustJob, at time.Time) error {
+func (s TrustConvergenceStore) Enqueue(ctx context.Context, v enrollmentstore.TrustJob, at time.Time) error {
 	_, err := s.Exec(ctx, `INSERT INTO node_trust_convergence
 		(node_id,endpoint_id,desired_state,revision,reason,close_required,available_at,created_at,updated_at)
 		VALUES($1,$2,$3,$4,$5,$3::text='revoked',$6,$6,$6)
@@ -205,8 +221,8 @@ func (s trustConvergenceStore) Enqueue(ctx context.Context, v enrollmentstore.Tr
 	return err
 }
 
-func (s trustConvergenceStore) Claim(ctx context.Context, worker uuid.UUID) (v enrollmentstore.TrustJob, err error) {
-	at, err := s.WallTime(ctx)
+func (s TrustConvergenceStore) Claim(ctx context.Context, worker uuid.UUID) (v enrollmentstore.TrustJob, err error) {
+	at, err := wallTime(ctx, s.store)
 	if err != nil {
 		return v, err
 	}
@@ -218,7 +234,7 @@ func (s trustConvergenceStore) Claim(ctx context.Context, worker uuid.UUID) (v e
 	if err != nil {
 		return v, err
 	}
-	at, err = s.WallTime(ctx)
+	at, err = wallTime(ctx, s.store)
 	if err != nil {
 		return v, err
 	}
@@ -232,7 +248,7 @@ func (s trustConvergenceStore) Claim(ctx context.Context, worker uuid.UUID) (v e
 }
 
 // Check time after the row lock, including waits that cross the lease deadline.
-func (s trustConvergenceStore) lockClaim(ctx context.Context, v enrollmentstore.TrustJob, worker uuid.UUID) (time.Time, bool, error) {
+func (s TrustConvergenceStore) lockClaim(ctx context.Context, v enrollmentstore.TrustJob, worker uuid.UUID) (time.Time, bool, error) {
 	var until *time.Time
 	err := s.QueryRow(ctx, `SELECT locked_until FROM node_trust_convergence WHERE node_id=$1 AND revision=$2 AND locked_by=$3 AND attempts=$4 FOR UPDATE`, v.NodeID, v.Revision, worker, v.Attempts).Scan(&until)
 	if errors.Is(err, database.ErrNotFound) {
@@ -241,11 +257,11 @@ func (s trustConvergenceStore) lockClaim(ctx context.Context, v enrollmentstore.
 	if err != nil {
 		return time.Time{}, false, err
 	}
-	at, err := s.WallTime(ctx)
+	at, err := wallTime(ctx, s.store)
 	return at, err == nil && until != nil && until.After(at), err
 }
 
-func (s trustConvergenceStore) Renew(ctx context.Context, v enrollmentstore.TrustJob, worker uuid.UUID) (bool, error) {
+func (s TrustConvergenceStore) Renew(ctx context.Context, v enrollmentstore.TrustJob, worker uuid.UUID) (bool, error) {
 	at, valid, err := s.lockClaim(ctx, v, worker)
 	if err != nil || !valid {
 		return false, err
@@ -255,7 +271,7 @@ func (s trustConvergenceStore) Renew(ctx context.Context, v enrollmentstore.Trus
 	return err == nil, err
 }
 
-func (s trustConvergenceStore) MarkUpdateApplied(ctx context.Context, v enrollmentstore.TrustJob, worker uuid.UUID) (bool, error) {
+func (s TrustConvergenceStore) MarkUpdateApplied(ctx context.Context, v enrollmentstore.TrustJob, worker uuid.UUID) (bool, error) {
 	at, valid, err := s.lockClaim(ctx, v, worker)
 	if err != nil || !valid {
 		return false, err
@@ -265,7 +281,7 @@ func (s trustConvergenceStore) MarkUpdateApplied(ctx context.Context, v enrollme
 	return err == nil, err
 }
 
-func (s trustConvergenceStore) MarkCloseApplied(ctx context.Context, v enrollmentstore.TrustJob, worker uuid.UUID) (bool, error) {
+func (s TrustConvergenceStore) MarkCloseApplied(ctx context.Context, v enrollmentstore.TrustJob, worker uuid.UUID) (bool, error) {
 	at, valid, err := s.lockClaim(ctx, v, worker)
 	if err != nil || !valid {
 		return false, err
@@ -274,7 +290,7 @@ func (s trustConvergenceStore) MarkCloseApplied(ctx context.Context, v enrollmen
 	return n == 1, err
 }
 
-func (s trustConvergenceStore) UnlockComplete(ctx context.Context, v enrollmentstore.TrustJob, worker uuid.UUID) error {
+func (s TrustConvergenceStore) UnlockComplete(ctx context.Context, v enrollmentstore.TrustJob, worker uuid.UUID) error {
 	at, valid, err := s.lockClaim(ctx, v, worker)
 	if err != nil || !valid {
 		return err
@@ -283,7 +299,7 @@ func (s trustConvergenceStore) UnlockComplete(ctx context.Context, v enrollments
 	return err
 }
 
-func (s trustConvergenceStore) Release(ctx context.Context, v enrollmentstore.TrustJob, worker uuid.UUID, delay time.Duration, detail string) error {
+func (s TrustConvergenceStore) Release(ctx context.Context, v enrollmentstore.TrustJob, worker uuid.UUID, delay time.Duration, detail string) error {
 	at, valid, err := s.lockClaim(ctx, v, worker)
 	if err != nil || !valid {
 		return err
@@ -293,8 +309,8 @@ func (s trustConvergenceStore) Release(ctx context.Context, v enrollmentstore.Tr
 	return err
 }
 
-func (s trustConvergenceStore) RecordSynchronized(ctx context.Context, v enrollmentstore.TrustJob, closed bool) (bool, error) {
-	at, err := s.WallTime(ctx)
+func (s TrustConvergenceStore) RecordSynchronized(ctx context.Context, v enrollmentstore.TrustJob, closed bool) (bool, error) {
+	at, err := wallTime(ctx, s.store)
 	if err != nil {
 		return false, err
 	}

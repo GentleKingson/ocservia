@@ -86,7 +86,7 @@ func outboxRequest(node uuid.UUID) operations.CreateRequest {
 func TestOutboxBackendIntegration(t *testing.T) {
 	f := newOutboxFixture(t)
 	ctx := context.Background()
-	fault := &testfixture.CommitFaultBackend{Backend: f.backend, Err: lostCommit}
+	fault := &testfixture.CommitFaultBackend{Database: f.backend, Err: lostCommit}
 	service := operations.New(fault, 1, f.signer)
 	request := outboxRequest(f.node(t))
 

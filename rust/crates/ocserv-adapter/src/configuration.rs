@@ -120,24 +120,27 @@ impl Adapter {
         }
 
         self.rollback_config(
-            &backup_path,
+            Some(&backup_path),
             candidate_hash,
             previous_hash,
             desired_revision,
             effect,
+            false,
         )
         .await
     }
 
     async fn rollback_config(
         &self,
-        backup_path: &std::path::Path,
+        backup_path: Option<&std::path::Path>,
         candidate_hash: &[u8],
         previous_hash: Vec<u8>,
         desired_revision: u64,
         effect: EffectIdentity<'_>,
+        recovering: bool,
     ) -> Result<ConfigApplyResult, AdapterError> {
         let rollback = async {
+            let backup_path = backup_path.ok_or(AdapterError::Unavailable)?;
             atomic_replace(backup_path, &self.resources.config).await?;
             self.config_health().await?;
             let observed = self.config_fingerprint().await?;
@@ -152,28 +155,23 @@ impl Adapter {
         self.with_effect_store(true, |effect_store| {
             effect_store.mark_absent("config_apply", "ocserv.conf", desired_revision, effect)
         })?;
-        match rollback {
-            Ok(observed) => Ok(ConfigApplyResult {
-                candidate_hash: candidate_hash.to_vec(),
-                previous_hash,
-                observed_hash: observed.sha256,
-                applied_revision: 0,
-                healthy: true,
-                rolled_back: true,
-                failed_critical: false,
-                failure_code: "health_check_failed".to_owned(),
-            }),
-            Err(_) => Ok(ConfigApplyResult {
-                candidate_hash: candidate_hash.to_vec(),
-                previous_hash,
-                observed_hash: Vec::new(),
-                applied_revision: 0,
-                healthy: false,
-                rolled_back: false,
-                failed_critical: true,
-                failure_code: "rollback_failed".to_owned(),
-            }),
-        }
+        let rolled_back = rollback.is_ok();
+        let failure_code = match (recovering, rolled_back) {
+            (false, true) => "health_check_failed",
+            (false, false) => "rollback_failed",
+            (true, true) => "recovered_health_check_failed",
+            (true, false) => "recovery_rollback_failed",
+        };
+        Ok(ConfigApplyResult {
+            candidate_hash: candidate_hash.to_vec(),
+            previous_hash,
+            observed_hash: rollback.map_or_else(|_| Vec::new(), |observed| observed.sha256),
+            applied_revision: 0,
+            healthy: rolled_back,
+            rolled_back,
+            failed_critical: !rolled_back,
+            failure_code: failure_code.to_owned(),
+        })
     }
 
     async fn publish_config_candidate(
@@ -263,41 +261,15 @@ impl Adapter {
                 desired_revision,
             ));
         }
-        if let Some(path) = backup
-            && atomic_replace(&path, &self.resources.config).await.is_ok()
-            && self.config_health().await.is_ok()
-            && self
-                .config_fingerprint()
-                .await
-                .is_ok_and(|observed| observed.sha256 == expected_current_hash)
-        {
-            self.with_effect_store(true, |effect_store| {
-                effect_store.mark_absent("config_apply", "ocserv.conf", desired_revision, effect)
-            })?;
-            return Ok(ConfigApplyResult {
-                candidate_hash: candidate_hash.to_vec(),
-                previous_hash: expected_current_hash.to_vec(),
-                observed_hash: expected_current_hash.to_vec(),
-                applied_revision: 0,
-                healthy: true,
-                rolled_back: true,
-                failed_critical: false,
-                failure_code: "recovered_health_check_failed".to_owned(),
-            });
-        }
-        self.with_effect_store(true, |effect_store| {
-            effect_store.mark_absent("config_apply", "ocserv.conf", desired_revision, effect)
-        })?;
-        Ok(ConfigApplyResult {
-            candidate_hash: candidate_hash.to_vec(),
-            previous_hash: expected_current_hash.to_vec(),
-            observed_hash: Vec::new(),
-            applied_revision: 0,
-            healthy: false,
-            rolled_back: false,
-            failed_critical: true,
-            failure_code: "recovery_rollback_failed".to_owned(),
-        })
+        self.rollback_config(
+            backup.as_deref(),
+            candidate_hash,
+            expected_current_hash.to_vec(),
+            desired_revision,
+            effect,
+            true,
+        )
+        .await
     }
 
     async fn config_health(&self) -> Result<(), AdapterError> {

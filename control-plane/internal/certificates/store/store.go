@@ -2,10 +2,8 @@
 package store
 
 import (
-	"context"
 	"time"
 
-	"github.com/GentleKingson/ocservia/control-plane/internal/database"
 	"github.com/google/uuid"
 )
 
@@ -92,41 +90,4 @@ type SecretReference struct {
 	Provider, KeyPath, Version, State string
 	RotatedAt                         *time.Time
 	CreatedAt, UpdatedAt              time.Time
-}
-
-type Store interface {
-	InsertCSR(context.Context, PendingCSR) error
-	InsertArtifact(context.Context, PendingArtifact) error
-	Maintain(context.Context, time.Time) error
-	Get(context.Context, uuid.UUID) (Certificate, error)
-	GetByOperation(context.Context, uuid.UUID) (Certificate, error)
-	ListNode(context.Context, uuid.UUID) ([]Certificate, error)
-	Resource(context.Context, uuid.UUID) (uuid.UUID, uuid.UUID, error)
-	LockIssue(context.Context, uuid.UUID) (IssueState, error)
-	SigningReceipt(context.Context, uuid.UUID) (IssueReceipt, error)
-	LockReceipt(context.Context, uuid.UUID) (IssueReceipt, error)
-	KeyActive(context.Context, uuid.UUID, string) (bool, error)
-	StartIssue(context.Context, Signing) error
-	ResumeIssue(context.Context, uuid.UUID, time.Time) error
-	SignerUnavailable(context.Context, uuid.UUID, int64, time.Time) error
-	CompleteIssue(context.Context, Issued) (bool, error)
-	OperationExists(context.Context, uuid.UUID, string) (bool, error)
-	ReserveRevocation(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, uint64, time.Time) (bool, error)
-	PendingRevocations(context.Context, *uuid.UUID) ([]PendingRevocation, error)
-	ExpiredRevocations(context.Context) ([]PendingRevocation, error)
-	ExpireRevocation(context.Context, uuid.UUID, uuid.UUID, uint64, []byte, time.Time) error
-	RevocationSerial(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, uint64) (string, error)
-	RevocationUnknown(context.Context, uuid.UUID, uuid.UUID, time.Time) error
-	ReleaseOperation(context.Context, uuid.UUID, uuid.UUID) error
-	P12Eligible(context.Context, uuid.UUID) (ActionBinding, error)
-	ArtifactByRequest(context.Context, uuid.UUID, string) (Artifact, error)
-	SealingKeyExists(context.Context, uuid.UUID, uint32, string) (bool, error)
-	InsertSecretReference(context.Context, SecretReference) error
-	RotateSecretReference(context.Context, uuid.UUID, string, time.Time) (SecretReference, error)
-	GetSecretReference(context.Context, uuid.UUID) (SecretReference, error)
-	SecretReferenceResource(context.Context, uuid.UUID) (uuid.UUID, error)
-}
-
-func FromTransaction(tx database.Tx) Store {
-	return database.Must[interface{ CertificateStore() Store }](tx).CertificateStore()
 }

@@ -5,8 +5,8 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/GentleKingson/ocservia/control-plane/internal/authstore"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database"
+	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	"github.com/google/uuid"
 )
 
@@ -16,7 +16,7 @@ func (s *Service) HasLocalCredential(ctx context.Context, id uuid.UUID) (bool, e
 	if !s.localEnabled {
 		return false, ErrLocalDisabled
 	}
-	return authstore.HasLocalCredential(ctx, s.backend, id)
+	return s.backend.HasLocalCredential(ctx, id)
 }
 
 type localCredential struct {
@@ -41,7 +41,7 @@ func (s *Service) CreateLocalCredential(ctx context.Context, username, password 
 		return uuid.Nil, err
 	}
 	id := uuid.Must(uuid.NewV7())
-	err = s.withAuthentication(ctx, func(_ database.Tx, store authstore.Store) error {
+	err = s.withAuthentication(ctx, func(_ *postgres.Tx, store postgres.AuthenticationStore) error {
 		return store.InsertCredential(ctx, id, username, hash, s.now())
 	})
 	if err != nil {
@@ -51,7 +51,7 @@ func (s *Service) CreateLocalCredential(ctx context.Context, username, password 
 }
 
 func (s *Service) localCredential(ctx context.Context, username string) (localCredential, error) {
-	c, err := authstore.ReadCredential(ctx, s.backend, username)
+	c, err := s.backend.ReadLocalCredential(ctx, username)
 	return localCredential{identityID: c.ID, passwordHash: c.Hash, disabled: c.Disabled}, err
 }
 
