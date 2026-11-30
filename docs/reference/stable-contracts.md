@@ -197,8 +197,8 @@ The table below summarizes runtime admission rules enforced by [`enrollment.Serv
 
 | Offered state | Required behavior / upgrade path | Existing verification |
 | --- | --- | --- |
-| Session major other than 1; minor other than 1 (including retired grantless `1.0`) | Protocol `1.0` / grantless sessions are retired. Controller returns `INCOMPATIBLE_PROTOCOL` or `UPGRADE_REQUIRED`, and `transportd` and `Agent` fail closed without issuing or accepting a grantless session. Deploy matched `1.1` Controller/`transportd` and node packages. | `TestEnrollmentBackendIntegration/grantless-1.0-rejected`, enrollment trust lifecycle, transport handshake, and shared session-policy tests. |
-| 1.1 without sealing descriptors | Controller issues a signed `SessionGrantV1` restricted to read-only access and blocks mutations; mismatched sealing descriptors are rejected. | Enrollment lifecycle and Agent signed-read-only tests. |
+| Session major other than 1; minor other than 1 (including retired grantless `1.0`) | Protocol `1.0` / grantless sessions are retired. Controller returns `INCOMPATIBLE_PROTOCOL` or `UPGRADE_REQUIRED`, and `transportd` and `Agent` fail closed without issuing or accepting a grantless session. Deploy matched `1.1` Controller/`transportd` and node packages. | Transport handshake and Agent session grant tests. |
+| 1.1 with missing or mismatched sealing descriptors | Controller returns `CAPABILITY_REJECTED` without opening an owner session or issuing a grant. Local installation probes do not open a runtime session. | Enrollment lifecycle integration test. |
 | 1.1 missing/invalid grant, wrong capabilities or stale owner fence | Reject the command and refresh the authorized session or owner fence term. Advertising fencing capability alone does not grant execution authority. | Session and fence signing goldens plus Agent and transport authority tests. |
 | Privileged operation without registered receipt capability/key | Fail closed in production. Register the root receipt key, upgrade to a matched node package, and confirm the negotiated capability before dispatching mutations. | Attestation safety and missing-root-receipt tests. |
 | Unknown command field, wrong wire type or truncated nested message | Reject during wire decoding before journaling or executing any side effect, even if the outer signature or hash appears valid. | Shared strict-wire corpus and descriptor-drift checks. |
@@ -400,15 +400,15 @@ configuration, checks every directive through a bounded structural parser, and
 runs the fixed ocserv binary to validate the complete native configuration
 without omitting directives or emitting partial-validation warnings. `privd`
 deletes the temporary file as soon as validation finishes, compares the active
-configuration's fingerprint before and after the check, and rejects the plan if
+configuration bytes before and after the check, and rejects the plan if
 the underlying file changed in the meantime. Planning never modifies the active
 configuration file or reloads ocserv. Its validation result returns both the
 logical candidate hash and the exact materialized file hash, which are bound
 alongside the plan ID, previous file hash, revision, and expiry into the
 subsequent apply operation. Nodes that do not support the complete profile
 reject these commands outright with no fallback to legacy `ConfigPlan` /
-`ConfigApply` execution (Protobuf tags `103` and `104` remain frozen solely for
-historical wire/semantic-hash verification and are no longer dispatched).
+`ConfigApply` execution (deprecated Protobuf tags `103` and `104` remain frozen
+for historical wire decoding and are not authorized or dispatched).
 
 Calling `GET /config-plans/{plan_id}` returns the candidate hash, operation
 state, validation status, warnings, and a secret-safe diff that omits both
@@ -431,11 +431,13 @@ full native configuration, while frozen historical command and receipt formats
 stay unchanged for verification.
 
 On the node, privd never accepts a caller-supplied file path or executable
-name. Holding the fixed configuration lock, it:
+name. The private Agent–privd IPC carries the binary config fingerprint;
+telemetry continues to report it as lowercase hexadecimal. Holding the fixed
+configuration lock, privd:
 
 1. Verifies the active file's fingerprint.
-2. Writes backup and staging files in the same directory with preserved
-   permissions and ownership.
+2. Backs up the bytes it verified and writes the staging file in the same
+   directory with preserved permissions and ownership.
 3. Fsyncs the staged file, atomically renames it into place, and fsyncs the
    parent directory.
 4. Reloads the fixed ocserv service.
@@ -697,8 +699,10 @@ registered database capability set, so advertising unknown capabilities
 never blocks enrollment or connection. Under handshake protocol `1.1`, the
 Controller signs that negotiated subset, the `EndpointID`, node ID,
 authorization revision, `session_epoch`, and expiration time into
-`SessionGrantV1`. Protocol `1.0` and grantless sessions are retired and
-rejected (`INCOMPATIBLE_PROTOCOL`).
+`SessionGrantV1` after opening the connection owner term. Both password sealing
+descriptors must match enrollment; there is no read-only fallback for missing
+descriptors. Protocol `1.0` and grantless sessions are retired and rejected
+(`INCOMPATIBLE_PROTOCOL`).
 
 Configuring `OCSERV_CONTROLLER_ENDPOINT_ID` enables the HTTP enrollment routes
 (which otherwise return `404`) and starts the trust service on
@@ -986,11 +990,12 @@ A workspace administrator can query `GET /api/v1/audit/vpn`. Use `X-Workspace-ID
 
 In node sessions and VPN audit `observations`, `start_estimated: false` means
 `connected_at` is a reported connection time; `true` means it is the Agent's
-first observation. Migration 0003 leaves existing start sources unknown, as
-are new snapshots from Agents that do not send the flag. These rows omit
-`start_estimated` and must not be used to calculate connection duration.
-Audit filtering and pagination still use the stored start timestamp, and the
-legacy inference used for quota accounting is unchanged.
+first observation. Live session telemetry must send the flag explicitly.
+Migration 0004 retains the reported start source, including NULL for existing
+rows whose source was unknown, and removes the separate inferred value used by
+the old quota path. It does not rewrite VPN session history or usage totals.
+Unknown rows omit `start_estimated` and must not be used to calculate connection
+duration. Audit filtering and pagination still use the stored start timestamp.
 
 Results are newest first. The API defaults to 100 rows. Set `page_size` from 1 to 200 and pass `next_cursor` as `cursor` with the same filters for the next page. The Web console requests 200 rows at a time and exports the loaded rows as JSON. Byte counters are decimal strings to preserve precision. Maintenance removes expired records in bounded batches. Management events use their own hash chain, verification endpoint and compaction policy.
 
@@ -1051,7 +1056,7 @@ The Agent atomically records each reconciled command result in its own SQLite jo
 ### Quota and expiry
 
 - Session samples can mark either traffic direction missing. Migration 0002 preserves missing counters as NULL in current sessions and snapshot history. A missing direction does not reset its accounting cursor. When occtl supplies no connection time, the Agent marks its first observation as estimated; a new estimated cursor establishes a baseline instead of charging an unverified lifetime total. Existing snapshots cannot retrospectively distinguish a missing reading from a measured zero.
-- Only a session present in the preceding complete snapshot can inherit its cursor. The Agent prefers occtl's Unix connection time to minute-resolution text and reports the non-secret `Full session` identifier when available. A changed generation, owner, VPN address or host boot distinguishes a reused numeric ID. Legacy Agents have no generation or availability flags. Their first-seen clock can change across an Agent restart without starting a new VPN session. A cold-cache zero is ambiguous and does not clear a previous counter; a measured reset, including a warm-cache fall to zero, still starts a new counter epoch.
+- Only a session present in the preceding complete snapshot can inherit its cursor. The Agent prefers occtl's Unix connection time to minute-resolution text and reports the non-secret `Full session` identifier when available. A changed generation, owner, VPN address or host boot distinguishes a reused numeric ID. The first-seen clock can change across an Agent restart without starting a new VPN session. A measured reset, including a fall to zero, starts a new counter epoch; a missing reading never does.
 - Policy `observed_at` covers the selected direction(s) in the current period. Combined usage has no timestamp until both directions have evidence; afterwards it uses the older of the two last observations. A measured lower bound can establish that the quota was exceeded even without complete coverage. A new month with no usage still starts at zero for monthly reset; a partially measured current-month row does not prove the user is below quota.
 
 Traffic quotas are expressed in integer bytes up to JavaScript's maximum safe integer (`9007199254740991`). Each policy tracks receive, transmit, or combined bytes over either a UTC calendar month (resetting at `00:00:00Z` on the first of the month) or the account's lifetime; `none` policies always carry a zero byte limit. Account expiration must be an RFC 3339 whole-second UTC timestamp ending in `Z` (zero nanoseconds; timestamps with fractional seconds are rejected without automatic truncation). This way operators and background schedulers evaluate the exact same cutoff.

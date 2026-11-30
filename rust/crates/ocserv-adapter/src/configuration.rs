@@ -14,6 +14,14 @@ impl Adapter {
     ///
     /// Returns a stable adapter error for missing, unreadable, or oversized data.
     pub async fn config_fingerprint(&self) -> Result<ConfigFingerprint, AdapterError> {
+        let bytes = self.read_config().await?;
+        Ok(ConfigFingerprint {
+            sha256: Sha256::digest(&bytes).to_vec(),
+            size_bytes: u64::try_from(bytes.len()).map_err(|_| AdapterError::OutputLimit)?,
+        })
+    }
+
+    pub(super) async fn read_config(&self) -> Result<Vec<u8>, AdapterError> {
         let file = tokio::fs::File::open(&self.resources.config)
             .await
             .map_err(AdapterError::Io)?;
@@ -25,10 +33,7 @@ impl Adapter {
         if bytes.len() > MAX_CONFIG_BYTES {
             return Err(AdapterError::OutputLimit);
         }
-        Ok(ConfigFingerprint {
-            sha256: hex::encode(Sha256::digest(&bytes)),
-            size_bytes: u64::try_from(bytes.len()).map_err(|_| AdapterError::OutputLimit)?,
-        })
+        Ok(bytes)
     }
 
     // Only the complete TLS materializer can reach this.
@@ -40,46 +45,20 @@ impl Adapter {
         desired_revision: u64,
         effect: EffectIdentity<'_>,
     ) -> Result<ConfigApplyResult, AdapterError> {
-        self.apply_validated_config_inner(
-            candidate,
-            candidate_hash,
-            expected_current_hash,
-            desired_revision,
-            effect,
-            true,
-        )
-        .await
-    }
-
-    async fn apply_validated_config_inner(
-        &self,
-        candidate: &[u8],
-        candidate_hash: &[u8],
-        expected_current_hash: &[u8],
-        desired_revision: u64,
-        effect: EffectIdentity<'_>,
-        complete: bool,
-    ) -> Result<ConfigApplyResult, AdapterError> {
         let _guard = self.config_plan_lock.lock().await;
         let _file_lock = lock_config_file(&self.resources.config)?;
-        let before = self.config_fingerprint().await?;
-        let before_bytes = tokio::fs::read(&self.resources.config)
-            .await
-            .map_err(AdapterError::Io)?;
-        let previous_hash =
-            hex::decode(&before.sha256).map_err(|_| AdapterError::MalformedOutput)?;
+        let before_bytes = self.read_config().await?;
+        let previous_hash = Sha256::digest(&before_bytes).to_vec();
         // Reject a stale plan while the config lock still proves no effect occurred. A current
         // candidate remains eligible for post-publish crash recovery below.
         if previous_hash != expected_current_hash && previous_hash != candidate_hash {
             return Err(AdapterError::Unavailable);
         }
-        if complete {
-            complete_config::validate_reload_bindings(
-                &before_bytes,
-                candidate,
-                &self.resources.audit_hook,
-            )?;
-        }
+        complete_config::validate_reload_bindings(
+            &before_bytes,
+            candidate,
+            &self.resources.audit_hook,
+        )?;
         let preparation = self.with_effect_store(true, |effect_store| {
             effect_store.prepare(
                 "config_apply",
@@ -118,7 +97,7 @@ impl Adapter {
             .ok_or(AdapterError::InvalidResource)?;
         let id = Uuid::now_v7();
         let backup_path = self
-            .publish_config_candidate(parent, id, candidate, complete)
+            .publish_config_candidate(parent, id, candidate, &before_bytes)
             .await?;
         let new_health = self.config_health().await;
         if new_health.is_ok() {
@@ -135,7 +114,7 @@ impl Adapter {
             return Ok(applied_config(
                 candidate_hash,
                 &previous_hash,
-                hex::decode(observed.sha256).map_err(|_| AdapterError::MalformedOutput)?,
+                observed.sha256,
                 desired_revision,
             ));
         }
@@ -162,7 +141,7 @@ impl Adapter {
             atomic_replace(backup_path, &self.resources.config).await?;
             self.config_health().await?;
             let observed = self.config_fingerprint().await?;
-            if observed.sha256 != hex::encode(&previous_hash) {
+            if observed.sha256 != previous_hash {
                 return Err(AdapterError::Unavailable);
             }
             Ok::<ConfigFingerprint, AdapterError>(observed)
@@ -177,8 +156,7 @@ impl Adapter {
             Ok(observed) => Ok(ConfigApplyResult {
                 candidate_hash: candidate_hash.to_vec(),
                 previous_hash,
-                observed_hash: hex::decode(observed.sha256)
-                    .map_err(|_| AdapterError::MalformedOutput)?,
+                observed_hash: observed.sha256,
                 applied_revision: 0,
                 healthy: true,
                 rolled_back: true,
@@ -203,7 +181,7 @@ impl Adapter {
         parent: &std::path::Path,
         id: Uuid,
         candidate: &[u8],
-        complete: bool,
+        previous: &[u8],
     ) -> Result<PathBuf, AdapterError> {
         let stage_path = parent.join(format!(".ocservia-apply-{id}"));
         let backup_path = parent.join(format!(".ocservia-backup-{id}"));
@@ -214,31 +192,22 @@ impl Adapter {
         if self.take_config_apply_fault(1) {
             return Err(AdapterError::Io(io::Error::from_raw_os_error(28)));
         }
-        write_new_synced(
-            &backup_path,
-            &tokio::fs::read(&self.resources.config)
-                .await
-                .map_err(AdapterError::Io)?,
-            identity,
-        )
-        .await?;
+        write_new_synced(&backup_path, previous, identity).await?;
         #[cfg(test)]
         if self.take_config_apply_fault(2) {
             return Err(AdapterError::Unavailable);
         }
         write_new_synced(&stage_path, candidate, identity).await?;
         sync_directory(parent).await?;
-        if complete {
-            self.execute(
-                &self.resources.ocserv,
-                &[
-                    "-t",
-                    "-c",
-                    stage_path.to_str().ok_or(AdapterError::InvalidResource)?,
-                ],
-            )
-            .await?;
-        }
+        self.execute(
+            &self.resources.ocserv,
+            &[
+                "-t",
+                "-c",
+                stage_path.to_str().ok_or(AdapterError::InvalidResource)?,
+            ],
+        )
+        .await?;
         #[cfg(test)]
         if self.take_config_apply_fault(3) {
             return Err(AdapterError::Unavailable);
@@ -300,7 +269,7 @@ impl Adapter {
             && self
                 .config_fingerprint()
                 .await
-                .is_ok_and(|observed| observed.sha256 == hex::encode(expected_current_hash))
+                .is_ok_and(|observed| observed.sha256 == expected_current_hash)
         {
             self.with_effect_store(true, |effect_store| {
                 effect_store.mark_absent("config_apply", "ocserv.conf", desired_revision, effect)

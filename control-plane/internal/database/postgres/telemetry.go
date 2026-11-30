@@ -53,7 +53,7 @@ func (s telemetryStore) Node(ctx context.Context, id uuid.UUID) (telemetrystore.
 }
 
 func (s telemetryStore) Sessions(ctx context.Context, id uuid.UUID, after string, limit int) ([]telemetrystore.ReadSession, error) {
-	return collectRows(ctx, s.tx.store, `SELECT session_id,username,host(client_ip),host(vpn_ip),observed_at,connected_at,reported_start_estimated,COALESCE(bytes_in,0),COALESCE(bytes_out,0),bytes_in IS NULL,bytes_out IS NULL FROM node_sessions WHERE node_id=$1 AND session_id>$2 ORDER BY session_id LIMIT $3`, func(r Rows) (v telemetrystore.ReadSession, err error) {
+	return collectRows(ctx, s.tx.store, `SELECT session_id,username,host(client_ip),host(vpn_ip),observed_at,connected_at,start_estimated,COALESCE(bytes_in,0),COALESCE(bytes_out,0),bytes_in IS NULL,bytes_out IS NULL FROM node_sessions WHERE node_id=$1 AND session_id>$2 ORDER BY session_id LIMIT $3`, func(r Rows) (v telemetrystore.ReadSession, err error) {
 		err = r.Scan(&v.ID, &v.Username, &v.ClientIP, &v.VPNIP, &v.ObservedAt, &v.ConnectedAt, &v.StartEstimated, &v.BytesIn, &v.BytesOut, &v.BytesInMissing, &v.BytesOutMissing)
 		return
 	}, id, after, limit)
@@ -64,10 +64,6 @@ func (s telemetryStore) IPBans(ctx context.Context, id uuid.UUID, limit int) ([]
 		err = r.Scan(&v.IP, &v.SecondsRemaining)
 		return
 	}, id, limit)
-}
-
-func (s telemetryStore) LockNode(ctx context.Context, node uuid.UUID) error {
-	return s.tx.QueryRow(ctx, `SELECT id FROM nodes WHERE id=$1 FOR NO KEY UPDATE`, node).Scan(&node)
 }
 
 // InsertObservation writes documents through their JSONB input types. PostgreSQL
@@ -133,7 +129,6 @@ func (s telemetryStore) ReplaceSessions(ctx context.Context, node uuid.UUID, obs
 	bytesIn := make([]*int64, len(sessions))
 	bytesOut := make([]*int64, len(sessions))
 	estimated := make([]bool, len(sessions))
-	reportedEstimated := make([]*bool, len(sessions))
 	for i, session := range sessions {
 		ids[i] = session.ID
 		usernames[i] = session.Username
@@ -147,23 +142,18 @@ func (s telemetryStore) ReplaceSessions(ctx context.Context, node uuid.UUID, obs
 			bytesOut[i] = &sessions[i].BytesOut
 		}
 		estimated[i] = session.StartEstimated
-		if !session.Legacy {
-			reportedEstimated[i] = &estimated[i]
-		}
 	}
-	_, err := s.tx.Exec(ctx, `INSERT INTO node_sessions (node_id,session_id,username,client_ip,connected_at,bytes_in,bytes_out,observed_at,vpn_ip,start_estimated,reported_start_estimated)
-		SELECT $1,u.session_id,u.username,u.client_ip::inet,u.connected_at,u.bytes_in,u.bytes_out,$8,NULLIF(u.vpn_ip,'')::inet,u.estimated,u.reported_estimated
-		FROM unnest($2::text[],$3::text[],$4::text[],$5::timestamptz[],$6::bigint[],$7::bigint[],$9::text[],$10::bool[],$11::bool[]) AS u(session_id,username,client_ip,connected_at,bytes_in,bytes_out,vpn_ip,estimated,reported_estimated)`,
-		node, ids, usernames, ips, connectedAt, bytesIn, bytesOut, observed, vpnIPs, estimated, reportedEstimated)
+	_, err := s.tx.Exec(ctx, `INSERT INTO node_sessions (node_id,session_id,username,client_ip,connected_at,bytes_in,bytes_out,observed_at,vpn_ip,start_estimated)
+		SELECT $1,u.session_id,u.username,u.client_ip::inet,u.connected_at,u.bytes_in,u.bytes_out,$8,NULLIF(u.vpn_ip,'')::inet,u.estimated
+		FROM unnest($2::text[],$3::text[],$4::text[],$5::timestamptz[],$6::bigint[],$7::bigint[],$9::text[],$10::bool[]) AS u(session_id,username,client_ip,connected_at,bytes_in,bytes_out,vpn_ip,estimated)`,
+		node, ids, usernames, ips, connectedAt, bytesIn, bytesOut, observed, vpnIPs, estimated)
 	if err != nil {
 		return err
 	}
 	_, err = s.tx.Exec(ctx, `INSERT INTO vpn_session_history
 		(node_id, session_id, username, client_ip, connected_at, last_seen_at, bytes_in, bytes_out,vpn_ip,start_estimated)
-		SELECT node_id, session_id, username, client_ip, connected_at, observed_at, bytes_in, bytes_out,vpn_ip,reported_start_estimated
+		SELECT node_id, session_id, username, client_ip, connected_at, observed_at, bytes_in, bytes_out,vpn_ip,start_estimated
 		FROM node_sessions WHERE node_id=$1
-        -- Older Agents used the snapshot time as the start on every heartbeat.
-        AND NOT (reported_start_estimated IS NULL AND vpn_ip IS NULL AND connected_at=observed_at)
 		ON CONFLICT (node_id, session_id, connected_at) DO UPDATE SET
 		last_seen_at=excluded.last_seen_at, absent_at=NULL, client_ip=excluded.client_ip, vpn_ip=COALESCE(excluded.vpn_ip,vpn_session_history.vpn_ip),
 		bytes_in=excluded.bytes_in, bytes_out=excluded.bytes_out, start_estimated=excluded.start_estimated`, node)
@@ -436,16 +426,7 @@ func (b *Backend) ValidateTelemetryRuntime(ctx context.Context) error {
 // UsageStore borrows a transaction; it cannot open or commit another one.
 type UsageStore struct{ tx *transaction }
 
-func NewUsageStore(tx database.Tx) *UsageStore {
-	return &UsageStore{tx: database.Must[*transaction](tx)}
-}
-
 func (t *transaction) UsageStore() userstore.UsageStore { return &UsageStore{tx: t} }
-
-func (s *UsageStore) LockNode(ctx context.Context, nodeID uuid.UUID) error {
-	var id uuid.UUID
-	return s.tx.QueryRow(ctx, `SELECT id FROM nodes WHERE id=$1 FOR NO KEY UPDATE`, nodeID).Scan(&id)
-}
 
 func (s *UsageStore) LockCursors(ctx context.Context, nodeID uuid.UUID, keys []userstore.UsageKey) (map[userstore.UsageKey]userstore.UsageCursor, error) {
 	cursors := make(map[userstore.UsageKey]userstore.UsageCursor, len(keys))
@@ -460,14 +441,14 @@ func (s *UsageStore) LockCursors(ctx context.Context, nodeID uuid.UUID, keys []u
 	}
 	// Only an ID present in the previous complete snapshot can continue.
 	err := walkRows(ctx, s.tx.store, `SELECT k.session_id,k.connected_at,c.connected_at,c.username,COALESCE(c.rx_bytes,-1),COALESCE(c.tx_bytes,-1),c.observed_at,
-		COALESCE(host(s.vpn_ip),''),s.start_estimated,COALESCE(s.bytes_in>0,false),COALESCE(s.bytes_out>0,false),
+		COALESCE(host(s.vpn_ip),''),COALESCE(s.start_estimated,false),
 		COALESCE(c.generation,''),COALESCE(c.boot_id,''),COALESCE(c.agent_instance_id,'00000000-0000-0000-0000-000000000000'::uuid)
 		FROM unnest($2::text[],$3::timestamptz[]) AS k(session_id,connected_at)
 		JOIN node_sessions s ON s.node_id=$1 AND s.session_id=k.session_id
 		JOIN user_usage_cursors c ON (c.node_id,c.session_id,c.connected_at)=(s.node_id,s.session_id,s.connected_at) FOR UPDATE OF c`, func(r Rows) error {
 		var cursor userstore.UsageCursor
 		var requested time.Time
-		if err := r.Scan(&cursor.SessionID, &requested, &cursor.Connected, &cursor.Username, &cursor.RXBytes, &cursor.TXBytes, &cursor.ObservedAt, &cursor.VPNIP, &cursor.Estimated, &cursor.RXPositive, &cursor.TXPositive, &cursor.Generation, &cursor.BootID, &cursor.Instance); err != nil {
+		if err := r.Scan(&cursor.SessionID, &requested, &cursor.Connected, &cursor.Username, &cursor.RXBytes, &cursor.TXBytes, &cursor.ObservedAt, &cursor.VPNIP, &cursor.Estimated, &cursor.Generation, &cursor.BootID, &cursor.Instance); err != nil {
 			return err
 		}
 		cursor.Connected = cursor.Connected.UTC().Truncate(time.Microsecond)

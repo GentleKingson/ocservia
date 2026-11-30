@@ -317,9 +317,9 @@ pub struct IpBanList {
 /// Fingerprint of the fixed ocserv configuration.
 #[derive(Clone, PartialEq, Eq, Message)]
 pub struct ConfigFingerprint {
-    /// Lowercase SHA-256 digest.
-    #[prost(string, tag = "1")]
-    pub sha256: String,
+    /// Raw SHA-256 digest; telemetry encodes it at the JSON boundary.
+    #[prost(bytes = "vec", tag = "1")]
+    pub sha256: Vec<u8>,
     /// Bytes included in the fingerprint.
     #[prost(uint64, tag = "2")]
     pub size_bytes: u64,

@@ -2,7 +2,6 @@ package devsim
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"time"
@@ -64,14 +63,16 @@ func (s *Service) CreateSimulation(ctx context.Context, scenario SimulationScena
 	if err != nil {
 		return operations.Operation{}, err
 	}
-	endpoint := sha256.Sum256(append([]byte("ocservia/development-simulator/"), node[:]...))
+	// A simulator endpoint is a 16-byte namespace followed by the node UUID.
+	// Keep the encoding in sync with transportd-stub.
+	endpoint := append([]byte("ocservia-devsim/"), node[:]...)
 	err = database.Within(ctx, s.backend, database.ReadCommitted, func(tx database.Tx) error {
 		store := devsimstore.FromTransaction(tx)
 		workspace, err = store.EnsureWorkspace(ctx, workspace, workspaceSlug, now)
 		if err != nil {
 			return fmt.Errorf("ensure simulator workspace: %w", err)
 		}
-		if err := store.InsertSimulation(ctx, devsimstore.Simulation{WorkspaceID: workspace, NodeID: node, OperationID: operation, CommandID: command, Endpoint: endpoint[:], Envelope: envelope, RequestID: requestID, TraceID: tracecontext.TraceID(traceparent), Traceparent: traceparent, At: now, ExpiresAt: expires}); err != nil {
+		if err := store.InsertSimulation(ctx, devsimstore.Simulation{WorkspaceID: workspace, NodeID: node, OperationID: operation, CommandID: command, Endpoint: endpoint, Envelope: envelope, RequestID: requestID, TraceID: tracecontext.TraceID(traceparent), Traceparent: traceparent, At: now, ExpiresAt: expires}); err != nil {
 			return fmt.Errorf("insert simulator intent: %w", err)
 		}
 		return audit.AppendChainTx(ctx, tx, audit.ChainRecord{EventID: auditID, WorkspaceID: workspace, ActorType: "development_stub", ActorID: "developer", Action: "simulation.probe", ResourceType: "operation", ResourceID: operation, RequestID: requestID, TraceID: tracecontext.TraceID(traceparent), Reason: "development simulation probe", At: now})

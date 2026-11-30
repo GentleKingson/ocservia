@@ -2,13 +2,11 @@ package auth
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"strings"
 	"testing"
 
 	"github.com/google/uuid"
-	"golang.org/x/crypto/argon2"
 )
 
 func TestNewPasswordPolicyAndEntrypoints(t *testing.T) {
@@ -40,12 +38,6 @@ func TestNewPasswordPolicyAndEntrypoints(t *testing.T) {
 			}
 		}
 	}
-}
-
-func legacyPasswordHash(password string) string {
-	salt := []byte("legacy-test-salt!")
-	key := argon2.IDKey([]byte(password), salt, passwordTime, passwordMemory, passwordThreads, passwordKeyBytes)
-	return "$argon2id$v=19$m=19456,t=2,p=1$" + base64.RawStdEncoding.EncodeToString(salt) + "$" + base64.RawStdEncoding.EncodeToString(key)
 }
 
 func TestArgon2idHashAndVerify(t *testing.T) {

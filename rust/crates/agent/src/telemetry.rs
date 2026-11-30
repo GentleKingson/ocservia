@@ -114,7 +114,7 @@ pub(super) fn build_telemetry(
                 version.clone_from(&value.version);
             }
             Some(privd_response::Result::ConfigFingerprint(value)) => {
-                fingerprint = serde_json::json!({"config_sha256":value.sha256,"config_size_bytes":value.size_bytes});
+                fingerprint = serde_json::json!({"config_sha256":hex::encode(&value.sha256),"config_size_bytes":value.size_bytes});
             }
             Some(privd_response::Result::SessionList(value)) => {
                 sessions = Some(session.session_cache.observe(value, now));

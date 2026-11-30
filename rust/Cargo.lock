@@ -2538,7 +2538,6 @@ dependencies = [
  "prost-types",
  "rustix",
  "serde_json",
- "sha2 0.10.9",
  "tokio",
  "tokio-stream",
  "tonic",

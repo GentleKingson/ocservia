@@ -157,7 +157,8 @@ revision closes any connection still holding an older grant.
 
 Protocol `1.0` and grantless handshakes are retired and rejected by the Controller,
 `transportd`, and `Agent`. Every session requires a Controller-signed `SessionGrantV1`
-under protocol `1.1`. The shared test vector for session grants is
+under protocol `1.1`, an owner term, and both enrolled password sealing descriptors.
+The shared test vector for session grants is
 `testdata/session-grant-v1.json`.
 
 ## Provisioning and rotation

@@ -82,8 +82,6 @@ type PolicyRequest struct {
 	RequestID, Traceparent                  string
 }
 
-type UsageSample = userstore.UsageSample
-
 type userMutator interface {
 	MutatePolicyEnforcement(context.Context, userstate.MutationRequest) (operations.Operation, bool, error)
 }
@@ -372,16 +370,6 @@ func (s *Service) findUserOperation(ctx context.Context, nodeID uuid.UUID, usern
 		return uuid.Nil, false, nil
 	}
 	return operationID, err == nil, err
-}
-
-// RecordUsageTx converts monotonically increasing per-session counters into
-// durable monthly and lifetime UTC usage without double-counting replays.
-func RecordUsageTx(ctx context.Context, tx database.Tx, nodeID uuid.UUID, samples []UsageSample) error {
-	err := userstore.RecordUsageTransaction(ctx, tx, nodeID, samples)
-	if errors.Is(err, userstore.ErrInvalidUsageSample) {
-		return ErrInvalidRequest
-	}
-	return err
 }
 
 func validatePolicyRequest(request PolicyRequest) error {

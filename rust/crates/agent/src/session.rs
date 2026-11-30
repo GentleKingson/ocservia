@@ -13,7 +13,6 @@ use ocservia_contracts::generated::ocserv::platform::agent::v1::{
     SessionHandshakeResponse,
 };
 use ocservia_contracts::relay::{system_dns_resolver, with_relay_tls_roots};
-use ocservia_contracts::session::READ_ONLY_SESSION_CAPABILITIES;
 use prost::Message;
 use std::collections::HashSet;
 use std::future::Future;
@@ -87,34 +86,37 @@ async fn wait_for_session_expiry(
 }
 
 pub(super) fn supported_capabilities() -> Vec<String> {
-    READ_ONLY_SESSION_CAPABILITIES
-        .iter()
-        .copied()
-        .chain([
-            "synthetic.noop",
-            "synthetic.echo",
-            "command.strict-wire.v1",
-            "privd_result_attestation_v1",
-            "ocserv.session.disconnect",
-            "ocserv.session.terminate",
-            "ocserv.ip_ban.remove",
-            "ocserv.service.reload",
-            "ocserv.users.write",
-            "ocserv.groups.write",
-            "ocserv.config.complete.plan",
-            "ocserv.config.complete.apply",
-            "config.auth",
-            "config.tls",
-            "config.sessions",
-            "config.network",
-            "config.limits",
-            "config.runtime",
-            "ocserv.certificate.issue",
-            "ocserv.certificate.revoke",
-            "ocserv.agent.upgrade.v2",
-        ])
-        .map(str::to_owned)
-        .collect()
+    [
+        "ocserv.config_fingerprint.read",
+        "ocserv.ip_bans.read",
+        "ocserv.sessions.read",
+        "ocserv.status.read",
+        "ocserv.version.read",
+        "synthetic.noop",
+        "synthetic.echo",
+        "command.strict-wire.v1",
+        "privd_result_attestation_v1",
+        "ocserv.session.disconnect",
+        "ocserv.session.terminate",
+        "ocserv.ip_ban.remove",
+        "ocserv.service.reload",
+        "ocserv.users.write",
+        "ocserv.groups.write",
+        "ocserv.config.complete.plan",
+        "ocserv.config.complete.apply",
+        "config.auth",
+        "config.tls",
+        "config.sessions",
+        "config.network",
+        "config.limits",
+        "config.runtime",
+        "ocserv.certificate.issue",
+        "ocserv.certificate.revoke",
+        "ocserv.agent.upgrade.v2",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect()
 }
 
 /// Session capabilities this node can honor now. `occtl terminate` exists

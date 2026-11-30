@@ -21,7 +21,6 @@ use ocservia_contracts::generated::ocserv::platform::transport::v1::{
 };
 use ocservia_contracts::traceparent::validate_status as validate_traceparent;
 use prost::Message;
-use sha2::{Digest as _, Sha256};
 use tokio::sync::{Mutex, Semaphore, mpsc, watch};
 use tokio_stream::{Stream, wrappers::ReceiverStream};
 use tonic::{Request, Response, Status};
@@ -720,10 +719,8 @@ fn new_event(
 }
 
 fn simulator_endpoint(node_id: &[u8]) -> Vec<u8> {
-    let mut digest = Sha256::new();
-    digest.update(b"ocservia/development-simulator/");
-    digest.update(node_id);
-    digest.finalize().to_vec()
+    // Keep the 16-byte namespace + UUID encoding in sync with Controller devsim.
+    [b"ocservia-devsim/".as_slice(), node_id].concat()
 }
 
 fn now_timestamp() -> prost_types::Timestamp {

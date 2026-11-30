@@ -39,11 +39,6 @@ func normalizeAuthLimitSource(source netip.Addr) netip.Addr {
 	return source
 }
 
-func (a *authAdmission) admit(source netip.Addr, now time.Time) (func(), time.Duration) {
-	release, retry, _ := a.admitReason(source, now)
-	return release, retry
-}
-
 func (a *authAdmission) admitReason(source netip.Addr, now time.Time) (func(), time.Duration, authLogKind) {
 	source = normalizeAuthLimitSource(source)
 	a.mu.Lock()

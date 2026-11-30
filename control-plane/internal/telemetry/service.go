@@ -60,7 +60,7 @@ type Snapshot struct {
 // read-only by the Agent through its heartbeat.
 type UpgradeResult struct {
 	OperationID   uuid.UUID                        `json:"operation_id"`
-	State         string                           `json:"state"`
+	State         agentv1.AgentUpgradeOutcomeState `json:"state"`
 	TargetVersion string                           `json:"target_version"`
 	CompletedAt   time.Time                        `json:"completed_at"`
 	Detail        string                           `json:"detail,omitempty"`
@@ -253,19 +253,6 @@ func agentUpgradeOutcomeState(state agentv1.AgentUpgradeOutcomeState) string {
 		return "rolled_back"
 	default:
 		return ""
-	}
-}
-
-func agentUpgradeOutcomeProtoState(state string) agentv1.AgentUpgradeOutcomeState {
-	switch state {
-	case "succeeded":
-		return agentv1.AgentUpgradeOutcomeState_AGENT_UPGRADE_OUTCOME_STATE_SUCCEEDED
-	case "failed":
-		return agentv1.AgentUpgradeOutcomeState_AGENT_UPGRADE_OUTCOME_STATE_FAILED
-	case "rolled_back":
-		return agentv1.AgentUpgradeOutcomeState_AGENT_UPGRADE_OUTCOME_STATE_ROLLED_BACK
-	default:
-		return agentv1.AgentUpgradeOutcomeState_AGENT_UPGRADE_OUTCOME_STATE_UNSPECIFIED
 	}
 }
 

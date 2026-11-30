@@ -274,8 +274,3 @@ func secureCookie(name, value string, expires time.Time) *http.Cookie {
 func ClearCookie(name string) *http.Cookie {
 	return &http.Cookie{Name: name, Value: "", Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: -1, Expires: time.Unix(1, 0)}
 }
-
-func TokenHash(token string) []byte {
-	digest := sha256.Sum256([]byte(token))
-	return digest[:]
-}

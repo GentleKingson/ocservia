@@ -22,28 +22,21 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-func (s *Service) IngestWire(ctx context.Context, expectedNodeID uuid.UUID, payload []byte) (bool, error) {
-	batch, payloadBytes, err := s.validateWire(expectedNodeID, payload)
-	if err != nil {
-		return false, err
-	}
-	return s.ingest(ctx, batch, payloadBytes)
-}
-
-func (s *Service) validateWire(expectedNodeID uuid.UUID, payload []byte) (Batch, int, error) {
+// IngestWireTransaction stores telemetry in the transaction that locked node and endpoint trust.
+func (s *Service) IngestWireTransaction(ctx context.Context, tx database.Tx, expectedNodeID uuid.UUID, payload []byte) (bool, error) {
 	batch, err := decodeWire(payload)
 	if err != nil {
-		return Batch{}, 0, fmt.Errorf("%w: %v", ErrInvalidTelemetry, err)
+		return false, fmt.Errorf("%w: %v", ErrInvalidTelemetry, err)
 	}
 	if batch.NodeID != expectedNodeID {
-		return Batch{}, 0, fmt.Errorf("%w: telemetry node identity mismatch", ErrInvalidTelemetry)
+		return false, fmt.Errorf("%w: telemetry node identity mismatch", ErrInvalidTelemetry)
 	}
 	// decodeWire already enforces 0 < len(payload) <= MaxBatchBytes on the wire
 	// frame; skip throwaway JSON re-serialization of the decoded Batch.
 	if err := validateBatch(batch, s.now()); err != nil {
-		return Batch{}, 0, fmt.Errorf("%w: %v", ErrInvalidTelemetry, err)
+		return false, fmt.Errorf("%w: %v", ErrInvalidTelemetry, err)
 	}
-	return batch, len(payload), nil
+	return s.ingestTx(ctx, tx, batch, len(payload))
 }
 
 func wirePriorityKind(priority agentv1.TelemetryPriority) string {
@@ -114,17 +107,13 @@ func decodeWire(payload []byte) (Batch, error) {
 			if operationErr != nil || item.GetCompletedUnixMs() == 0 || item.GetCompletedUnixMs() > math.MaxInt64 {
 				return Batch{}, errors.New("upgrade result report identity or time invalid")
 			}
-			var proof *agentv1.AgentUpgradeResultProof
-			if item.GetPrivilegedResultProof() != nil {
-				proof = proto.Clone(item.GetPrivilegedResultProof()).(*agentv1.AgentUpgradeResultProof)
-			}
 			batch.Snapshot.UpgradeResults = append(batch.Snapshot.UpgradeResults, UpgradeResult{
 				OperationID:   operationID,
-				State:         agentUpgradeOutcomeState(item.GetState()),
+				State:         item.GetState(),
 				TargetVersion: item.GetTargetVersion(),
 				CompletedAt:   time.UnixMilli(int64(item.GetCompletedUnixMs())).UTC(),
 				Detail:        item.GetDetail(),
-				Proof:         proof,
+				Proof:         item.GetPrivilegedResultProof(),
 			})
 		}
 	}
@@ -134,21 +123,19 @@ func decodeWire(payload []byte) (Batch, error) {
 			if item.GetConnectedAt() == nil || item.GetConnectedAt().CheckValid() != nil {
 				return Batch{}, errors.New("session timestamp invalid")
 			}
+			if item.StartEstimated == nil {
+				return Batch{}, errors.New("session start source required")
+			}
 			if item.GetBytesIn() > math.MaxInt64 || item.GetBytesOut() > math.MaxInt64 {
 				return Batch{}, errors.New("session byte count invalid")
 			}
-			connected := item.GetConnectedAt().AsTime()
-			legacy := item.StartEstimated == nil
-			// Keep the legacy quota heuristic, not as evidence of the start source.
-			// Legacy occtl starts were minute-aligned; the fallback was the Agent's clock.
-			estimated := item.GetStartEstimated() || legacy && (!connected.Equal(connected.Truncate(time.Minute)) || connected.Equal(batch.Snapshot.ObservedAt))
 			batch.Sessions = append(batch.Sessions, Session{
 				ID:             item.GetSessionId(),
 				Username:       item.GetUsername(),
 				ClientIP:       item.GetClientIp(),
 				VPNIP:          item.GetVpnIp(),
-				ConnectedAt:    connected,
-				StartEstimated: estimated, Legacy: legacy, Generation: item.GetGeneration(),
+				ConnectedAt:    item.GetConnectedAt().AsTime(),
+				StartEstimated: item.GetStartEstimated(), Generation: item.GetGeneration(),
 				BytesInMissing: item.GetBytesInMissing(), BytesOutMissing: item.GetBytesOutMissing(),
 				BytesIn:  int64(item.GetBytesIn()),
 				BytesOut: int64(item.GetBytesOut()),
@@ -198,51 +185,8 @@ func decodeWire(payload []byte) (Batch, error) {
 	return batch, nil
 }
 
-func (s *Service) Ingest(ctx context.Context, batch Batch) (bool, error) {
-	payloadBytes, err := s.validateForIngest(batch)
-	if err != nil {
-		return false, err
-	}
-	return s.ingest(ctx, batch, payloadBytes)
-}
-
-func (s *Service) validateForIngest(batch Batch) (int, error) {
-	payload, err := json.Marshal(batch)
-	if err != nil || len(payload) > MaxBatchBytes {
-		return 0, errors.New("telemetry batch exceeds 512 KiB or is invalid")
-	}
-	if err := validateBatch(batch, s.now()); err != nil {
-		return 0, err
-	}
-	return len(payload), nil
-}
-
-func (s *Service) ingest(ctx context.Context, batch Batch, payloadBytes int) (bool, error) {
-	var ingested bool
-	err := database.Within(ctx, s.backend, database.ReadCommitted, func(tx database.Tx) error {
-		var err error
-		ingested, err = s.ingestTx(ctx, tx, batch, payloadBytes)
-		return err
-	})
-	return ingested && err == nil, err
-}
-
-// IngestWireTransaction keeps authentication and all ingestion writes in the caller's transaction.
-func (s *Service) IngestWireTransaction(ctx context.Context, tx database.Tx, expectedNodeID uuid.UUID, payload []byte) (bool, error) {
-	batch, size, err := s.validateWire(expectedNodeID, payload)
-	if err != nil {
-		return false, err
-	}
-	return s.ingestTx(ctx, tx, batch, size)
-}
-
 func (s *Service) ingestTx(ctx context.Context, tx database.Tx, batch Batch, payloadBytes int) (bool, error) {
 	store := telemetrystore.FromTransaction(tx)
-	if err := store.LockNode(ctx, batch.NodeID); errors.Is(err, database.ErrNotFound) {
-		return false, fmt.Errorf("%w: telemetry node is unavailable", ErrInvalidTelemetry)
-	} else if err != nil {
-		return false, fmt.Errorf("lock telemetry node: %w", err)
-	}
 	events := make([]telemetrystore.SecurityEvent, 0, len(batch.Security))
 	for _, e := range batch.Security {
 		events = append(events, telemetrystore.SecurityEvent{ID: e.ID, ObservedAt: e.ObservedAt.UTC(), Severity: e.Severity, Type: e.Type, Detail: e.Detail})
@@ -268,11 +212,11 @@ func (s *Service) ingestTx(ctx context.Context, tx database.Tx, batch Batch, pay
 			usage = append(usage, userstore.UsageSample{
 				SessionID: session.ID, Username: session.Username, Connected: session.ConnectedAt, ObservedAt: snap.ObservedAt,
 				RXBytes: session.BytesIn, TXBytes: session.BytesOut, RXMissing: session.BytesInMissing, TXMissing: session.BytesOutMissing,
-				StartEstimated: session.StartEstimated, Legacy: session.Legacy, Generation: session.Generation,
+				StartEstimated: session.StartEstimated, Generation: session.Generation,
 				VPNIP: session.VPNIP, BootID: snap.BootID, Instance: snap.AgentInstance,
 			})
 		}
-		if err := userstore.RecordUsageTransaction(ctx, tx, batch.NodeID, usage); err != nil {
+		if err := userstore.RecordUsageTx(ctx, tx, batch.NodeID, usage); err != nil {
 			if errors.Is(err, userstore.ErrInvalidUsageSample) {
 				return false, fmt.Errorf("%w: session usage identity conflict", ErrInvalidTelemetry)
 			}
@@ -299,14 +243,14 @@ func (s *Service) ingestTx(ctx context.Context, tx database.Tx, batch Batch, pay
 		}
 	}
 	for _, report := range snap.UpgradeResults {
-		verification, err := privdattestation.VerifyUpgradeResultTransaction(ctx, tx, batch.NodeID, report.OperationID, agentUpgradeOutcomeProtoState(report.State), report.TargetVersion, report.CompletedAt, report.Proof)
+		verification, err := privdattestation.VerifyUpgradeResultTransaction(ctx, tx, batch.NodeID, report.OperationID, report.State, report.TargetVersion, report.CompletedAt, report.Proof)
 		if err != nil {
 			return false, fmt.Errorf("verify reported agent upgrade result: %w", err)
 		}
 		if !verification.Verified() {
 			continue
 		}
-		if err := store.InsertUpgrade(ctx, batch.NodeID, telemetrystore.Upgrade{OperationID: report.OperationID, State: report.State, TargetVersion: report.TargetVersion, Detail: report.Detail, CompletedAt: verification.CompletedAt, Proof: verification.EncodedProof, PackageSHA256: verification.PackageSHA256}); err != nil {
+		if err := store.InsertUpgrade(ctx, batch.NodeID, telemetrystore.Upgrade{OperationID: report.OperationID, State: agentUpgradeOutcomeState(report.State), TargetVersion: report.TargetVersion, Detail: report.Detail, CompletedAt: verification.CompletedAt, Proof: verification.EncodedProof, PackageSHA256: verification.PackageSHA256}); err != nil {
 			return false, err
 		}
 	}
@@ -387,13 +331,13 @@ func validateUpgradeResults(nodeID uuid.UUID, results []UpgradeResult) error {
 	}
 	seenUpgradeOperations := make(map[uuid.UUID]struct{}, len(results))
 	for _, report := range results {
-		if report.OperationID.Version() != 7 || report.State == "" || !semanticpayload.ValidAgentUpgradeTargetVersion(report.TargetVersion) || !validText(report.Detail, 160) || report.Proof == nil {
+		if report.OperationID.Version() != 7 || agentUpgradeOutcomeState(report.State) == "" || !semanticpayload.ValidAgentUpgradeTargetVersion(report.TargetVersion) || !validText(report.Detail, 160) || report.Proof == nil {
 			return errors.New("upgrade result report is invalid")
 		}
 		if _, err := privdattestation.CanonicalAgentUpgradeResultProofV1(report.Proof); err != nil ||
 			!bytes.Equal(report.Proof.GetNodeId(), nodeID[:]) ||
 			!bytes.Equal(report.Proof.GetOperationId(), report.OperationID[:]) ||
-			report.Proof.GetState() != agentUpgradeOutcomeProtoState(report.State) ||
+			report.Proof.GetState() != report.State ||
 			report.Proof.GetTargetVersion() != report.TargetVersion ||
 			!upgradeResultCompletedAtMatches(report.Proof, report.CompletedAt) {
 			return errors.New("upgrade result proof claims are invalid")
