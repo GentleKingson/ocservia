@@ -26,6 +26,8 @@ set -euo pipefail
 umask 077
 readonly DEFAULT_VERSION=""
 SCRIPT_LIB="$(dirname "${BASH_SOURCE[0]}")/../lib"
+# shellcheck source=deploy/lib/host-platform.sh
+source "${SCRIPT_LIB}/host-platform.sh" # release-embed
 # shellcheck source=deploy/lib/node-bootstrap.sh
 source "${SCRIPT_LIB}/node-bootstrap.sh" # release-embed
 NON_INTERACTIVE=false
@@ -206,22 +208,13 @@ forward_root_lifecycle() {
     bash "${INSTALLER_PATH}" "${reexec_arguments[@]}"
 }
 
-resolve_architecture() {
-  case "$(uname -m)" in
-    x86_64) ARCH_WORD=amd64; RPM_ARCH=x86_64 ;;
-    aarch64) ARCH_WORD=arm64; RPM_ARCH=aarch64 ;;
-    *) fail "unsupported architecture '$(uname -m)'; managed-node releases support linux/amd64 and linux/arm64" ;;
-  esac
-}
-
 detect_platform() {
-  local os_id os_version_id
-  [[ -r "/etc/os-release" ]] ||
-    fail "cannot read the OS release file /etc/os-release; supported hosts are ${SUPPORTED_HOSTS}"
-  read -r os_id os_version_id < <(
-    . /etc/os-release
-    printf '%s %s\n' "${ID:-}" "${VERSION_ID:-}"
-  )
+  local platform os_id os_version_id
+  ARCH_WORD="$(host_architecture)" || fail "supported hosts are ${SUPPORTED_HOSTS}"
+  RPM_ARCH=x86_64
+  [[ "${ARCH_WORD}" != arm64 ]] || RPM_ARCH=aarch64
+  platform="$(host_os_release /etc/os-release)" || fail "supported hosts are ${SUPPORTED_HOSTS}"
+  IFS=: read -r os_id os_version_id _ <<<"${platform}"
   case "${os_id} ${os_version_id}" in
     "ubuntu 22.04" | "ubuntu 24.04" | "ubuntu 26.04" | "debian 12" | "debian 13")
       PACKAGE_FAMILY=deb
@@ -254,25 +247,8 @@ require_commands() {
   done
 }
 
-validate_operator_inputs() {
+validate_sealing_key_ids() {
   local variable
-  for variable in CONTROLLER_ENDPOINT_ID RELAY_URL_A \
-    RELAY_ACCESS_TOKEN_SOURCE CONTROLLER_COMMAND_VERIFICATION_KEY_SOURCE; do
-    [[ -n "${!variable:-}" ]] ||
-      fail "${variable} is not set; export the managed-node configuration before running the installer"
-  done
-  [[ "${CONTROLLER_ENDPOINT_ID}" =~ ^[0-9a-f]{64}$ ]] ||
-    fail "CONTROLLER_ENDPOINT_ID must be the 64-lowercase-hex Controller EndpointID"
-  # shellcheck disable=SC2153 # A was required through the allowlisted loop above.
-  case "${RELAY_URL_A}" in
-    https://*) ;;
-    *) fail "RELAY_URL_A must be an https:// dedicated relay URL" ;;
-  esac
-  # This value is written literally to a systemd EnvironmentFile.
-  # Reject characters that cannot round-trip; the binary validates URLs.
-  if [[ "${RELAY_URL_A}" =~ [[:space:]\"\'\`\$\\\?#@] ]]; then
-    fail "RELAY_URL_A must be literal credential-free HTTPS without query or fragment"
-  fi
   USER_PASSWORD_SEAL_KEY_ID="${USER_PASSWORD_SEAL_KEY_ID:-user-password-v1}"
   P12_PASSWORD_SEAL_KEY_ID="${P12_PASSWORD_SEAL_KEY_ID:-p12-password-v1}"
   for variable in USER_PASSWORD_SEAL_KEY_ID P12_PASSWORD_SEAL_KEY_ID; do
@@ -281,15 +257,6 @@ validate_operator_inputs() {
   done
   [[ "${USER_PASSWORD_SEAL_KEY_ID}" != "${P12_PASSWORD_SEAL_KEY_ID}" ]] ||
     fail "the two password sealing key IDs must be distinct"
-  ENROLLMENT_ENVIRONMENT="${ENROLLMENT_ENVIRONMENT:-production}"
-  [[ "${ENROLLMENT_ENVIRONMENT}" =~ ^[^[:space:]]{1,64}$ ]] ||
-    fail "ENROLLMENT_ENVIRONMENT must be 1-64 characters without whitespace"
-  for variable in RELAY_ACCESS_TOKEN_SOURCE CONTROLLER_COMMAND_VERIFICATION_KEY_SOURCE; do
-    [[ -f "${!variable}" && ! -L "${!variable}" && -s "${!variable}" ]] ||
-      fail "${variable} must be a non-empty regular file (not a symlink) provisioned through a protected channel"
-  done
-  openssl pkey -pubin -in "${CONTROLLER_COMMAND_VERIFICATION_KEY_SOURCE}" >/dev/null 2>&1 ||
-    fail "CONTROLLER_COMMAND_VERIFICATION_KEY_SOURCE is not a readable public key PEM"
 }
 
 validate_bootstrap_token_source() {
@@ -711,11 +678,10 @@ converge_enrollment() {
 ((EUID == 0)) || forward_root_lifecycle
 unset SUDO_USER
 echo "release identity: ${RELEASE_TAG}"
-resolve_architecture
 detect_platform
 require_commands
+validate_sealing_key_ids
 node_bootstrap_prepare
-validate_operator_inputs
 
 STAGING_DIR="$(mktemp -d /var/tmp/ocservia-managed-node.XXXXXX)"
 trap 'rm -rf -- "${STAGING_DIR}"; if [[ -n "${PACKAGE_DOWNLOAD}" ]]; then rm -f -- "${PACKAGE_DOWNLOAD}"; fi' EXIT

@@ -810,6 +810,13 @@ path. Run subsequent upgrades, rollbacks, and uninstalls through the Controller
 lifecycle scripts as described in
 [Upgrade, rollback and uninstall](#upgrade-rollback-and-uninstall).
 
+For every lifecycle command, `controller.sh --config /path/install.env <command>`
+uses the same protected configuration file and literal-value parser as the
+installer. Explicit environment variables still take precedence. Without
+`--config`, the launcher uses only its existing environment and defaults.
+Run these commands as the original lifecycle user; the config flag does not
+change privileges.
+
 Install, upgrade, rollback, start, and uninstall never create or rotate secrets, certificates, or identity keys. Run commands from the retained runtime's `deploy/production/controller.sh` with the validated configuration. The lifecycle verifies the runtime's `RELEASE` version/source commit against the manifest and its full `SHA256SUMS` inventory, retaining each selected bundle under the protected state root as `runtime-<tag>`. Upgrade downloads the exact target bundle if absent; rollback, start and uninstall reuse retained bundles. Existing invalid or modified bundles fail closed. Keep these files for recovery; they are not database backups and uninstall does not remove them. Legacy clean Git checkouts remain supported for existing explicit source-based calls and are not migrated automatically.
 
 Use the [interactive administrator reset](authentication.md#reset-the-local-administrator-password)
@@ -1078,7 +1085,7 @@ on your own that a recent backup file exists and is restorable. Run the upgrade
 from the retained runtime, using a protected release manifest that matches the Docker daemon architecture. The lifecycle downloads the exact target runtime when it is not already cached; versions without a runtime asset require the legacy checkout workflow and are not converted automatically.
 
 ```bash
-deploy/production/controller.sh upgrade \
+deploy/production/controller.sh --config /protected/install.env upgrade \
   --release-file /protected/release/controller-release-<arch>.json
 ```
 

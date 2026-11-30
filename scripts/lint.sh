@@ -23,7 +23,7 @@ if [[ "${scope}" != contracts ]]; then
       shell_sources+=("${path}")
     fi
     [[ "${path}" != *.py ]] || python_sources+=("${path}")
-  done < <(git ls-files -z -- scripts deploy)
+  done < <(git ls-files -z -- scripts deploy .agents)
   shellcheck -x "${shell_sources[@]}"
   # E225,E226,E231,E302,E303,E305,E306 spacing rules require preview mode in the pinned Ruff release.
   ruff check --preview --select E4,E7,E9,F,E225,E226,E231,E302,E303,E305,E306 -- "${python_sources[@]}"

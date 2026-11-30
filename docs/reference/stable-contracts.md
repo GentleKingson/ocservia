@@ -39,8 +39,10 @@ All Controller-issued commands follow the same delivery pipeline. Either
 upgrade services) or the user and group
 service signs and queues a typed command. The outbox worker dispatches it
 through `transportd`, and the Agent journal and privd record the resulting
-effect. The side-effect-free synthetic command endpoint exercises this full
-pipeline without mutating host state.
+effect. With real `transportd` and a connected Agent, the synthetic command
+endpoint exercises signed delivery and the Agent journal without calling privd
+or mutating host state. The development transport stub does not execute these
+commands or acknowledge their delivery.
 
 Callers queue a typed `noop` or `echo` command via
 `POST /api/v1/nodes/{node_id}/synthetic-commands`. Each request requires an
@@ -874,10 +876,10 @@ servicing the Relay, preserve its URL and TLS material, and after bringing it
 back online verify that Agents establish fresh connections and reconcile pending
 command results.
 
-In local development, `ocservia-transportd-stub` is the side-effect-free
-default and must never be used for production recovery. During incident
-recovery, preserve bootstrap tokens, endpoint bindings, node capabilities,
-and the Controller identity key (see
+In local development, `ocservia-transportd-stub` supplies bounded simulation
+probes, not a managed transport, and must never be used for production recovery.
+During incident recovery, preserve bootstrap tokens, endpoint bindings, node
+capabilities, and the Controller identity key (see
 [database recovery](../operations/incident-recovery.md#database-recovery)).
 
 ### Controller history compaction

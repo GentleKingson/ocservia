@@ -2,7 +2,8 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-STATE_ROOT="${OCSERV_CONTROLLER_STATE_ROOT:-${OCSERV_CONTROLLER_STATE_DIR:-/var/lib/ocservia-controller}}"
+# shellcheck source=deploy/lib/controller-runtime.sh
+source "${ROOT}/deploy/lib/controller-runtime.sh"
 COMPOSE_LAUNCHER="${OCSERV_CONTROLLER_COMPOSE_SH:-${ROOT}/deploy/production/compose.sh}"
 SMOKE_SCRIPT="${OCSERV_CONTROLLER_SMOKE_SH:-${ROOT}/deploy/production/controller-release-smoke.sh}"
 CURRENT_RELEASE=""
@@ -14,11 +15,12 @@ PURGE_DATA=false
 umask 077
 
 usage() {
-  echo "usage: $0 {install|upgrade} --release-file /path/controller-release-<amd64|arm64>.json" >&2
+  echo "usage: $0 [--config PATH] {install|upgrade} --release-file /path/controller-release-<amd64|arm64>.json" >&2
   echo "       $0 rollback" >&2
   echo "       $0 {start|health}" >&2
   echo "       $0 reset-local-admin" >&2
   echo "       $0 uninstall [--purge-data]" >&2
+  echo "       Prepend --config PATH to any command to load a protected install.env." >&2
   exit 2
 }
 
@@ -30,33 +32,19 @@ fail() {
 
 require_absolute_canonical_path() {
   local label="$1" path="$2" resolved
-  [[ "${path}" == /* ]] || fail "${label} must be an absolute path"
-  case "${path}" in
-    /|*/|*/../*|*/..|*/./*|*/.) fail "${label} must be a canonical path without traversal" ;;
-  esac
+  runtime_canonical_path "${path}" || fail "${label} must be a canonical absolute path"
   resolved="$(realpath -e -- "${path}")" || fail "${label} does not exist"
   [[ "${resolved}" == "${path}" ]] || fail "${label} must not contain symlink ancestry"
 }
 
 validate_ancestor() {
-  local ancestor="$1" ancestor_uid ancestor_mode
-  while true; do
-    IFS=: read -r ancestor_uid ancestor_mode < <(stat -c '%u:%a' "${ancestor}")
-    [[ "${ancestor_uid}" == "0" || "${ancestor_uid}" == "${EUID}" ]] ||
-      fail "state path ancestry must be root- or launcher-owned"
-    (( (8#${ancestor_mode} & 8#022) == 0 )) ||
-      fail "state path ancestry must not be group/world writable"
-    [[ "${ancestor}" == "/" ]] && break
-    ancestor="$(dirname -- "${ancestor}")"
-  done
+  runtime_protected_ancestry "$1" "${EUID}" ||
+    fail "path ancestry must be canonical, root- or launcher-owned, and not group/world-writable: $1"
 }
 
 prepare_state_root() {
   local parent state_uid state_mode
-  [[ "${STATE_ROOT}" == /* ]] || fail "state root must be an absolute path"
-  case "${STATE_ROOT}" in
-    /|*/|*/../*|*/..|*/./*|*/.) fail "state root must be a canonical path without traversal" ;;
-  esac
+  runtime_canonical_path "${STATE_ROOT}" || fail "state root must be a canonical absolute path"
 
   if [[ -L "${STATE_ROOT}" ]]; then
     fail "state root must not be a symlink"
@@ -64,7 +52,6 @@ prepare_state_root() {
     [[ -d "${STATE_ROOT}" ]] || fail "state root must be a directory"
   else
     parent="$(dirname -- "${STATE_ROOT}")"
-    require_absolute_canonical_path "state root parent" "${parent}"
     validate_ancestor "${parent}"
     mkdir -m 700 -- "${STATE_ROOT}" || fail "cannot create state root"
     return
@@ -141,8 +128,6 @@ select_release_source() {
   if [[ -f "${ROOT}/RELEASE" ]]; then
     local manifest_tag
     manifest_tag="$(jq -er -s '.[0].release_tag' "${manifest}")"
-    # shellcheck source=deploy/lib/controller-runtime.sh
-    source "${ROOT}/deploy/lib/controller-runtime.sh"
     source_root="${STATE_ROOT}/runtime-${manifest_tag}"
     if [[ ! -e "${source_root}" && ! -L "${source_root}" ]] &&
        [[ "$(cat "${ROOT}/RELEASE")" == "${manifest_tag} ${manifest_commit}" ]]; then
@@ -355,6 +340,15 @@ validate_prerequisites() {
   fi
 }
 
+if [[ "${1:-}" == --config ]]; then
+  (($# >= 3)) || usage
+  [[ -f "$2" ]] || fail "--config requires an existing install.env file"
+  # shellcheck source=deploy/lib/install-env.sh
+  source "${ROOT}/deploy/lib/install-env.sh"
+  install_env_load "$2" "${CONTROLLER_INSTALL_ENV_NAMES[@]}"
+  shift 2
+fi
+STATE_ROOT="${OCSERV_CONTROLLER_STATE_ROOT:-${OCSERV_CONTROLLER_STATE_DIR:-/var/lib/ocservia-controller}}"
 command="${1:-}"
 case "${command}" in
   install|upgrade)

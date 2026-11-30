@@ -20,6 +20,51 @@ runtime_valid_tag() {
   [[ "$1" =~ ^v[0-9]+[.][0-9]+[.][0-9]+(-rc[.][1-9][0-9]*)?$ ]]
 }
 
+controller_host_platform() {
+  local os id version codename suite
+  [[ "$(uname -s)" == Linux ]] || { echo 'Controller requires Linux' >&2; return 1; }
+  os="$(host_os_release "$1")" || return
+  IFS=: read -r id version codename <<<"${os}"
+  case "${id}:${version}" in
+    ubuntu:20.04) suite=focal ;;
+    ubuntu:22.04) suite=jammy ;;
+    ubuntu:24.04) suite=noble ;;
+    ubuntu:26.04) suite=resolute ;;
+    debian:11) suite=bullseye ;;
+    debian:12) suite=bookworm ;;
+    debian:13) suite=trixie ;;
+    *) echo "unsupported Controller OS: ${id:-unknown} ${version:-unknown}" >&2; return 1 ;;
+  esac
+  if [[ "${codename}" != "${suite}" ]]; then
+    echo "OS release codename '${codename}' does not match '${suite}' for ${id} ${version}; derived or customized distributions are unsupported" >&2
+    return 1
+  fi
+  printf '%s\n' "${os}"
+}
+
+runtime_canonical_path() {
+  [[ "$1" == /* && "$1" != */ && "$1" != *//* ]] || return 1
+  case "$1" in */../*|*/..|*/./*|*/.) return 1 ;; esac
+}
+
+# A caller may authorize a non-root lifecycle owner even when running as root.
+runtime_protected_component() {
+  local path="$1" launcher_uid="$2" owner mode metadata
+  [[ -d "${path}" && "$(realpath -e -- "${path}")" == "${path}" ]] || return 1
+  metadata="$(stat -c '%u:%a' -- "${path}")" || return
+  IFS=: read -r owner mode <<<"${metadata}"
+  [[ "${owner}" == 0 || "${owner}" == "${launcher_uid}" ]] && (( (8#${mode} & 8#022) == 0 ))
+}
+
+runtime_protected_ancestry() {
+  local path="$1" launcher_uid="$2"
+  while true; do
+    runtime_protected_component "${path}" "${launcher_uid}" || return
+    [[ "${path}" != / ]] || return 0
+    path="$(dirname -- "${path}")"
+  done
+}
+
 runtime_identity() {
   local root="$1" tag="$2" commit="${3:-}" actual_tag actual_commit extra
   runtime_valid_tag "${tag}" || fail "exact runtime release required"

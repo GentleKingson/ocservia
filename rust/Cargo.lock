@@ -2536,8 +2536,6 @@ dependencies = [
  "ocservia-test-support",
  "prost",
  "prost-types",
- "rustix",
- "serde_json",
  "tokio",
  "tokio-stream",
  "tonic",

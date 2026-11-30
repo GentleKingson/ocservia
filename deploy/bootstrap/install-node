@@ -28,28 +28,23 @@ download() {
 }
 
 main() {
-  local version="" version_seen=false root_lifecycle=false
+  local version="" version_seen=false
   local base asset url temporary cleanup_parent cleanup_directory command_name
   local -a installer_args=()
 
   umask 077
   if (($# == 0)); then
     [[ -t 0 && -t 1 ]] || fail "interactive installation requires a TTY; use --non-interactive"
-    installer_args+=(--interactive)
   fi
 
+  # Extract the asset selector; the managed installer owns token validation.
   while (($# > 0)); do
     case "$1" in
-      --join-token|--resume-install)
+      --join-token|--resume-install|--non-interactive|--root-lifecycle)
         installer_args+=("$1"); shift ;;
-      --package-sha256)
-        [[ $# -ge 2 && "$2" =~ ^[a-fA-F0-9]{64}$ ]] || fail "--package-sha256 requires a 64-character hexadecimal digest"
+      --package-sha256|--join-token-file)
+        (($# >= 2)) || fail "$1 requires a value"
         installer_args+=("$1" "$2"); shift 2 ;;
-      --join-token-file)
-        [[ $# -ge 2 && -f "$2" ]] || fail "--join-token-file requires an existing protected file"
-        installer_args+=(--join-token-file "$2"); shift 2 ;;
-      --non-interactive)
-        installer_args+=(--non-interactive); shift ;;
       --config)
         fail "manual configuration installation is retired; use an installation token or --resume-install" ;;
       --help|-h) usage ;;
@@ -58,12 +53,6 @@ main() {
         version="$2"
         version_seen=true
         shift 2
-        ;;
-      --root-lifecycle)
-        [[ "${root_lifecycle}" == false ]] || usage
-        root_lifecycle=true
-        installer_args+=(--root-lifecycle)
-        shift
         ;;
       *) usage ;;
     esac

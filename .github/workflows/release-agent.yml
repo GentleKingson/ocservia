@@ -51,15 +51,16 @@ jobs:
             exit 1
           fi
           {
-            echo "version=${INPUT_VERSION}"
-            echo "source_date_epoch=$(git log -1 --format=%ct)"
+            echo "VERSION=${INPUT_VERSION}"
+            echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)"
           } >>"${GITHUB_ENV}"
       - name: Build native Agent / privd / upgrader and packages
-        id: build-packages
+        env:
+          PACKAGE_ARCH: ${{ inputs.arch }}
+          OUTPUT_DIR: ${{ runner.temp }}/packages
         run: |
-          VERSION="${version}" PACKAGE_ARCH="${{ inputs.arch }}" \
-            OUTPUT_DIR="${RUNNER_TEMP}/packages" \
-            SOURCE_DATE_EPOCH="${source_date_epoch}" bash scripts/build-release-agent.sh
+          bash scripts/build-agent-binaries.sh
+          bash scripts/package-native-agent.sh
       - name: Prune stale Rocky Agent cache directories (main only)
         if: ${{ success() && github.ref == 'refs/heads/main' && steps.agent-target-cache.outputs.cache-hit != 'true' }}
         run: |
@@ -79,12 +80,11 @@ jobs:
       - name: Bind agent product identity and digests
         id: identity
         env:
-          PRODUCT_VERSION: ${{ env.version }}
           PRODUCT_ARCH: ${{ inputs.arch }}
         run: |
           sha256="$(python3 scripts/release-product-identity.py create --kind agent \
             --directory "$RUNNER_TEMP/packages" --source "$GITHUB_SHA" \
-            --version "$PRODUCT_VERSION" --arch "$PRODUCT_ARCH")"
+            --version "$VERSION" --arch "$PRODUCT_ARCH")"
           echo "sha256=$sha256" >>"$GITHUB_OUTPUT"
       - name: Upload package set
         id: upload

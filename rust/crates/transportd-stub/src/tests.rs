@@ -4,6 +4,7 @@ use super::*;
 use ocservia_contracts::generated::ocserv::platform::agent::v1::{
     CommandEnvelope, SemanticPayloadHashVersion, SyntheticEcho,
 };
+use prost::Message;
 use tokio_stream::StreamExt;
 
 fn uid() -> Vec<u8> {
@@ -97,27 +98,6 @@ async fn heartbeat_expiry_capacity_and_idempotency_invariants() {
     );
     assert_eq!(svc_exp.state.accepted_commands.lock().await.keys.len(), 0);
 
-    // Capacity mode reports bounds and emits telemetry.
-    let cap = StubService::new_capacity(8);
-    cap.send_command(Request::new(probe_req(uid(), uid(), probe(1, 0))))
-        .await
-        .expect("cap");
-    tokio::time::timeout(Duration::from_secs(1), async {
-        while cap.stats().await.active_tasks != 0 || cap.stats().await.accepted_commands != 1 {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("done");
-    let retained = cap.state.delivery.lock().await.retained.clone();
-    assert!(
-        retained
-            .iter()
-            .any(|e| e.r#type == i32::from(TransportEventType::Telemetry)
-                && TelemetryBatch::decode(e.payload.as_slice()).is_ok())
-    );
-    assert_eq!(cap.stats().await.task_capacity, 8);
-
     // Repeated idempotency key executes once, and keys are not evicted at capacity.
     let idem = StubService::new(1);
     let (n1, k1) = (uid(), uid());
@@ -154,12 +134,23 @@ async fn heartbeat_expiry_capacity_and_idempotency_invariants() {
 async fn reconcile_only_observes_without_accepting_or_running_commands() {
     for expired in [true, false] {
         let svc = StubService::new(8);
-        let mut exec = probe_req(uid(), uid(), probe(1, 0));
+        let mut scenario = probe(1, 0);
+        scenario.disconnect_after = true;
+        let exec = probe_req(uid(), uid(), scenario);
         let mut env = CommandEnvelope::decode(exec.command_envelope.as_slice()).expect("env");
-        env.payload = Some(command_envelope::Payload::SyntheticEcho(SyntheticEcho {
+        let mut unsupported = exec.clone();
+        let mut unsupported_env = env.clone();
+        unsupported_env.payload = Some(command_envelope::Payload::SyntheticEcho(SyntheticEcho {
             message: "test".into(),
         }));
-        exec.command_envelope = env.encode_to_vec();
+        unsupported.command_envelope = unsupported_env.encode_to_vec();
+        assert_eq!(
+            svc.send_command(Request::new(unsupported))
+                .await
+                .expect_err("echo requires a real Agent")
+                .code(),
+            tonic::Code::Unimplemented
+        );
         if expired {
             let now = SystemTime::now();
             env.issued_at = Some((now - Duration::from_mins(2)).into());
@@ -175,25 +166,19 @@ async fn reconcile_only_observes_without_accepting_or_running_commands() {
                 .into_inner()
                 .accepted
         );
-        tokio::task::yield_now().await;
-        assert_eq!(svc.stats().await.accepted_commands, 0);
+        assert!(svc.state.accepted_commands.lock().await.keys.is_empty());
+        assert_eq!(svc.state.tasks.available_permits(), 8);
 
-        assert!(
-            svc.send_command(Request::new(exec))
-                .await
-                .expect("exec")
-                .into_inner()
-                .accepted
-        );
+        svc.send_command(Request::new(exec)).await.expect("exec");
         tokio::time::timeout(Duration::from_secs(1), async {
-            while svc.stats().await.active_tasks != 0 {
+            while svc.state.tasks.available_permits() != 8 {
                 tokio::task::yield_now().await;
             }
         })
         .await
         .expect("done");
-        let before = svc.stats().await;
-        assert_eq!(before.accepted_commands, 1);
+        assert_eq!(svc.state.accepted_commands.lock().await.keys.len(), 1);
+        assert_eq!(svc.state.delivery.lock().await.retained.len(), 4);
         assert!(
             svc.send_command(Request::new(rec))
                 .await
@@ -201,8 +186,8 @@ async fn reconcile_only_observes_without_accepting_or_running_commands() {
                 .into_inner()
                 .accepted
         );
-        tokio::task::yield_now().await;
-        assert_eq!(svc.stats().await, before);
+        assert_eq!(svc.state.tasks.available_permits(), 8);
+        assert_eq!(svc.state.delivery.lock().await.retained.len(), 4);
     }
 }
 

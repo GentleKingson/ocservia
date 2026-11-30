@@ -6,6 +6,8 @@ umask 077
 
 readonly DEFAULT_VERSION=""
 SCRIPT_LIB="$(dirname "${BASH_SOURCE[0]}")/../lib"
+# shellcheck source=deploy/lib/host-platform.sh
+source "${SCRIPT_LIB}/host-platform.sh" # release-embed
 # shellcheck source=deploy/lib/controller-runtime.sh
 source "${SCRIPT_LIB}/controller-runtime.sh" # release-embed
 # shellcheck source=deploy/lib/install-env.sh
@@ -14,7 +16,6 @@ INTERACTIVE=false
 NON_INTERACTIVE=false
 (($# != 0)) || INTERACTIVE=true
 CONFIG_FILE="${PWD}/install.env"
-CONFIG_ROOT="${PWD}"
 VERSION="${DEFAULT_VERSION}"
 ROOT_LIFECYCLE=false
 CHECK_ONLY=false
@@ -80,16 +81,6 @@ install_ui_save() {
   echo "saved configuration: ${file} (mode 0600)"
 }
 
-valid_domain() {
-  local name="$1" label
-  [[ ${#name} -le 253 && "${name}" == *.* && "${name}" =~ ^[a-z0-9.-]+$ ]] || return 1
-  local IFS=.
-  for label in ${name}; do
-    [[ "${label}" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] || return 1
-  done
-  [[ "${name}" != .* && "${name}" != *. && "${name}" != *..* ]]
-}
-
 version_seen=false
 while (($# > 0)); do
   case "$1" in
@@ -152,21 +143,6 @@ resolve_source_root() {
       fail "HOME is not set; set OCSERV_CONTROLLER_SOURCE_ROOT to an explicit durable source root"
     SOURCE_ROOT="${HOME}/.local/share/ocservia/controller/releases"
   fi
-}
-
-validate_source_component() {
-  local component="$1" uid mode
-  [[ ! -L "${component}" ]] ||
-    fail "source root ancestry must not contain symlinks: ${component}"
-  [[ -d "${component}" ]] ||
-    fail "source root ancestry component is not a directory: ${component}"
-  [[ "$(realpath -e -- "${component}")" == "${component}" ]] ||
-    fail "source root ancestry must not contain symlinked paths: ${component}"
-  IFS=: read -r uid mode < <(stat -c '%u:%a' "${component}")
-  [[ "${uid}" == "0" || "${uid}" == "$(id -u)" ]] ||
-    fail "source root ancestry must be root- or launcher-owned: ${component}"
-  (( (8#${mode} & 8#022) == 0 )) ||
-    fail "source root ancestry must not be group/world-writable: ${component} (mode ${mode})"
 }
 
 # Resolve ./install.env from the invoking directory once, under the
@@ -236,17 +212,13 @@ quick_preflight() {
 walk_source_root() {
   local create="$1" component="" part
   local -a parts=()
-  [[ "${SOURCE_ROOT}" == /* ]] || fail "source root must be an absolute path: ${SOURCE_ROOT}"
-  case "${SOURCE_ROOT}" in
-    /|*/|*/../*|*/..|*/./*|*/.) fail "source root must be a canonical path without traversal: ${SOURCE_ROOT}" ;;
-  esac
-  [[ "${SOURCE_ROOT}" != *"//"* ]] ||
-    fail "source root must not contain empty path components: ${SOURCE_ROOT}"
+  runtime_canonical_path "${SOURCE_ROOT}" || fail "source root must be a canonical absolute path: ${SOURCE_ROOT}"
   IFS='/' read -r -a parts <<<"${SOURCE_ROOT#/}"
   for part in "${parts[@]}"; do
     component="${component%/}/${part}"
     if [[ -e "${component}" || -L "${component}" ]]; then
-      validate_source_component "${component}"
+      runtime_protected_component "${component}" "${EUID}" ||
+        fail "source root ancestry must be canonical, root- or launcher-owned, and not group/world-writable: ${component}"
     elif [[ "${create}" == true ]]; then
       mkdir -m 0700 -- "${component}" ||
         fail "cannot create source root component ${component}"
@@ -289,7 +261,7 @@ check_release_installer() {
 }
 
 require_run_tools() {
-  local tool VERSION ID VERSION_ID
+  local tool platform architecture
   for tool in tar gzip sha256sum find diff sort uniq awk sed mktemp; do
     command -v "${tool}" >/dev/null 2>&1 || fail "${tool} is required"
   done
@@ -297,15 +269,9 @@ require_run_tools() {
   if (( EUID != 0 )); then
     command -v sudo >/dev/null 2>&1 || fail "sudo is required for host preparation"
   fi
-  [[ "$(uname -s)" == Linux ]] || fail "Linux is required"
-  case "$(uname -m)" in x86_64|aarch64) ;; *) fail "unsupported architecture: $(uname -m)" ;; esac
-  # Read OS metadata before any installation or downloads.
-  . /etc/os-release
-  case "${ID}:${VERSION_ID}" in
-    ubuntu:20.04|ubuntu:22.04|ubuntu:24.04|ubuntu:26.04|debian:11|debian:12|debian:13) ;;
-    *) fail "unsupported Controller OS: ${ID} ${VERSION_ID}" ;;
-  esac
-  echo "platform: ${ID} ${VERSION_ID}, $(uname -m)"
+  platform="$(controller_host_platform /etc/os-release)" || exit 1
+  architecture="$(host_architecture)" || exit 1
+  echo "platform: ${platform%:*} (${architecture})"
 }
 
 collect_inputs() {
@@ -368,7 +334,7 @@ validate_manual_inputs() {
   for variable in OCSERV_PUBLIC_HOST OCSERV_CONTROLLER_ENDPOINT_ID OCSERV_AUDIT_EVENT_KEY_ID OCSERV_SECRET_DIR OCSERV_BACKUP_DIR; do
     [[ -n "${!variable:-}" ]] || fail "${variable} is required; provide install.env or export it"
   done
-  valid_domain "${OCSERV_PUBLIC_HOST}" || fail "OCSERV_PUBLIC_HOST must be a lowercase DNS name"
+  install_valid_domain "${OCSERV_PUBLIC_HOST}" || fail "OCSERV_PUBLIC_HOST must be a lowercase DNS name"
   [[ "${OCSERV_CONTROLLER_ENDPOINT_ID}" =~ ^[0-9a-f]{64}$ ]] || fail "Controller EndpointID must be 64 lowercase hex characters"
   case "${OCSERV_DATABASE_DEPLOYMENT:-bundled}" in
     bundled|external) ;;
@@ -381,7 +347,7 @@ validate_manual_inputs() {
     standalone)
       [[ "${OCSERV_RELAY_URL_A:-}" == https://* && "${OCSERV_CERTIFICATE_SIGNER_URL:-}" == https://* ]] || fail "HTTPS Relay and Signer URLs are required" ;;
     integrated)
-      valid_domain "${OCSERV_RELAY_PUBLIC_HOST:-}" || fail "Integrated requires a Relay DNS name"
+      install_valid_domain "${OCSERV_RELAY_PUBLIC_HOST:-}" || fail "Integrated requires a Relay DNS name"
       for variable in OCSERV_RELAY_SECRET_DIR OCSERV_SIGNER_SECRET_DIR OCSERV_SIGNER_STATE_DIR; do
         [[ "${!variable:-}" == /* ]] || fail "${variable} must be an absolute directory"
       done ;;
@@ -403,23 +369,21 @@ hand_off() {
     exec "${installer}" --quick "${QUICK_ARGS[@]}"
   fi
   if [[ "${ROOT_LIFECYCLE}" == true ]]; then
-    # The installer performs its own controlled sudo re-exec for the root
-    # lifecycle and resolves install.env from the invoking directory,
-    # which is still ${CONFIG_ROOT}: this script never changed PWD.
-    echo "handing off to the production installer: ${installer} --root-lifecycle (configuration stays in ${CONFIG_ROOT})"
-    # An operator shell must never pre-set the installer's internal
-    # install.env resolution marker: it would suppress the launcher-side
-    # install.env parsing this bootstrap hands off to.
-    unset OCSERV_INSTALL_ENV_RESOLVED
-    exec "${installer}" "${install_args[@]}" --root-lifecycle
+    install_args+=(--root-lifecycle)
   fi
-  echo "handing off to the production installer: ${installer} (configuration stays in ${CONFIG_ROOT})"
-  unset OCSERV_INSTALL_ENV_RESOLVED
+  echo "handing off to the production installer: ${installer} (configuration: ${CONFIG_FILE})"
+  # This launcher already parsed the file under the invoking user's privileges.
+  # The installer carries only allowlisted values across its sudo boundary.
+  export OCSERV_INSTALL_ENV_RESOLVED=1
   exec "${installer}" "${install_args[@]}"
 }
 
 require_run_tools
-[[ "${INTERACTIVE}" == false ]] || collect_inputs
+if [[ "${INTERACTIVE}" == true ]]; then
+  collect_inputs
+else
+  load_config
+fi
 
 if [[ "${QUICK}" == true ]]; then
   [[ -n "${CONTROLLER_DOMAIN}" && -n "${ACME_EMAIL}" ]] || usage
@@ -427,11 +391,7 @@ if [[ "${QUICK}" == true ]]; then
     RELAY_DOMAIN="${CONTROLLER_DOMAIN}"
     QUICK_ARGS+=(--relay-domain "${RELAY_DOMAIN}")
   fi
-  valid_domain "${CONTROLLER_DOMAIN}" || fail "--controller-domain must be a lowercase DNS name"
-  valid_domain "${RELAY_DOMAIN}" || fail "--relay-domain must be a lowercase DNS name"
-  if [[ ${#ACME_EMAIL} -gt 254 || ! "${ACME_EMAIL}" =~ ^[A-Za-z0-9._%+-]+@(.+)$ ]] || ! valid_domain "${BASH_REMATCH[1]}"; then
-    fail "--acme-email must be a plain email address"
-  fi
+  install_validate_quick_domains "${CONTROLLER_DOMAIN}" "${RELAY_DOMAIN}" "${ACME_EMAIL}"
   # Integrated deployment requires the explicit root lifecycle.
   ROOT_LIFECYCLE=true
 elif ((${#QUICK_ARGS[@]} > 0)); then
@@ -440,7 +400,6 @@ fi
 runtime_valid_tag "${VERSION}" ||
   fail "unsupported version '${VERSION}': an exact vX.Y.Z or vX.Y.Z-rc.N release tag is required (latest, branches, commits, and other pre-releases are not accepted)"
 
-load_config
 validate_manual_inputs
 if [[ "${QUICK}" == true && "${NON_INTERACTIVE}" == true && " ${QUICK_ARGS[*]} " != *" --root-ca-passphrase-file "* ]]; then
   fail "--non-interactive Quick requires --root-ca-passphrase-file"

@@ -9,7 +9,6 @@ case "${1:-}" in
     # Only the trusted main push provisioner writes shared release caches.
     [[ "${GITHUB_EVENT_NAME:-}" == push && "${GITHUB_REF:-}" == refs/heads/main ]] || exit 2
     export_cache=true
-    export BUILD_CACHE_STRICT_EXPORT=true
     ;;
   *) exit 2 ;;
 esac
