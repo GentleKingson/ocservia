@@ -139,6 +139,7 @@ func decodeWire(payload []byte) (Batch, error) {
 			}
 			connected := item.GetConnectedAt().AsTime()
 			legacy := item.StartEstimated == nil
+			// Keep the legacy quota heuristic, not as evidence of the start source.
 			// Legacy occtl starts were minute-aligned; the fallback was the Agent's clock.
 			estimated := item.GetStartEstimated() || legacy && (!connected.Equal(connected.Truncate(time.Minute)) || connected.Equal(batch.Snapshot.ObservedAt))
 			batch.Sessions = append(batch.Sessions, Session{

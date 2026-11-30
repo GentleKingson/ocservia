@@ -36,7 +36,7 @@ import { useFleetStore } from "../shared/fleet";
 import { operationTone } from "../features/operations/state-tone";
 import { operationStatusKey } from "../shared/operation-status";
 import { bytes, currentSessions, duration } from "../shared/metrics";
-import { formatTimestamp } from "../shared/timestamp";
+import { formatTimestamp, sessionStartLabel } from "../shared/timestamp";
 import NodeConfigurationDialog from "@/features/configuration/NodeConfigurationDialog.vue";
 import NodeCertificateDialog from "@/features/certificates/NodeCertificateDialog.vue";
 import NodeActionDialog from "@/components/nodes/NodeActionDialog.vue";
@@ -333,14 +333,9 @@ function openPolicy(username: string): void {
                   >
                 </span>
                 <span class="text-muted-foreground text-xs"
-                  >{{
-                    $t(
-                      session.start_estimated
-                        ? "firstObserved"
-                        : "eventConnected",
-                    )
-                  }}: {{ formatTimestamp(session.connected_at) }}
-                  <template v-if="!session.start_estimated">
+                  >{{ $t(sessionStartLabel(session.start_estimated)) }}:
+                  {{ formatTimestamp(session.connected_at) }}
+                  <template v-if="session.start_estimated === false">
                     ·
                     {{
                       $t("durationAtObservation", {

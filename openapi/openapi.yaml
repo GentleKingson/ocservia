@@ -2627,7 +2627,9 @@ components:
       additionalProperties: false
       required: [id, username, client_ip, connected_at, bytes_in, bytes_out]
       properties:
-        start_estimated: { type: boolean, description: Start is the first observation rather than a reported connection time. }
+        start_estimated:
+          type: boolean
+          description: True means connected_at is the first observation; false means a reported connection time. Omitted when the start source is unknown.
         vpn_ip: { type: string, format: ip }
         observed_at: { type: string, format: date-time }
         id: { type: string, minLength: 1, maxLength: 256 }

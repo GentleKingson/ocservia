@@ -203,19 +203,34 @@ func checkSessionAuditObservations(t *testing.T, ctx context.Context, store *pos
 			{ID: "first-seen", Username: "alice", ClientIP: "192.0.2.1", ConnectedAt: at, StartEstimated: true, BytesInMissing: true},
 			{ID: "reported", Username: "alice", ClientIP: "192.0.2.2", ConnectedAt: at.Add(-time.Minute), BytesOutMissing: true},
 			{ID: "legacy-unstable", Username: "alice", ClientIP: "192.0.2.3", ConnectedAt: at, Legacy: true, StartEstimated: true},
+			{ID: "legacy-stable", Username: "alice", ClientIP: "192.0.2.4", ConnectedAt: at.Add(-2 * time.Minute), Legacy: true, StartEstimated: true},
 		})
+	})
+	testutil.NoError(t, err)
+	err = database.Within(ctx, store, database.ReadCommitted, func(tx database.Tx) error {
+		sessions, err := telemetrystore.FromTransaction(tx).Sessions(ctx, node, "", 10)
+		testutil.NoError(t, err)
+		if len(sessions) != 4 || sessions[0].StartEstimated == nil || !*sessions[0].StartEstimated ||
+			sessions[1].StartEstimated != nil || sessions[2].StartEstimated != nil ||
+			sessions[3].StartEstimated == nil || *sessions[3].StartEstimated {
+			t.Errorf("unexpected session start sources: %+v", sessions)
+		}
+		return err
 	})
 	testutil.NoError(t, err)
 	rows, err := store.AuditStore().VpnAuditRecords(ctx, auditstore.VpnAuditFilter{Kind: "observations", Workspace: workspace, Node: &node, Limit: 10})
 	testutil.NoError(t, err)
-	if len(rows) != 2 {
-		t.Fatalf("want two stable history rows, got %+v", rows)
+	if len(rows) != 3 {
+		t.Fatalf("want three stable history rows, got %+v", rows)
 	}
-	first, reported := rows[0], rows[1]
+	first, reported, legacy := rows[0], rows[1], rows[2]
 	if first.SessionID != "first-seen" || first.StartEstimated == nil || !*first.StartEstimated || first.BytesIn != nil || first.BytesOut == nil || *first.BytesOut != "0" {
 		t.Fatalf("first observation lost its start source or counter availability: %+v", first)
 	}
 	if reported.SessionID != "reported" || reported.StartEstimated == nil || *reported.StartEstimated || reported.BytesOut != nil {
 		t.Fatalf("reported connection lost its start source or counter availability: %+v", reported)
+	}
+	if legacy.SessionID != "legacy-stable" || legacy.StartEstimated != nil {
+		t.Fatalf("legacy quota estimate leaked into the audit start source: %+v", legacy)
 	}
 }

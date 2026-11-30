@@ -8,9 +8,13 @@ import NodeServiceStatus from "./NodeServiceStatus.vue";
 import NodeSessionCount from "./NodeSessionCount.vue";
 import { agentVersionBadge } from "@/shared/agent-version";
 import { formatTimestamp } from "@/shared/timestamp";
-import { metricValue, pathLatency } from "@/shared/metrics";
+import { metricValue, observationState, pathLatency } from "@/shared/metrics";
 
 const props = defineProps<{ node: NodeObservedState; stale: boolean }>();
+const state = computed(() => observationState(props.node, props.stale));
+const system = computed(() =>
+  state.value === "never" ? undefined : props.node.system,
+);
 
 const pathMode = computed(() =>
   props.node.path?.mode === "relay" || props.node.path?.mode === "direct"
@@ -122,28 +126,52 @@ const detail = "m-0 min-w-0 text-sm break-words";
           </dd>
         </div>
         <div :class="row">
+          <dt :class="term">{{ $t("resourceObservation") }}</dt>
+          <dd :class="detail">
+            <template v-if="state === 'never'">{{
+              $t("notObserved")
+            }}</template>
+            <template v-else>
+              <template v-if="state !== 'fresh'"
+                >{{ $t("lastKnown") }} ·
+              </template>
+              {{ $t(state) }}
+              <template
+                v-if="state === 'offline' && node.freshness === 'stale'"
+              >
+                · {{ $t("stale") }}
+              </template>
+              <time
+                v-if="node.observed_at"
+                :datetime="node.observed_at"
+                class="text-muted-foreground block text-xs"
+                >{{ $t("observedAt") }}:
+                {{ formatTimestamp(node.observed_at) }}</time
+              >
+            </template>
+          </dd>
+        </div>
+        <div :class="row">
           <dt :class="term">
             {{ $t("cpu_usage_ratio") }} / {{ $t("memory_used_bytes") }}
           </dt>
           <dd :class="detail">
-            {{ metricValue("cpu_usage_ratio", node.system?.cpu_usage_ratio) }} /
-            {{
-              metricValue("memory_used_bytes", node.system?.memory_used_bytes)
-            }}
+            {{ metricValue("cpu_usage_ratio", system?.cpu_usage_ratio) }} /
+            {{ metricValue("memory_used_bytes", system?.memory_used_bytes) }}
           </dd>
         </div>
         <div :class="row">
           <dt :class="term">{{ $t("hostTrafficCounters") }}</dt>
           <dd :class="detail">
-            {{ metricValue("network_rx_bytes", node.system?.network_rx_bytes) }}
+            {{ metricValue("network_rx_bytes", system?.network_rx_bytes) }}
             /
-            {{ metricValue("network_tx_bytes", node.system?.network_tx_bytes) }}
+            {{ metricValue("network_tx_bytes", system?.network_tx_bytes) }}
           </dd>
         </div>
         <div :class="row">
           <dt :class="term">{{ $t("droppedTelemetry") }}</dt>
           <dd :class="detail">
-            <template v-if="node.observed_at"
+            <template v-if="state !== 'never'"
               ><span
                 v-for="(count, priority) in node.dropped"
                 :key="priority"
@@ -157,16 +185,6 @@ const detail = "m-0 min-w-0 text-sm break-words";
           <dt :class="term">{{ $t("configRevision") }}</dt>
           <dd :class="detail">
             {{ node.config_revision ?? $t("notAvailable") }}
-          </dd>
-        </div>
-        <div :class="row">
-          <dt :class="term">{{ $t("observedAt") }}</dt>
-          <dd :class="detail">
-            {{
-              node.observed_at
-                ? formatTimestamp(node.observed_at)
-                : $t("notObserved")
-            }}
           </dd>
         </div>
         <div v-for="identity in identities" :key="identity.label" :class="row">

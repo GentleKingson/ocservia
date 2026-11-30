@@ -1863,7 +1863,7 @@ export interface components {
       page: components["schemas"]["PageInfo"];
     };
     NodeSession: {
-      /** @description Start is the first observation rather than a reported connection time. */
+      /** @description True means connected_at is the first observation; false means a reported connection time. Omitted when the start source is unknown. */
       start_estimated?: boolean;
       /** Format: ip */
       vpn_ip?: string;

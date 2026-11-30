@@ -24,10 +24,9 @@ export const i18n = createI18n({
       vpnAuditVpnIp: "VPN IP",
       vpnAuditConnected: "Connected (UTC)",
       vpnAuditSessionStart: "Session start (UTC)",
-      vpnAuditStartUnknown: "Start source unknown",
       vpnAuditLocalRange: "Local time, from inclusive to before exclusive.",
       vpnAuditFilter_observations:
-        "Filters session start (or first observation), not last seen.",
+        "Filters the stored start timestamp, not last seen.",
       vpnAuditFilter_network: "Filters the flow end event, not flow start.",
       vpnAuditFilter_sessions: "Filters the connect or disconnect event time.",
       vpnAuditExportHelp:
@@ -272,6 +271,7 @@ export const i18n = createI18n({
       serviceState_refreshing: "Refreshing",
       hostTrafficCounters: "Host RX / TX counters",
       droppedTelemetry: "Dropped telemetry",
+      resourceObservation: "Resource observation",
       sessions: "Sessions",
       online: "Online",
       offline: "Offline",
@@ -319,6 +319,7 @@ export const i18n = createI18n({
       sessionId: "Session ID",
       clientIp: "Client IP",
       firstObserved: "First observed",
+      sessionStartUnknown: "Start source unknown",
       durationAtObservation: "{duration} at observation",
       remainingAtObservation: "Remaining at observation",
       vpnRx: "VPN RX",

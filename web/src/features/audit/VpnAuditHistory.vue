@@ -6,7 +6,7 @@ import type { VpnAuditRecord } from "@/api/models";
 import { listVpnAuditRecords } from "@/api/events";
 import { downloadBlob } from "@/shared/download";
 import { bytes, duration } from "@/shared/metrics";
-import { formatTimestamp } from "@/shared/timestamp";
+import { formatTimestamp, sessionStartLabel } from "@/shared/timestamp";
 import { createReadRequest } from "@/shared/read-request";
 import SectionCard from "@/components/common/SectionCard.vue";
 import { Button } from "@/components/ui/button";
@@ -200,15 +200,7 @@ function download() {
               v-if="displayed === 'observations' && row.connected_at"
               class="text-muted-foreground block"
             >
-              {{
-                t(
-                  row.start_estimated == null
-                    ? "vpnAuditStartUnknown"
-                    : row.start_estimated
-                      ? "firstObserved"
-                      : "eventConnected",
-                )
-              }}
+              {{ t(sessionStartLabel(row.start_estimated)) }}
             </small>
           </TableCell>
           <TableCell>{{ formatTimestamp(row.last_seen_at) }}</TableCell>

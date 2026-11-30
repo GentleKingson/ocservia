@@ -38,6 +38,12 @@ const relativeUnits: [Intl.RelativeTimeFormatUnit, number][] = [
   ["minute", 60_000],
 ];
 
+export function sessionStartLabel(estimated?: boolean) {
+  if (estimated === false) return "eventConnected";
+  if (estimated === true) return "firstObserved";
+  return "sessionStartUnknown";
+}
+
 export function relativeTimestamp(
   value: string | undefined,
   now: number,

@@ -11,12 +11,12 @@ const i18n = useI18n();
 const state = computed(() => observationState(props.node, props.stale));
 const badge = computed(() => {
   const active = props.node.ocserv?.service?.active_state;
-  if (state.value === "never" || !active || active === "unknown") return;
-  const key = `serviceState_${active}`;
+  if (state.value === "never" || !active) return;
+  const key = active === "unknown" ? "unknown" : `serviceState_${active}`;
   return {
     label: i18n.te(key) ? i18n.t(key) : active,
     tone:
-      state.value !== "fresh"
+      state.value !== "fresh" || active === "unknown"
         ? "neutral"
         : active === "active"
           ? "success"
@@ -33,24 +33,22 @@ const badge = computed(() => {
     <span
       v-if="
         node.ocserv?.service?.sub_state &&
+        node.ocserv.service.active_state !== 'unknown' &&
         node.ocserv.service.sub_state !== 'unknown'
       "
       class="text-muted-foreground ml-1 text-xs"
       >{{ node.ocserv.service.sub_state }}</span
     >
+    <span v-if="state !== 'fresh'" class="text-muted-foreground block text-xs">
+      {{ $t("lastKnown") }} · {{ $t(state) }}
+    </span>
+    <time
+      v-if="node.observed_at"
+      :datetime="node.observed_at"
+      class="text-muted-foreground block text-xs"
+    >
+      {{ $t("observedAt") }}: {{ formatTimestamp(node.observed_at) }}
+    </time>
   </template>
   <span v-else class="text-muted-foreground">{{ $t("notObserved") }}</span>
-  <span
-    v-if="state !== 'fresh' && state !== 'never'"
-    class="text-muted-foreground block text-xs"
-  >
-    {{ $t(badge ? "lastKnown" : "freshness") }} · {{ $t(state) }}
-  </span>
-  <time
-    v-if="node.observed_at && state !== 'never'"
-    :datetime="node.observed_at"
-    class="text-muted-foreground block text-xs"
-  >
-    {{ $t("observedAt") }}: {{ formatTimestamp(node.observed_at) }}
-  </time>
 </template>

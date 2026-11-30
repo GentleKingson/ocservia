@@ -53,7 +53,7 @@ func (s telemetryStore) Node(ctx context.Context, id uuid.UUID) (telemetrystore.
 }
 
 func (s telemetryStore) Sessions(ctx context.Context, id uuid.UUID, after string, limit int) ([]telemetrystore.ReadSession, error) {
-	return collectRows(ctx, s.tx.store, `SELECT session_id,username,host(client_ip),host(vpn_ip),observed_at,connected_at,start_estimated,COALESCE(bytes_in,0),COALESCE(bytes_out,0),bytes_in IS NULL,bytes_out IS NULL FROM node_sessions WHERE node_id=$1 AND session_id>$2 ORDER BY session_id LIMIT $3`, func(r Rows) (v telemetrystore.ReadSession, err error) {
+	return collectRows(ctx, s.tx.store, `SELECT session_id,username,host(client_ip),host(vpn_ip),observed_at,connected_at,reported_start_estimated,COALESCE(bytes_in,0),COALESCE(bytes_out,0),bytes_in IS NULL,bytes_out IS NULL FROM node_sessions WHERE node_id=$1 AND session_id>$2 ORDER BY session_id LIMIT $3`, func(r Rows) (v telemetrystore.ReadSession, err error) {
 		err = r.Scan(&v.ID, &v.Username, &v.ClientIP, &v.VPNIP, &v.ObservedAt, &v.ConnectedAt, &v.StartEstimated, &v.BytesIn, &v.BytesOut, &v.BytesInMissing, &v.BytesOutMissing)
 		return
 	}, id, after, limit)
@@ -133,7 +133,7 @@ func (s telemetryStore) ReplaceSessions(ctx context.Context, node uuid.UUID, obs
 	bytesIn := make([]*int64, len(sessions))
 	bytesOut := make([]*int64, len(sessions))
 	estimated := make([]bool, len(sessions))
-	legacyIDs := make([]string, 0)
+	reportedEstimated := make([]*bool, len(sessions))
 	for i, session := range sessions {
 		ids[i] = session.ID
 		usernames[i] = session.Username
@@ -147,26 +147,26 @@ func (s telemetryStore) ReplaceSessions(ctx context.Context, node uuid.UUID, obs
 			bytesOut[i] = &sessions[i].BytesOut
 		}
 		estimated[i] = session.StartEstimated
-		if session.Legacy {
-			legacyIDs = append(legacyIDs, session.ID)
+		if !session.Legacy {
+			reportedEstimated[i] = &estimated[i]
 		}
 	}
-	_, err := s.tx.Exec(ctx, `INSERT INTO node_sessions (node_id,session_id,username,client_ip,connected_at,bytes_in,bytes_out,observed_at,vpn_ip,start_estimated)
-		SELECT $1,u.session_id,u.username,u.client_ip::inet,u.connected_at,u.bytes_in,u.bytes_out,$8,NULLIF(u.vpn_ip,'')::inet,u.estimated
-		FROM unnest($2::text[],$3::text[],$4::text[],$5::timestamptz[],$6::bigint[],$7::bigint[],$9::text[],$10::bool[]) AS u(session_id,username,client_ip,connected_at,bytes_in,bytes_out,vpn_ip,estimated)`,
-		node, ids, usernames, ips, connectedAt, bytesIn, bytesOut, observed, vpnIPs, estimated)
+	_, err := s.tx.Exec(ctx, `INSERT INTO node_sessions (node_id,session_id,username,client_ip,connected_at,bytes_in,bytes_out,observed_at,vpn_ip,start_estimated,reported_start_estimated)
+		SELECT $1,u.session_id,u.username,u.client_ip::inet,u.connected_at,u.bytes_in,u.bytes_out,$8,NULLIF(u.vpn_ip,'')::inet,u.estimated,u.reported_estimated
+		FROM unnest($2::text[],$3::text[],$4::text[],$5::timestamptz[],$6::bigint[],$7::bigint[],$9::text[],$10::bool[],$11::bool[]) AS u(session_id,username,client_ip,connected_at,bytes_in,bytes_out,vpn_ip,estimated,reported_estimated)`,
+		node, ids, usernames, ips, connectedAt, bytesIn, bytesOut, observed, vpnIPs, estimated, reportedEstimated)
 	if err != nil {
 		return err
 	}
 	_, err = s.tx.Exec(ctx, `INSERT INTO vpn_session_history
 		(node_id, session_id, username, client_ip, connected_at, last_seen_at, bytes_in, bytes_out,vpn_ip,start_estimated)
-		SELECT node_id, session_id, username, client_ip, connected_at, observed_at, bytes_in, bytes_out,vpn_ip,start_estimated
+		SELECT node_id, session_id, username, client_ip, connected_at, observed_at, bytes_in, bytes_out,vpn_ip,reported_start_estimated
 		FROM node_sessions WHERE node_id=$1
         -- Older Agents used the snapshot time as the start on every heartbeat.
-        AND NOT (session_id=ANY($2::text[]) AND vpn_ip IS NULL AND connected_at=observed_at)
+        AND NOT (reported_start_estimated IS NULL AND vpn_ip IS NULL AND connected_at=observed_at)
 		ON CONFLICT (node_id, session_id, connected_at) DO UPDATE SET
 		last_seen_at=excluded.last_seen_at, absent_at=NULL, client_ip=excluded.client_ip, vpn_ip=COALESCE(excluded.vpn_ip,vpn_session_history.vpn_ip),
-		bytes_in=excluded.bytes_in, bytes_out=excluded.bytes_out, start_estimated=excluded.start_estimated`, node, legacyIDs)
+		bytes_in=excluded.bytes_in, bytes_out=excluded.bytes_out, start_estimated=excluded.start_estimated`, node)
 	if err != nil {
 		return err
 	}
