@@ -2009,6 +2009,8 @@ export interface components {
       vpn_ip?: string;
       /** Format: date-time */
       connected_at?: string;
+      /** @description For session snapshots, true means connected_at is the first observation; false means a reported connection time. Omitted when the snapshot's start source is unknown or the record is not a snapshot. */
+      start_estimated?: boolean;
       /** Format: date-time */
       last_seen_at: string;
       /** Format: date-time */

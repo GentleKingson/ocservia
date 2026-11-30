@@ -2809,6 +2809,9 @@ components:
         client_ip: { type: string }
         vpn_ip: { type: string }
         connected_at: { type: string, format: date-time }
+        start_estimated:
+          type: boolean
+          description: For session snapshots, true means connected_at is the first observation; false means a reported connection time. Omitted when the snapshot's start source is unknown or the record is not a snapshot.
         last_seen_at: { type: string, format: date-time }
         absent_at: { type: string, format: date-time }
         bytes_in: { type: string, pattern: "^[0-9]+$" }

@@ -984,6 +984,11 @@ A workspace administrator can query `GET /api/v1/audit/vpn`. Use `X-Workspace-ID
 | `observations` | Session start reported by occtl, or the Agent's first observation when no start time is available | 90 days after the first snapshot reporting the session absent |
 | `network` | Time of the conntrack destroy event. Flow start is returned separately. Accepts an additional exact `destination_ip` filter. | 30 days from the event |
 
+Migration 0003 preserves `start_estimated` in session snapshot history. For
+`observations`, true means that `connected_at` is the first observation, not
+the actual connection time. Older history with no recorded start source omits
+the flag. Filtering and pagination still use the stored start timestamp.
+
 Results are newest first. The API defaults to 100 rows. Set `page_size` from 1 to 200 and pass `next_cursor` as `cursor` with the same filters for the next page. The Web console requests 200 rows at a time and exports the loaded rows as JSON. Byte counters are decimal strings to preserve precision. Maintenance removes expired records in bounded batches. Management events use their own hash chain, verification endpoint and compaction policy.
 
 ### Telemetry upgrade and recovery

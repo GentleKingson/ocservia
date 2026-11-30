@@ -131,9 +131,10 @@ function updatePolicyField<K extends keyof UserPolicyForm>(
     @submit="submitPolicy"
   >
     <p v-if="policy" class="bg-muted rounded-md p-3 text-sm">
-      Period start: {{ formatTimestamp(policy.period_start) }} · Observed:
-      {{ formatTimestamp(policy.observed_at) }}<br />Used: {{ bytes(used) }} ·
-      Remaining:
+      {{ $t("periodStart") }}: {{ formatTimestamp(policy.period_start) }} ·
+      {{ $t("observedAt") }}: {{ formatTimestamp(policy.observed_at) }}<br />{{
+        $t("quotaUsed")
+      }}: {{ bytes(used) }} · {{ $t("remaining") }}:
       {{
         policy.quota_period === "none"
           ? $t("quotaNone")
@@ -144,12 +145,12 @@ function updatePolicyField<K extends keyof UserPolicyForm>(
             )
       }}<br />{{
         policy.exceeded
-          ? "Quota exceeded"
+          ? $t("quotaExceeded")
           : policy.observed_at
-            ? "Within quota"
-            : "Usage unknown"
+            ? $t("quotaWithin")
+            : $t("quotaUsageUnknown")
       }}
-      · {{ policy.expired ? "Expired" : "Not expired" }} ·
+      · {{ $t(policy.expired ? "operation_expired" : "notExpired") }} ·
       {{ $t(`convergence_${policy.convergence}`) }}
     </p>
     <fieldset

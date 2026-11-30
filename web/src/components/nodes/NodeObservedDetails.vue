@@ -4,11 +4,13 @@ import { computed } from "vue";
 
 import CopyButton from "@/components/common/CopyButton.vue";
 import StatusBadge from "@/components/common/StatusBadge.vue";
+import NodeServiceStatus from "./NodeServiceStatus.vue";
+import NodeSessionCount from "./NodeSessionCount.vue";
 import { agentVersionBadge } from "@/shared/agent-version";
 import { formatTimestamp } from "@/shared/timestamp";
 import { metricValue, pathLatency } from "@/shared/metrics";
 
-const props = defineProps<{ node: NodeObservedState }>();
+const props = defineProps<{ node: NodeObservedState; stale: boolean }>();
 
 const pathMode = computed(() =>
   props.node.path?.mode === "relay" || props.node.path?.mode === "direct"
@@ -63,13 +65,21 @@ const detail = "m-0 min-w-0 text-sm break-words";
           </dd>
         </div>
         <div :class="row">
-          <dt :class="term">{{ $t("ocserv") }}</dt>
+          <dt :class="term">{{ $t("ocservVersion") }}</dt>
           <dd :class="detail">
             {{ node.ocserv_version ?? $t("notAvailable") }}
-            · {{ node.ocserv?.service?.active_state || $t("unknown")
-            }}<template v-if="node.ocserv?.service?.sub_state">
-              ({{ node.ocserv.service.sub_state }})</template
-            >
+          </dd>
+        </div>
+        <div :class="row">
+          <dt :class="term">{{ $t("ocservService") }}</dt>
+          <dd :class="detail">
+            <NodeServiceStatus :node="node" :stale="stale" />
+          </dd>
+        </div>
+        <div :class="row">
+          <dt :class="term">{{ $t("sessions") }}</dt>
+          <dd :class="detail">
+            <NodeSessionCount :node="node" :stale="stale" />
           </dd>
         </div>
         <div :class="row">
@@ -123,7 +133,7 @@ const detail = "m-0 min-w-0 text-sm break-words";
           </dd>
         </div>
         <div :class="row">
-          <dt :class="term">Host RX / TX counters</dt>
+          <dt :class="term">{{ $t("hostTrafficCounters") }}</dt>
           <dd :class="detail">
             {{ metricValue("network_rx_bytes", node.system?.network_rx_bytes) }}
             /
@@ -131,7 +141,7 @@ const detail = "m-0 min-w-0 text-sm break-words";
           </dd>
         </div>
         <div :class="row">
-          <dt :class="term">Dropped telemetry</dt>
+          <dt :class="term">{{ $t("droppedTelemetry") }}</dt>
           <dd :class="detail">
             <template v-if="node.observed_at"
               ><span

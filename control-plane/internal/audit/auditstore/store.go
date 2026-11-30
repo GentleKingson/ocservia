@@ -72,6 +72,7 @@ type VpnAuditRecord struct {
 	ClientIP        string     `json:"client_ip"`
 	VPNIP           *string    `json:"vpn_ip,omitempty"`
 	ConnectedAt     *time.Time `json:"connected_at,omitempty"`
+	StartEstimated  *bool      `json:"start_estimated,omitempty"`
 	BytesIn         *string    `json:"bytes_in,omitempty"`
 	BytesOut        *string    `json:"bytes_out,omitempty"`
 	LastSeenAt      time.Time  `json:"last_seen_at"`

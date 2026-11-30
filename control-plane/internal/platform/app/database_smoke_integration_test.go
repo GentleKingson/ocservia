@@ -18,9 +18,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GentleKingson/ocservia/control-plane/internal/audit/auditstore"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database/connection"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
+	telemetrystore "github.com/GentleKingson/ocservia/control-plane/internal/telemetry/store"
 	"github.com/GentleKingson/ocservia/control-plane/internal/testutil"
 	"github.com/google/uuid"
 )
@@ -98,6 +100,7 @@ func TestDatabaseCoreSmoke(t *testing.T) {
 	}
 
 	checkSmokeTransactions(t, ctx, runtime.Store, workspace)
+	checkSessionAuditObservations(t, ctx, runtime.Store, workspace)
 
 	pwFile := filepath.Join(dir, "admin-password")
 	testutil.NoError(t, os.WriteFile(pwFile, []byte("uncommon setup password for controller administrator"), 0o600))
@@ -186,5 +189,33 @@ func checkSmokeTransactions(t *testing.T, ctx context.Context, store *postgres.B
 	var got string
 	if err := store.QueryRow(ctx, `SELECT name FROM workspaces WHERE id=$1`, workspace).Scan(&got); err != nil || got != "committed workspace" {
 		t.Fatalf("commit/rollback readback: %q %v", got, err)
+	}
+}
+
+func checkSessionAuditObservations(t *testing.T, ctx context.Context, store *postgres.Backend, workspace uuid.UUID) {
+	t.Helper()
+	at := time.Now().UTC().Truncate(time.Second)
+	node := uuid.New()
+	_, err := store.Exec(ctx, `INSERT INTO nodes(id,workspace_id,name,status,created_at,updated_at) VALUES($1,$2,'session audit smoke','active',$3,$3)`, node, workspace, at)
+	testutil.NoError(t, err)
+	err = database.Within(ctx, store, database.ReadCommitted, func(tx database.Tx) error {
+		return telemetrystore.FromTransaction(tx).ReplaceSessions(ctx, node, at, []telemetrystore.Session{
+			{ID: "first-seen", Username: "alice", ClientIP: "192.0.2.1", ConnectedAt: at, StartEstimated: true, BytesInMissing: true},
+			{ID: "reported", Username: "alice", ClientIP: "192.0.2.2", ConnectedAt: at.Add(-time.Minute), BytesOutMissing: true},
+			{ID: "legacy-unstable", Username: "alice", ClientIP: "192.0.2.3", ConnectedAt: at, Legacy: true, StartEstimated: true},
+		})
+	})
+	testutil.NoError(t, err)
+	rows, err := store.AuditStore().VpnAuditRecords(ctx, auditstore.VpnAuditFilter{Kind: "observations", Workspace: workspace, Node: &node, Limit: 10})
+	testutil.NoError(t, err)
+	if len(rows) != 2 {
+		t.Fatalf("want two stable history rows, got %+v", rows)
+	}
+	first, reported := rows[0], rows[1]
+	if first.SessionID != "first-seen" || first.StartEstimated == nil || !*first.StartEstimated || first.BytesIn != nil || first.BytesOut == nil || *first.BytesOut != "0" {
+		t.Fatalf("first observation lost its start source or counter availability: %+v", first)
+	}
+	if reported.SessionID != "reported" || reported.StartEstimated == nil || *reported.StartEstimated || reported.BytesOut != nil {
+		t.Fatalf("reported connection lost its start source or counter availability: %+v", reported)
 	}
 }

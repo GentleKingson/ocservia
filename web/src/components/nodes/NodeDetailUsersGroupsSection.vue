@@ -177,21 +177,21 @@ function userRowActions(item: UserGroupResourceState): RowAction[] {
             >
           </span>
           <span class="text-muted-foreground text-xs"
-            >Desired:
+            >{{ $t("desiredState") }}:
             {{
               item.desired_enabled === undefined
                 ? "—"
                 : item.desired_enabled
-                  ? "Enabled"
-                  : "Disabled"
+                  ? $t("userEnabled")
+                  : $t("userDisabled")
             }}
-            · Observed:
+            · {{ $t("observedState") }}:
             {{
               item.observed_enabled === undefined
                 ? "—"
                 : item.observed_enabled
-                  ? "Enabled"
-                  : "Disabled"
+                  ? $t("userEnabled")
+                  : $t("userDisabled")
             }}</span
           >
           <span class="flex shrink-0 gap-1">
@@ -264,16 +264,16 @@ function userRowActions(item: UserGroupResourceState): RowAction[] {
             >
           </span>
           <span class="text-muted-foreground min-w-0 text-xs break-words"
-            >Desired members:
+            >{{ $t("desiredMembers") }}:
             {{
               item.desired_version
-                ? item.desired_members?.join(", ") || "None"
+                ? item.desired_members?.join(", ") || $t("noMembers")
                 : "—"
             }}
-            · Observed:
+            · {{ $t("observedMembers") }}:
             {{
               item.observed_at
-                ? item.observed_members?.join(", ") || "None"
+                ? item.observed_members?.join(", ") || $t("noMembers")
                 : "—"
             }}</span
           >

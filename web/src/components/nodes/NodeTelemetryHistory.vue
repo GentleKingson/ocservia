@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watchEffect } from "vue";
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from "vue";
 import type { Schemas } from "@/api/models";
 import { bytes, metricValue } from "@/shared/metrics";
 import { listNodeTelemetry } from "@/api/nodes";
@@ -13,6 +13,8 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { formatTimestamp } from "@/shared/timestamp";
+import { createForegroundRefresh } from "@/shared/foreground-refresh";
+import { createReadRequest } from "@/shared/read-request";
 
 const props = defineProps<{ nodeId: string }>();
 const resolution = ref<Schemas["TelemetryPointPage"]["resolution"]>("raw");
@@ -37,8 +39,9 @@ const metrics = [
 ] as const;
 const metric = ref<Schemas["TelemetryMetric"]>("cpu_usage_ratio");
 const open = ref(false);
-const samples = ref<Schemas["TelemetryPoint"][]>([]);
-const status = ref<"loading" | "unavailable" | "telemetryEmpty" | null>(null);
+const samples = shallowRef<Schemas["TelemetryPoint"][]>([]);
+const updatedAt = ref<string>();
+const failed = ref(false);
 
 function setMetric(value: unknown): void {
   if (
@@ -49,50 +52,147 @@ function setMetric(value: unknown): void {
   }
 }
 
-watchEffect((cleanup) => {
-  if (!open.value) return;
-  const controller = new AbortController();
-  cleanup(() => {
-    controller.abort();
-  });
-  const since = new Date(
-    Date.now() - windowMinutes.value * 60_000,
-  ).toISOString();
-  samples.value = [];
-  status.value = "loading";
-  listNodeTelemetry(
-    props.nodeId,
-    metric.value,
-    resolution.value,
-    since,
-    controller.signal,
-  )
-    .then((page) => {
-      if (controller.signal.aborted) return;
-      samples.value = page.items.slice().reverse();
-      status.value = samples.value.length ? null : "telemetryEmpty";
-    })
-    .catch(() => {
-      if (!controller.signal.aborted) status.value = "unavailable";
-    });
-});
-const showRate = computed(
-  () =>
-    resolution.value === "raw" &&
-    ["network_rx_bytes", "network_tx_bytes"].includes(metric.value),
+const reads = createReadRequest();
+const refresh = createForegroundRefresh(
+  async () => {
+    const request = reads.begin();
+    try {
+      const since = new Date(
+        Date.now() - windowMinutes.value * 60_000,
+      ).toISOString();
+      const page = await listNodeTelemetry(
+        props.nodeId,
+        metric.value,
+        resolution.value,
+        since,
+        request.signal,
+      );
+      if (!request.current()) return;
+      samples.value = page.items;
+      updatedAt.value = new Date().toISOString();
+      failed.value = false;
+    } catch {
+      if (request.current()) failed.value = true;
+    } finally {
+      request.finish();
+    }
+  },
+  30_000,
+  reads.cancel,
 );
+watch(
+  open,
+  (expanded) => {
+    if (expanded) refresh.start();
+    else refresh.stop();
+  },
+  { flush: "sync" },
+);
+watch([() => props.nodeId, metric, resolution, windowMinutes], () => {
+  reads.cancel();
+  samples.value = [];
+  updatedAt.value = undefined;
+  failed.value = false;
+  refresh.request();
+});
+onBeforeUnmount(refresh.stop);
+
+const counter = computed(
+  () =>
+    metric.value === "network_rx_bytes" || metric.value === "network_tx_bytes",
+);
+const showRate = computed(() => counter.value && resolution.value === "raw");
+const rows = computed(() =>
+  samples.value
+    .map((sample, i) => ({
+      sample,
+      rate: showRate.value
+        ? intervalRate(sample, samples.value[i - 1])
+        : undefined,
+    }))
+    .reverse(),
+);
+
 function intervalRate(
   point: Schemas["TelemetryPoint"],
   prior?: Schemas["TelemetryPoint"],
-) {
-  if (!prior) return "—";
+): number | undefined {
+  if (
+    !prior ||
+    !Number.isFinite(prior.average) ||
+    !Number.isFinite(point.average) ||
+    prior.average < 0
+  )
+    return undefined;
   const elapsed = (Date.parse(point.at) - Date.parse(prior.at)) / 1000;
   const delta = point.average - prior.average;
-  // Agent samples every 30 s. Do not bridge a missed heartbeat or counter reset.
+  // Raw samples are nominally 30 s apart; neither gaps nor resets have a rate.
   return elapsed > 0 && elapsed < 45 && delta >= 0
-    ? `${bytes(delta / elapsed)}/s`
-    : "—";
+    ? delta / elapsed
+    : undefined;
 }
+
+const trend = computed(() => {
+  const points = rows.value
+    .slice()
+    .reverse()
+    .map(({ sample, rate }) => ({
+      at: Date.parse(sample.at),
+      value: showRate.value ? rate : sample.average,
+    }));
+  const known = points.filter(
+    (p): p is { at: number; value: number } =>
+      Number.isFinite(p.at) &&
+      typeof p.value === "number" &&
+      Number.isFinite(p.value) &&
+      p.value >= 0,
+  );
+  const first = known[0]?.at;
+  const last = known.at(-1)?.at;
+  if (!known.length || first === undefined || last === undefined) return;
+  const min = Math.min(...known.map((p) => p.value));
+  const max = Math.max(...known.map((p) => p.value));
+  const maxGap = { raw: 45_000, "5m": 300_000, "1h": 3_600_000 }[
+    resolution.value
+  ];
+  let previousIndex = -2;
+  let previousAt = -Infinity;
+  const path = points
+    .map((p, i) => {
+      if (
+        p.value === undefined ||
+        !Number.isFinite(p.value) ||
+        p.value < 0 ||
+        !Number.isFinite(p.at)
+      )
+        return "";
+      const x =
+        first === last ? 160 : 4 + (312 * (p.at - first)) / (last - first);
+      const y = min === max ? 40 : 76 - (72 * (p.value - min)) / (max - min);
+      // Rollups can hide resets inside a bucket: show their means without joining them.
+      const connected =
+        !(counter.value && !showRate.value) &&
+        i === previousIndex + 1 &&
+        p.at - previousAt <= maxGap;
+      previousIndex = i;
+      previousAt = p.at;
+      return `${connected ? "L" : "M"}${x.toFixed(2)},${y.toFixed(2)}${connected ? "" : "h.01"}`;
+    })
+    .join(" ");
+  return { path, min, max };
+});
+
+const trendLabel = computed(() =>
+  showRate.value
+    ? "telemetryIntervalRate"
+    : resolution.value === "raw"
+      ? metric.value
+      : "telemetryBucketMean",
+);
+const formatRate = (rate?: number) =>
+  rate === undefined ? "—" : `${bytes(rate)}/s`;
+const formatTrend = (value: number) =>
+  showRate.value ? formatRate(value) : metricValue(metric.value, value);
 </script>
 
 <template>
@@ -113,41 +213,88 @@ function intervalRate(
         </NativeSelect>
       </label>
       <label
-        >Resolution<NativeSelect v-model="resolution"
+        >{{ $t("telemetryResolution")
+        }}<NativeSelect v-model="resolution"
           ><option v-for="(_, r) in ranges" :key="r" :value="r">
-            {{ r }}
+            {{ r === "raw" ? $t("telemetryRaw") : r }}
           </option></NativeSelect
         ></label
       >
       <label
-        >Time range<NativeSelect
+        >{{ $t("telemetryRange")
+        }}<NativeSelect
           :model-value="windowMinutes"
           @update:model-value="minutes = Number($event)"
           ><option v-for="m in ranges[resolution]" :key="m" :value="m">
             {{
-              m < 60 ? `${m} min` : m < 1440 ? `${m / 60} h` : `${m / 1440} d`
+              m < 60
+                ? $t("telemetryRangeMinutes", { n: m })
+                : m < 1440
+                  ? $t("telemetryRangeHours", { n: m / 60 })
+                  : $t("telemetryRangeDays", { n: m / 1440 })
             }}
           </option></NativeSelect
         ></label
       >
     </div>
-    <p v-if="status" role="status">{{ $t(status) }}</p>
-    <div v-else class="max-h-64 overflow-auto">
+    <p
+      v-if="updatedAt"
+      class="text-muted-foreground mb-2 text-xs"
+      role="status"
+    >
+      {{ $t("telemetryUpdatedAt", { time: formatTimestamp(updatedAt) }) }}
+    </p>
+    <p v-if="failed" role="status" class="text-destructive mb-2">
+      {{ $t(updatedAt ? "telemetryRefreshFailed" : "unavailable") }}
+    </p>
+    <p v-else-if="!updatedAt || !samples.length" role="status">
+      {{ $t(updatedAt ? "telemetryEmpty" : "loading") }}
+    </p>
+    <figure v-if="trend" class="m-0 mb-3">
+      <figcaption
+        class="text-muted-foreground flex flex-wrap justify-between gap-x-2 text-xs"
+      >
+        <span>{{ $t("telemetryTrend") }} · {{ $t(trendLabel) }}</span>
+        <span>{{ formatTrend(trend.min) }} – {{ formatTrend(trend.max) }}</span>
+      </figcaption>
+      <svg
+        viewBox="0 0 320 80"
+        preserveAspectRatio="none"
+        class="bg-muted/50 text-primary mt-1 h-20 w-full rounded-md"
+        aria-hidden="true"
+      >
+        <path
+          :d="trend.path"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          vector-effect="non-scaling-stroke"
+        />
+      </svg>
+    </figure>
+    <div v-if="samples.length" class="max-h-64 overflow-auto">
       <Table class="tabular-nums">
         <TableHeader>
           <TableRow class="hover:bg-transparent">
             <TableHead scope="col">{{ $t("telemetryTime") }}</TableHead>
             <TableHead scope="col"
               >{{ $t(metric)
-              }}{{ resolution === "raw" ? "" : " · mean" }}</TableHead
+              }}<template v-if="resolution !== 'raw'">
+                · {{ $t("telemetryBucketMean") }}</template
+              ></TableHead
             >
-            <TableHead v-if="resolution !== 'raw'"
-              >Min / max · samples</TableHead
-            ><TableHead v-if="showRate">Interval rate</TableHead>
+            <TableHead v-if="resolution !== 'raw'">{{
+              $t("telemetrySampleSummary")
+            }}</TableHead
+            ><TableHead v-if="showRate">{{
+              $t("telemetryIntervalRate")
+            }}</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
-          <TableRow v-for="(sample, i) in samples" :key="sample.at">
+          <TableRow v-for="{ sample, rate } in rows" :key="sample.at">
             <TableCell>
               <time :datetime="sample.at">{{
                 formatTimestamp(sample.at)
@@ -160,9 +307,7 @@ function intervalRate(
               >{{ metricValue(metric, sample.minimum) }} /
               {{ metricValue(metric, sample.maximum) }} ·
               {{ sample.count }}</TableCell
-            ><TableCell v-if="showRate">{{
-              intervalRate(sample, samples[i + 1])
-            }}</TableCell>
+            ><TableCell v-if="showRate">{{ formatRate(rate) }}</TableCell>
           </TableRow>
         </TableBody>
       </Table>

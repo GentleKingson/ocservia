@@ -12,7 +12,7 @@ import {
 import { useRoute } from "vue-router";
 import { useI18n } from "vue-i18n";
 
-import { listOperations } from "../api/operations";
+import { getOperation, listOperations } from "../api/operations";
 import { listAgentRollouts } from "../api/agents";
 import { operationStatusKey } from "../shared/operation-status";
 import { operationTone, rolloutTone } from "../features/operations/state-tone";
@@ -39,9 +39,9 @@ const rolloutsUnavailable = ref(false);
 const route = useRoute();
 const active = computed(() => route.query.scope === "active");
 const selectedId = ref<string>();
-const selectedOperation = computed(() =>
-  operations.value.find((item) => item.id === selectedId.value),
-);
+const selectedOperation = shallowRef<Operation>();
+const detailLoading = ref(false);
+const detailFailed = ref(false);
 const loading = ref(false);
 const rolloutLoading = ref(true);
 const error = ref("");
@@ -49,6 +49,28 @@ const hasMore = ref(false);
 const nextCursor = ref<string>();
 const operationReads = createReadRequest();
 const rolloutReads = createReadRequest();
+const detailReads = createReadRequest();
+
+async function loadDetail(): Promise<void> {
+  if (!selectedId.value) return;
+  const request = detailReads.begin();
+  detailLoading.value = true;
+  detailFailed.value = false;
+  try {
+    const operation = await getOperation(selectedId.value, request.signal);
+    if (request.current()) selectedOperation.value = operation;
+  } catch {
+    if (request.current()) detailFailed.value = true;
+  } finally {
+    if (request.finish()) detailLoading.value = false;
+  }
+}
+
+function selectOperation(id: string): void {
+  if (id !== selectedId.value) selectedOperation.value = undefined;
+  selectedId.value = id;
+  void loadDetail();
+}
 
 async function loadOperations(reset = true): Promise<void> {
   const request = operationReads.begin();
@@ -100,6 +122,7 @@ async function loadRollouts(): Promise<void> {
 function refresh(): void {
   void loadOperations();
   if (!active.value) void loadRollouts();
+  void loadDetail();
 }
 
 onMounted(() => {
@@ -107,12 +130,12 @@ onMounted(() => {
 });
 watch(active, () => {
   operations.value = [];
-  selectedId.value = undefined;
   refresh();
 });
 onBeforeUnmount(() => {
   operationReads.cancel();
   rolloutReads.cancel();
+  detailReads.cancel();
 });
 </script>
 
@@ -208,7 +231,9 @@ onBeforeUnmount(() => {
         ><RouterLink
           class="text-primary text-sm hover:underline"
           :to="active ? '/operations' : '/operations?scope=active'"
-          >{{ active ? "Show all operations" : "Show active only" }}</RouterLink
+          >{{
+            $t(active ? "showAllOperations" : "showActiveOperations")
+          }}</RouterLink
         ></template
       >
       <p
@@ -241,17 +266,15 @@ onBeforeUnmount(() => {
           <TableRow
             v-for="operation in operations"
             :key="operation.id"
-            :data-state="
-              selectedOperation?.id === operation.id ? 'selected' : undefined
-            "
+            :data-state="selectedId === operation.id ? 'selected' : undefined"
           >
             <TableCell>
               <Button
                 type="button"
                 variant="link"
                 class="h-auto p-0 font-mono text-xs"
-                :aria-pressed="selectedOperation?.id === operation.id"
-                @click="selectedId = operation.id"
+                :aria-pressed="selectedId === operation.id"
+                @click="selectOperation(operation.id)"
               >
                 {{ operation.id }}
               </Button>
@@ -312,11 +335,28 @@ onBeforeUnmount(() => {
       </Button>
     </SectionCard>
     <SectionCard
-      v-if="selectedOperation"
+      v-if="selectedId"
       :title="$t('operationDetails')"
       data-testid="operation-detail"
     >
+      <p v-if="detailFailed" class="text-destructive m-0 text-sm" role="alert">
+        {{
+          $t(
+            selectedOperation
+              ? "operationDetailsRefreshFailed"
+              : "operationDetailsUnavailable",
+          )
+        }}
+      </p>
+      <p
+        v-else-if="detailLoading && !selectedOperation"
+        class="m-0 text-sm"
+        role="status"
+      >
+        {{ $t("loading") }}
+      </p>
       <dl
+        v-if="selectedOperation"
         class="m-0 grid gap-x-6 gap-y-1 text-sm sm:grid-cols-[max-content_1fr] sm:gap-y-3"
       >
         <dt class="text-muted-foreground">
@@ -340,9 +380,9 @@ onBeforeUnmount(() => {
             <code>{{ selectedOperation.agent_upgrade_target_version }}</code>
           </dd>
         </template>
-        <dt class="text-muted-foreground">Command ID</dt>
+        <dt class="text-muted-foreground">{{ $t("commandId") }}</dt>
         <dd class="m-0 break-all">{{ selectedOperation.command_id ?? "—" }}</dd>
-        <dt class="text-muted-foreground">Operation / target</dt>
+        <dt class="text-muted-foreground">{{ $t("operationTarget") }}</dt>
         <dd class="m-0 break-all">
           {{ selectedOperation.kind?.replaceAll("_", " ") ?? "—" }} ·
           {{
@@ -352,10 +392,10 @@ onBeforeUnmount(() => {
             "—"
           }}
         </dd>
-        <dt class="text-muted-foreground">Expires</dt>
+        <dt class="text-muted-foreground">{{ $t("expires") }}</dt>
         <dd class="m-0">{{ formatTimestamp(selectedOperation.expires_at) }}</dd>
         <template v-if="selectedOperation.from_version"
-          ><dt class="text-muted-foreground">Previous version</dt>
+          ><dt class="text-muted-foreground">{{ $t("previousVersion") }}</dt>
           <dd class="m-0">{{ selectedOperation.from_version }}</dd></template
         >
         <template
