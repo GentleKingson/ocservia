@@ -9,18 +9,16 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ocservia_contracts::decode_strict_command_envelope;
 use ocservia_contracts::generated::ocserv::platform::agent::v1::{
-    ArtifactPayload, CommandDeliveryMode, MetricSample, ObservedSnapshot, SimulationProbe,
-    TelemetryBatch, TelemetryDropCounters, TelemetryPriority, command_envelope,
+    ArtifactPayload, CommandDeliveryMode, SimulationProbe, command_envelope,
 };
 use ocservia_contracts::generated::ocserv::platform::transport::v1::{
     CloseNodeRequest, CloseNodeResponse, ConnectionPath, ConsumeArtifactRequest,
     ConsumeArtifactResponse, FetchArtifactRequest, GetNodeConnectionRequest, NodeConnection,
     SendCommandRequest, SendCommandResponse, TransportEvent, TransportEventType,
-    TrustUpdateDisposition, UpdateNodeTrustRequest, UpdateNodeTrustResponse, WatchEventsRequest,
+    UpdateNodeTrustRequest, UpdateNodeTrustResponse, WatchEventsRequest,
     transport_service_server::TransportService,
 };
 use ocservia_contracts::traceparent::validate_status as validate_traceparent;
-use prost::Message;
 use tokio::sync::{Mutex, Semaphore, mpsc, watch};
 use tokio_stream::{Stream, wrappers::ReceiverStream};
 use tonic::{Request, Response, Status};
@@ -43,7 +41,6 @@ struct State {
     accepted_commands: Mutex<AcceptedCommands>,
     retention: usize,
     tasks: Arc<Semaphore>,
-    capacity_telemetry: bool,
 }
 
 struct EventState {
@@ -66,16 +63,6 @@ impl StubService {
     /// Creates a service with bounded replay and subscriber queues.
     #[must_use]
     pub fn new(queue_capacity: usize) -> Self {
-        Self::new_with_capacity_telemetry(queue_capacity, false)
-    }
-
-    /// Creates a stub that emits representative telemetry for capacity tests.
-    #[must_use]
-    pub fn new_capacity(queue_capacity: usize) -> Self {
-        Self::new_with_capacity_telemetry(queue_capacity, true)
-    }
-
-    fn new_with_capacity_telemetry(queue_capacity: usize, capacity_telemetry: bool) -> Self {
         let capacity = queue_capacity.clamp(1, 4096);
         Self {
             state: Arc::new(State {
@@ -89,26 +76,7 @@ impl StubService {
                 }),
                 retention: capacity,
                 tasks: Arc::new(Semaphore::new(capacity)),
-                capacity_telemetry,
             }),
-        }
-    }
-
-    /// Returns bounded runtime counters for the repeatable capacity harness.
-    pub async fn stats(&self) -> StubStats {
-        let delivery = self.state.delivery.lock().await;
-        let retained_events = delivery.retained.len();
-        let subscribers = delivery.subscribers.len();
-        drop(delivery);
-        let connected_nodes = self.state.nodes.lock().await.len();
-        let accepted_commands = self.state.accepted_commands.lock().await.keys.len();
-        StubStats {
-            connected_nodes,
-            retained_events,
-            subscribers,
-            accepted_commands,
-            active_tasks: self.state.retention - self.state.tasks.available_permits(),
-            task_capacity: self.state.retention,
         }
     }
 
@@ -200,17 +168,10 @@ impl StubService {
         true
     }
 
-    #[allow(clippy::too_many_lines)]
     async fn run_probe(self, node_id: Vec<u8>, traceparent: String, probe: SimulationProbe) {
         let delay = Duration::from_millis(u64::from(probe.delay_millis));
         let connected_at = now_timestamp();
         let generation = Uuid::now_v7();
-        let agent_instance_id = Uuid::now_v7();
-        let path = if self.state.capacity_telemetry {
-            capacity_path(&node_id)
-        } else {
-            ConnectionPath::Direct
-        };
         let (cancellation, mut cancelled) = watch::channel(false);
         self.state.nodes.lock().await.insert(
             node_id.clone(),
@@ -218,16 +179,13 @@ impl StubService {
                 connection: NodeConnection {
                     node_id: node_id.clone(),
                     endpoint_id: simulator_endpoint(&node_id),
-                    path: path.into(),
+                    path: ConnectionPath::Direct.into(),
                     round_trip_time_millis: probe.delay_millis.into(),
                     connected_at: Some(connected_at),
-                    agent_instance_id: agent_instance_id.as_bytes().to_vec(),
-                    path_detail: capacity_path_detail(path).to_owned(),
+                    agent_instance_id: Uuid::now_v7().as_bytes().to_vec(),
+                    path_detail: "stub/direct".to_owned(),
                     last_seen: Some(now_timestamp()),
-                    negotiated_capabilities: Vec::new(),
-                    authorization_revision: 0,
-                    session_expires_at: None,
-                    session_epoch: 0,
+                    ..NodeConnection::default()
                 },
                 generation,
                 cancellation,
@@ -274,24 +232,6 @@ impl StubService {
             if probe.duplicate_event && !self.publish_if_active(&node_id, generation, event).await {
                 return;
             }
-            if self.state.capacity_telemetry
-                && !self
-                    .publish_if_active(
-                        &node_id,
-                        generation,
-                        new_telemetry_event(
-                            &node_id,
-                            agent_instance_id,
-                            path,
-                            sequence,
-                            probe.delay_millis,
-                            &traceparent,
-                        ),
-                    )
-                    .await
-            {
-                return;
-            }
         }
 
         let (event_type, payload) = if probe.return_error {
@@ -311,132 +251,24 @@ impl StubService {
         }
 
         if probe.disconnect_after {
-            let removed = {
+            {
                 let mut nodes = self.state.nodes.lock().await;
                 if nodes
                     .get(&node_id)
-                    .is_some_and(|node| node.generation == generation)
+                    .is_none_or(|node| node.generation != generation)
                 {
-                    nodes.remove(&node_id)
-                } else {
-                    None
+                    return;
                 }
-            };
-            if removed.is_some() {
-                self.publish(new_event(
-                    &node_id,
-                    TransportEventType::Disconnected,
-                    &traceparent,
-                    b"simulated disconnect".to_vec(),
-                ))
-                .await;
+                nodes.remove(&node_id);
             }
+            self.publish(new_event(
+                &node_id,
+                TransportEventType::Disconnected,
+                &traceparent,
+                b"simulated disconnect".to_vec(),
+            ))
+            .await;
         }
-    }
-}
-
-/// Snapshot of the simulator's bounded in-memory state.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct StubStats {
-    pub connected_nodes: usize,
-    pub retained_events: usize,
-    pub subscribers: usize,
-    pub accepted_commands: usize,
-    pub active_tasks: usize,
-    pub task_capacity: usize,
-}
-
-fn capacity_path(node_id: &[u8]) -> ConnectionPath {
-    if node_id.last().is_some_and(|value| value % 4 == 0) {
-        ConnectionPath::Relay
-    } else {
-        ConnectionPath::Direct
-    }
-}
-
-fn capacity_path_detail(path: ConnectionPath) -> &'static str {
-    match path {
-        ConnectionPath::Relay => "stub/relay-a",
-        _ => "stub/direct",
-    }
-}
-
-fn new_telemetry_event(
-    node_id: &[u8],
-    agent_instance_id: Uuid,
-    path: ConnectionPath,
-    sequence: u32,
-    round_trip_time_millis: u32,
-    traceparent: &str,
-) -> TransportEvent {
-    let observed_at = now_timestamp();
-    let path_name = if path == ConnectionPath::Relay {
-        "relay"
-    } else {
-        "direct"
-    };
-    let batch = TelemetryBatch {
-        batch_id: Uuid::now_v7().as_bytes().to_vec(),
-        node_id: node_id.to_vec(),
-        sequence: u64::from(sequence) + 1,
-        priority: TelemetryPriority::CurrentHealth.into(),
-        snapshot: Some(ObservedSnapshot {
-            observed_at: Some(observed_at),
-            boot_id: "capacity-boot".to_owned(),
-            agent_instance_id: agent_instance_id.as_bytes().to_vec(),
-            agent_version: env!("CARGO_PKG_VERSION").to_owned(),
-            upgrade_results: Vec::new(),
-            architecture: "amd64".to_owned(),
-            ocserv_version: "1.3.0".to_owned(),
-            os_release: "capacity-simulator".to_owned(),
-            ocserv_json: br#"{"status":"running","sessions":1}"#.to_vec(),
-            system_json: br#"{"cpu_usage_ratio":0.25,"memory_used_bytes":67108864}"#.to_vec(),
-            path_json: format!("{{\"mode\":\"{path_name}\",\"rtt_ms\":{round_trip_time_millis}}}")
-                .into_bytes(),
-            dropped: Some(TelemetryDropCounters::default()),
-        }),
-        sessions: Vec::new(),
-        samples: vec![
-            MetricSample {
-                sampled_at: Some(observed_at),
-                metric: "cpu_usage_ratio".to_owned(),
-                value: 0.25,
-            },
-            MetricSample {
-                sampled_at: Some(observed_at),
-                metric: "connection_rtt_ms".to_owned(),
-                value: f64::from(round_trip_time_millis),
-            },
-        ],
-        security_events: Vec::new(),
-        ip_bans: Vec::new(),
-        users: Vec::new(),
-        groups: Vec::new(),
-    };
-    new_event(
-        node_id,
-        TransportEventType::Telemetry,
-        traceparent,
-        batch.encode_to_vec(),
-    )
-}
-
-impl StubService {
-    async fn accept_synthetic(
-        &self,
-        idempotency_key: Vec<u8>,
-    ) -> Result<Response<SendCommandResponse>, Status> {
-        let mut accepted = self.state.accepted_commands.lock().await;
-        if accepted.keys.contains(&idempotency_key) {
-            return Ok(Response::new(SendCommandResponse { accepted: true }));
-        }
-        if accepted.keys.len() == self.state.retention {
-            return Err(Status::resource_exhausted(
-                "idempotency capacity reached; restart the development stub",
-            ));
-        }
-        accepted.keys.insert(idempotency_key);
-        Ok(Response::new(SendCommandResponse { accepted: true }))
     }
 }
 
@@ -512,35 +344,18 @@ impl TransportService for StubService {
         let payload = envelope
             .payload
             .ok_or_else(|| Status::invalid_argument("command payload is required"))?;
-        match &payload {
-            command_envelope::Payload::SimulationProbe(probe)
-                if probe.heartbeat_count > MAX_HEARTBEATS
-                    || Duration::from_millis(u64::from(probe.delay_millis)) > MAX_DELAY =>
-            {
-                return Err(Status::invalid_argument("simulation limits exceeded"));
-            }
-            command_envelope::Payload::SyntheticEcho(echo) if echo.message.len() > 4096 => {
-                return Err(Status::invalid_argument(
-                    "synthetic echo exceeds 4096 bytes",
-                ));
-            }
-            command_envelope::Payload::SimulationProbe(_)
-            | command_envelope::Payload::SyntheticNoop(_)
-            | command_envelope::Payload::SyntheticEcho(_) => {}
-            _ => return Err(Status::unimplemented("stub rejects non-synthetic commands")),
+        let command_envelope::Payload::SimulationProbe(probe) = payload else {
+            return Err(Status::unimplemented("stub accepts only simulation probes"));
+        };
+        if probe.heartbeat_count > MAX_HEARTBEATS
+            || Duration::from_millis(u64::from(probe.delay_millis)) > MAX_DELAY
+        {
+            return Err(Status::invalid_argument("simulation limits exceeded"));
         }
         if envelope.delivery_mode == i32::from(CommandDeliveryMode::ReconcileOnly) {
             // This acknowledges delivery, not the existence of a stored result.
             return Ok(Response::new(SendCommandResponse { accepted: true }));
         }
-        let probe = match payload {
-            command_envelope::Payload::SimulationProbe(probe) => probe,
-            command_envelope::Payload::SyntheticNoop(_)
-            | command_envelope::Payload::SyntheticEcho(_) => {
-                return self.accept_synthetic(idempotency_key).await;
-            }
-            _ => return Err(Status::unimplemented("stub rejects non-synthetic commands")),
-        };
         let mut accepted = self.state.accepted_commands.lock().await;
         if accepted.keys.contains(&idempotency_key) {
             return Ok(Response::new(SendCommandResponse { accepted: true }));
@@ -597,22 +412,9 @@ impl TransportService for StubService {
 
     async fn update_node_trust(
         &self,
-        request: Request<UpdateNodeTrustRequest>,
+        _request: Request<UpdateNodeTrustRequest>,
     ) -> Result<Response<UpdateNodeTrustResponse>, Status> {
-        let request = request.into_inner();
-        validate_id(&request.node_id, "node_id")?;
-        if request.endpoint_id.len() != 32
-            || request.state == 0
-            || request.reason.is_empty()
-            || request.revision == 0
-        {
-            return Err(Status::invalid_argument("trust update is invalid"));
-        }
-        Ok(Response::new(UpdateNodeTrustResponse {
-            disposition: TrustUpdateDisposition::Applied.into(),
-            retained_revision: request.revision,
-            retained_state: request.state,
-        }))
+        Err(Status::unavailable("trust updates require real transportd"))
     }
 
     async fn watch_events(

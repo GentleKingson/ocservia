@@ -1,12 +1,8 @@
 #!/usr/bin/env bash
 # Run one BuildKit solve with an optional external cache. A cache service
 # failure gets one bounded cold-build retry; the cold solve is authoritative.
-# BUILD_CACHE_STRICT_EXPORT=true switches to the provisioner semantics: the
-# solve's only purpose is to write the external cache, so it requires
-# available cache credentials, drops the tolerant exporter, and never falls
-# back to a cache-less retry. It retries a failed solve once with the same
-# arguments; green still means the cache export completed. BUILD_CACHE_TIMEOUT
-# overrides the bounded per-command cache timeout (default 60s).
+# Cache-only provisioning requires a completed export, with one retry using
+# the same cache arguments. BUILD_CACHE_TIMEOUT controls the cache timeout.
 set -euo pipefail
 
 usage() {
@@ -24,18 +20,12 @@ shift 3
 [[ "${log_name}" =~ ^[A-Za-z0-9._-]+$ ]] || usage
 [[ "${export_cache}" == true || "${export_cache}" == false ]] || usage
 
-strict_export="${BUILD_CACHE_STRICT_EXPORT:-false}"
-[[ "${strict_export}" == true || "${strict_export}" == false ]] || usage
 cache_mode="${BUILD_CACHE_MODE:-max}"
 [[ "${cache_mode}" == min || "${cache_mode}" == max ]] || usage
-if [[ "${strict_export}" == true && "${export_cache}" != true ]]; then
-  echo "::error::strict cache export requires export-cache=true" >&2
-  exit 2
-fi
 
 # No external cache flags means an ordinary local BuildKit solve.
 if [[ "${BUILD_CACHE_AVAILABLE:-false}" != true ]]; then
-  if [[ "${strict_export}" == true ]]; then
+  if [[ "${export_cache}" == true ]]; then
     echo "::error::strict cache export requires Actions cache credentials; a cache-less solve cannot provision" >&2
     exit 1
   fi
@@ -47,17 +37,9 @@ cache_args=(
   --cache-from "type=gha,scope=${scope},timeout=${cache_timeout},version=2"
 )
 if [[ "${export_cache}" == true ]]; then
-  # The tolerant exporter keeps cache problems non-fatal for validation
-  # solves; the strict exporter makes an unfinished export fail the solve.
-  if [[ "${strict_export}" == true ]]; then
-    cache_args+=(
-      --cache-to "type=gha,scope=${scope},mode=${cache_mode},timeout=${cache_timeout},version=2"
-    )
-  else
-    cache_args+=(
-      --cache-to "type=gha,scope=${scope},mode=${cache_mode},ignore-error=true,timeout=${cache_timeout},version=2"
-    )
-  fi
+  cache_args+=(
+    --cache-to "type=gha,scope=${scope},mode=${cache_mode},timeout=${cache_timeout},version=2"
+  )
 fi
 
 log_root="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
@@ -69,11 +51,7 @@ failure_marker="${log_dir}/cache-disabled"
 # The provisioner retries the same strict solve once, keeping the builder's
 # local layers and requiring a completed export. Docker's exit code does not
 # distinguish transient export errors from build errors, so either can retry.
-if [[ "${strict_export}" == true ]]; then
-  if [[ -e "${failure_marker}" ]]; then
-    echo "::error::strict cache export refused: an earlier solve in this job disabled the external cache" >&2
-    exit 1
-  fi
+if [[ "${export_cache}" == true ]]; then
   trap 'exit 130' INT
   trap 'exit 143' TERM
   : >"${log_file}"

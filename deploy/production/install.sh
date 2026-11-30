@@ -8,9 +8,11 @@ CONTROLLER="${ROOT}/deploy/production/controller.sh"
 DOWNLOAD_BASE="https://github.com/GentleKingson/ocservia/releases/download"
 RELEASE_TAG=""
 RELEASE_COMMIT=""
-ARCH_WORD=""
-BUNDLE_DIR=""
 ROOT_LIFECYCLE=false
+# shellcheck source=deploy/lib/host-platform.sh
+source "${ROOT}/deploy/lib/host-platform.sh"
+# shellcheck source=deploy/lib/controller-runtime.sh
+source "${ROOT}/deploy/lib/controller-runtime.sh"
 # shellcheck source=deploy/lib/install-env.sh
 source "${ROOT}/deploy/lib/install-env.sh"
 
@@ -22,8 +24,6 @@ fail() {
 resolve_release_identity() {
   local tag matching=()
   if [[ -e "${ROOT}/RELEASE" ]]; then
-    # shellcheck source=deploy/lib/controller-runtime.sh
-    source "${ROOT}/deploy/lib/controller-runtime.sh"
     read -r RELEASE_TAG RELEASE_COMMIT <"${ROOT}/RELEASE"
     runtime_identity "${ROOT}" "${RELEASE_TAG}" "${RELEASE_COMMIT}"
     echo "release identity: ${RELEASE_TAG} (${RELEASE_COMMIT})"
@@ -34,7 +34,7 @@ resolve_release_identity() {
   RELEASE_COMMIT="$(git -C "${ROOT}" rev-parse HEAD 2>/dev/null)" ||
     fail "${ROOT} is not a Git checkout; install from a clean checkout of an exact vX.Y.Z release tag"
   while IFS= read -r tag; do
-    [[ "${tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc[.][1-9][0-9]*)?$ ]] && matching+=("${tag}")
+    runtime_valid_tag "${tag}" && matching+=("${tag}")
   done < <(git -C "${ROOT}" tag --points-at HEAD)
   ((${#matching[@]} == 1)) ||
     fail "checkout HEAD must correspond to exactly one exact vX.Y.Z release tag (found ${#matching[@]}); check out the release tag to install, e.g. git clone --branch vX.Y.Z --depth 1 <repository>"
@@ -42,15 +42,6 @@ resolve_release_identity() {
   [[ -z "$(git -C "${ROOT}" status --porcelain --untracked-files=all)" ]] ||
     fail "the checkout at ${RELEASE_TAG} is dirty; install from a clean checkout (controller.sh enforces the same contract)"
   echo "release identity: ${RELEASE_TAG} (${RELEASE_COMMIT})"
-}
-
-resolve_architecture() {
-  case "$(uname -m)" in
-    x86_64) ARCH_WORD=amd64 ;;
-    aarch64) ARCH_WORD=arm64 ;;
-    *) fail "unsupported architecture '$(uname -m)'; Controller releases support linux/amd64 and linux/arm64" ;;
-  esac
-  echo "host architecture: ${ARCH_WORD} (selecting controller-release-${ARCH_WORD}.json)"
 }
 
 verify_fresh_host_launcher_path() {
@@ -76,20 +67,27 @@ run_host_bootstrap() {
   fi
 }
 
-download_release_bundle() {
-  BUNDLE_DIR="${STATE_ROOT}/release-bundles/${RELEASE_TAG}"
-  [[ ! -L "${STATE_ROOT}/release-bundles" && ! -L "${BUNDLE_DIR}" ]] ||
+install_release() {
+  local release_file="${1:-}" arch bundle_dir temporary
+  if [[ -n "${release_file}" ]]; then
+    "${CONTROLLER}" install --release-file "${release_file}"
+    return
+  fi
+  arch="$(host_architecture)" || exit 1
+  echo "host architecture: ${arch} (selecting controller-release-${arch}.json)"
+  bundle_dir="${STATE_ROOT}/release-bundles/${RELEASE_TAG}"
+  [[ ! -L "${STATE_ROOT}/release-bundles" && ! -L "${bundle_dir}" ]] ||
     fail "release bundle directory must not be a symlink"
-  mkdir -p -- "${BUNDLE_DIR}"
-  release_file="${BUNDLE_DIR}/controller-release-${ARCH_WORD}.json"
-  local temporary
-  temporary="$(mktemp "${BUNDLE_DIR}/.manifest.XXXXXX")"
-  curl -fsSL --proto '=https' --tlsv1.2 --output "${temporary}" \
-    "${DOWNLOAD_BASE}/${RELEASE_TAG}/controller-release-${ARCH_WORD}.json" || {
+  mkdir -p -- "${bundle_dir}"
+  runtime_protected_ancestry "${bundle_dir}" "${EUID}" || fail "unsafe release bundle directory: ${bundle_dir}"
+  release_file="${bundle_dir}/controller-release-${arch}.json"
+  temporary="$(mktemp "${bundle_dir}/.manifest.XXXXXX")"
+  runtime_download "${DOWNLOAD_BASE}/${RELEASE_TAG}/${release_file##*/}" "${temporary}" || {
     rm -f -- "${temporary}"
     fail "cannot download release manifest"
   }
   mv -fT -- "${temporary}" "${release_file}"
+  "${CONTROLLER}" install --release-file "${release_file}"
 }
 
 quick_install() {
@@ -129,6 +127,7 @@ quick_install() {
   [[ -n "${controller_domain}" && -n "${acme_email}" ]] ||
     fail "--controller-domain and --acme-email are required"
   [[ -n "${relay_domain}" ]] || relay_domain="${controller_domain}"
+  install_validate_quick_domains "${controller_domain}" "${relay_domain}" "${acme_email}"
   [[ -z "${release_file}" || ("${release_file}" == /* && -f "${release_file}") ]] ||
     fail "--release-file must be an absolute path to a release manifest"
 
@@ -146,11 +145,6 @@ quick_install() {
   while IFS= read -r variable; do
     [[ "${variable}" != OCSERV_* ]] || unset "${variable}"
   done < <(compgen -e)
-
-  config_keys=(OCSERV_DEPLOYMENT_MODE OCSERV_DATABASE_DEPLOYMENT OCSERV_TLS_MODE
-    OCSERV_ACME_EMAIL OCSERV_ACME_DIRECTORY_URL OCSERV_ACME_CA_FILE OCSERV_PUBLIC_HOST OCSERV_RELAY_PUBLIC_HOST
-    OCSERV_LOCAL_AUTH_ENABLED OCSERV_SECRET_DIR OCSERV_RELAY_SECRET_DIR OCSERV_SIGNER_SECRET_DIR
-    OCSERV_SIGNER_STATE_DIR OCSERV_BACKUP_DIR OCSERV_AUDIT_EVENT_KEY_ID OCSERV_CONTROLLER_ENDPOINT_ID)
 
   if [[ -e "${CONFIG}" || -L "${CONFIG}" ]]; then
     [[ -f "${CONFIG}" && ! -L "${CONFIG}" && "$(head -n 1 -- "${CONFIG}")" == "${HEADER}" ]] ||
@@ -170,7 +164,7 @@ quick_install() {
   signer_state=/var/lib/ocservia-signer
   backup_dir=/var/backups/ocservia
 
-  "${ROOT}/deploy/production/bootstrap-host.sh" install --backup-dir "${backup_dir}"
+  OCSERV_BACKUP_DIR="${backup_dir}" run_host_bootstrap
 
   install -d -o 0 -g 0 -m 0755 -- "${CONFIG_DIR}"
   [[ -d "${relay_dir}" ]] || install -d -o 0 -g 0 -m 0700 -- "${relay_dir}"
@@ -196,16 +190,12 @@ quick_install() {
     note "configuration written: ${CONFIG}"
   fi
 
-  install_env_load "${CONFIG}" "${config_keys[@]}"
+  install_env_load "${CONFIG}" "${CONTROLLER_INSTALL_ENV_NAMES[@]}"
 
   history="${STATE_ROOT}/release-history.json"
   if [[ ! -e "${history}" && ! -e "${STATE_ROOT}/current-release.json" ]]; then
-    if [[ -z "${release_file}" ]]; then
-      resolve_release_identity
-      resolve_architecture
-      download_release_bundle
-    fi
-    "${CONTROLLER}" install --release-file "${release_file}"
+    [[ -n "${release_file}" ]] || resolve_release_identity
+    install_release "${release_file}"
   fi
   [[ -e "${history}" ]] || history="${STATE_ROOT}/current-release.json"
 
@@ -334,9 +324,7 @@ fi
   fail "Controller lifecycle entrypoint is missing or not executable: ${CONTROLLER}"
 
 
-resolve_release_identity
-resolve_architecture
 verify_fresh_host_launcher_path
+resolve_release_identity
 run_host_bootstrap
-download_release_bundle
-exec "${CONTROLLER}" install --release-file "${release_file}"
+install_release

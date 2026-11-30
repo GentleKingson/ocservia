@@ -4,6 +4,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PROJECT="${COMPOSE_PROJECT:-ocservia-e2e-$(date -u +%Y%m%dt%H%M%Sz)-$$}"
 ARTIFACT_DIR="${ARTIFACT_DIR:-}"
+export OCSERV_LOCAL_SIMULATOR=false
 COMPOSE=(docker compose -p "${PROJECT}" -f "${ROOT}/deploy/compose/compose.yaml")
 
 cleanup() {
@@ -30,7 +31,7 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-"${COMPOSE[@]}" up --build -d postgres otel-collector transportd-stub migrate control-plane web
+"${COMPOSE[@]}" up --build -d web
 for _ in $(seq 1 60); do
   if "${COMPOSE[@]}" exec -T control-plane /usr/bin/curl --fail --silent http://127.0.0.1:8080/readyz >/dev/null; then
     break

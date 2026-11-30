@@ -4,11 +4,20 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=scripts/env.sh
 source "${ROOT}/scripts/env.sh"
 
-privd_tree="$(cd "${ROOT}/rust" && cargo tree --locked --package ocservia-privd --prefix none)"
-if grep -Eiq '^(iroh|reqwest|hyper|tonic|postgres|postgres-types|tokio-postgres|sqlx|diesel|sea-orm) ' <<<"${privd_tree}"; then
-  echo "privd must not depend on remote networking, Iroh, gRPC, or remote databases" >&2
-  exit 1
+mode="${1:-all}"
+case "${mode}" in
+  all|--repo-only|--rust-only) ;;
+  *) echo "usage: $0 [all|--repo-only|--rust-only]" >&2; exit 2 ;;
+esac
+
+if [[ "${mode}" != --repo-only ]]; then
+  privd_tree="$(cd "${ROOT}/rust" && cargo tree --locked --package ocservia-privd --prefix none)"
+  if grep -Eiq '^(iroh|reqwest|hyper|tonic|postgres|postgres-types|tokio-postgres|sqlx|diesel|sea-orm) ' <<<"${privd_tree}"; then
+    echo "privd must not depend on remote networking, Iroh, gRPC, or remote databases" >&2
+    exit 1
+  fi
 fi
+[[ "${mode}" != --rust-only ]] || exit 0
 
 if grep -R -n -E --exclude-dir=.cache --exclude-dir=target --include='*.rs' \
   'shell\.exec|command\.run|occtl\.raw|systemctl\.raw|journalctl\.raw|Command::new\([^)]*(request|input|argument)' \

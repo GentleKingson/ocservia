@@ -30,7 +30,9 @@ When intentionally updating wire fixtures, run the Go test with `UPDATE_STRICT_W
 
 ### Basic CI
 
-[`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) runs `scripts/ci-relevance.sh` to select only the affected jobs (`docs`, `ci-tools`, `go`, `rust`, `web`, `database-smoke`) and aggregates them into the required `Basic CI Result` check. Automatic triggers run `quick` (`go-check.sh standard`); manual `workflow_dispatch` accepts `quick` or `full`.
+[`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) runs on every pull request and every push to `main` so the required `Basic CI Result` is always reported. The routing job runs documentation, public-repository policy, test hygiene, and source/systemd Agent boundary checks once. `scripts/ci-relevance.sh` selects the remaining jobs (`ci-tools`, `go`, `rust`, `web`, `database-smoke`) from the changed inputs. For example, Protobuf changes select contract, Go, and Rust checks; OpenAPI changes select contract, Go, and Web checks because the Controller checks route conformance against the spec. Shared tooling and unknown paths select all suites. Automatic runs use `quick` (`go-check.sh standard`); manual `workflow_dispatch` runs all suites with either `quick` or `full` (`go-check.sh full`).
+
+Controller build-cache refresh selects affected image inputs on pushes to `main`. It is not part of `Basic CI Result` and does not replace the release builds or smoke checks.
 
 ## Release policy
 

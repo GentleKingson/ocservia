@@ -2,6 +2,7 @@ name: ocservia-dev
 
 services:
   transport-runtime-init:
+    profiles: [simulation]
     image: ocservia-transportd-stub:${OCSERV_VERSION:-dev}
     build:
       context: ../..
@@ -49,6 +50,7 @@ services:
       - ./otel-collector.yaml:/etc/otelcol/config.yaml:ro
 
   transportd-stub:
+    profiles: [simulation]
     image: ocservia-transportd-stub:${OCSERV_VERSION:-dev}
     build:
       context: ../..
@@ -100,7 +102,7 @@ services:
       OCSERV_AUDIT_EVENT_KEY_ID: development-audit-event-v1
       OCSERV_TEST_AUDIT_EVENT_KEY_HEX: "3333333333333333333333333333333333333333333333333333333333333333"
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
-      OCSERV_LOCAL_SIMULATOR: "true"
+      OCSERV_LOCAL_SIMULATOR: "${OCSERV_LOCAL_SIMULATOR:-false}"
       OCSERV_RECOMMENDED_AGENT_VERSION: "0.2.0"
       OCSERV_DEV_AUTH_TOKEN: local-development-token-32-characters
       OCSERV_TRANSPORT_SOCKET: /run/ocserv-platform/transportd.sock
@@ -123,6 +125,7 @@ services:
         condition: service_started
       transportd-stub:
         condition: service_healthy
+        required: false
     healthcheck:
       test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:8080/readyz"]
       interval: 5s

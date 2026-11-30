@@ -38,14 +38,10 @@ jobs:
       profile: ${{ steps.relevance.outputs.profile }}
       run_ci_tools: ${{ steps.relevance.outputs.run_ci_tools }}
       ci_suites: ${{ steps.relevance.outputs.ci_suites }}
-      ci_tools_profiles: ${{ steps.relevance.outputs.ci_tools_profiles }}
-      ci_tools_cache_label: ${{ steps.relevance.outputs.ci_tools_cache_label }}
-      run_docs: ${{ steps.relevance.outputs.run_docs }}
       run_go: ${{ steps.relevance.outputs.run_go }}
       run_rust: ${{ steps.relevance.outputs.run_rust }}
       run_web: ${{ steps.relevance.outputs.run_web }}
       run_database: ${{ steps.relevance.outputs.run_database }}
-      run_controller_cache: ${{ steps.relevance.outputs.run_controller_cache }}
       controller_cache_images: ${{ steps.relevance.outputs.controller_cache_images }}
     steps:
       - name: Verify dispatched candidate
@@ -66,21 +62,12 @@ jobs:
           CI_PROFILE: ${{ inputs.profile }}
           CI_EVENT: ${{ github.event_name }}
         run: scripts/ci-relevance.sh "${CI_EVENT}" "${BASE_SHA}" "${HEAD_SHA}" "${GITHUB_OUTPUT}" "${CI_PROFILE}"
-
-  docs:
-    needs: ci-relevance
-    if: needs.ci-relevance.outputs.run_docs == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - run: |
+      - name: Check repository-wide policy and hygiene
+        run: |
           scripts/docs-check.sh
           scripts/check-public-repository.sh
           scripts/test-hygiene-check.sh
+          scripts/agent-boundary-check.sh --repo-only
 
   ci-tools:
     needs: ci-relevance
@@ -94,11 +81,9 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
       - name: Setup style and contract tools
-        if: needs.ci-relevance.outputs.ci_tools_profiles != ''
         uses: ./.github/actions/setup-tools
         with:
-          profiles: ${{ needs.ci-relevance.outputs.ci_tools_profiles }}
-          cache-label: ${{ needs.ci-relevance.outputs.ci_tools_cache_label }}
+          profiles: ${{ needs.ci-relevance.outputs.ci_suites }}
           cache-npm: ${{ contains(needs.ci-relevance.outputs.ci_suites, 'contracts') && 'true' || 'false' }}
       - name: Run style and contract checks
         id: check
@@ -142,7 +127,6 @@ jobs:
       - run: |
           scripts/go-check.sh ${{ needs.ci-relevance.outputs.profile == 'full' && 'full' || 'standard' }}
           scripts/transport-boundary-check.sh --go-only
-          scripts/test-hygiene-check.sh
       - name: Save Go modules (main only)
         if: ${{ success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-mod-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -185,8 +169,7 @@ jobs:
       - run: |
           scripts/rust-check.sh
           scripts/transport-boundary-check.sh --rust-only
-          scripts/agent-boundary-check.sh
-          scripts/test-hygiene-check.sh
+          scripts/agent-boundary-check.sh --rust-only
       - name: Save Rust workspace build cache (main only)
         if: ${{ success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.rust-target-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -208,9 +191,7 @@ jobs:
         with:
           profiles: web
           cache-npm: 'true'
-      - run: |
-          scripts/web-check.sh basic
-          scripts/test-hygiene-check.sh
+      - run: scripts/web-check.sh basic
 
   database-smoke:
     needs: ci-relevance
@@ -248,7 +229,7 @@ jobs:
   controller-cache:
     name: Refresh Controller cache (${{ matrix.arch }})
     needs: ci-relevance
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.ci-relevance.outputs.run_controller_cache == 'true'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.ci-relevance.outputs.controller_cache_images != ''
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 30
     strategy:
@@ -283,7 +264,7 @@ jobs:
   basic-ci-result:
     name: Basic CI Result
     if: ${{ always() && !cancelled() }}
-    needs: [ci-relevance, docs, ci-tools, go, rust, web, database-smoke]
+    needs: [ci-relevance, ci-tools, go, rust, web, database-smoke]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -295,14 +276,13 @@ jobs:
             . as $results | .["ci-relevance"].outputs as $routing |
             .["ci-relevance"].result == "success" and
             ($routing.profile == "quick" or $routing.profile == "full") and
-            all(["run_docs", "run_go", "run_rust", "run_web", "run_database", "run_ci_tools", "run_controller_cache"][];
+            all(["run_go", "run_rust", "run_web", "run_database", "run_ci_tools"][];
               $routing[.] == "true" or $routing[.] == "false") and
             (if $routing.profile == "full" then
-              all(["run_docs", "run_go", "run_rust", "run_web", "run_database", "run_ci_tools"][]; $routing[.] == "true") and
+              all(["run_go", "run_rust", "run_web", "run_database", "run_ci_tools"][]; $routing[.] == "true") and
               ($routing.ci_suites | split(" ") | index("source-style") != null and index("contracts") != null)
             else true end) and
             all([
-              ["docs", "run_docs"],
               ["ci-tools", "run_ci_tools"],
               ["go", "run_go"],
               ["rust", "run_rust"],

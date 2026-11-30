@@ -86,6 +86,25 @@ install_env_die() {
   exit 1
 }
 
+install_valid_domain() {
+  local name="$1" label
+  [[ ${#name} -le 253 && "${name}" == *.* && "${name}" =~ ^[a-z0-9.-]+$ ]] || return 1
+  local IFS=.
+  for label in ${name}; do
+    [[ "${label}" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] || return 1
+  done
+  [[ "${name}" != .* && "${name}" != *. && "${name}" != *..* ]]
+}
+
+install_validate_quick_domains() {
+  local controller="$1" relay="$2" email="$3"
+  install_valid_domain "${controller}" || fail "--controller-domain must be a lowercase DNS name"
+  install_valid_domain "${relay}" || fail "--relay-domain must be a lowercase DNS name"
+  if [[ ${#email} -gt 254 || ! "${email}" =~ ^[A-Za-z0-9._%+-]+@(.+)$ ]] || ! install_valid_domain "${BASH_REMATCH[1]}"; then
+    fail "--acme-email must be a plain email address"
+  fi
+}
+
 # install_env_load <file> <allowlisted-key>...
 install_env_load() {
   local file="$1"

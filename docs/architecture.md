@@ -154,7 +154,28 @@ The [scheduler](../control-plane/internal/platform/app/scheduler.go) continues w
 
 Database ownership is split between two entry points. A separate one-shot `--migrate-only` run uses the owner connection to apply pending Goose migrations, check audit event authentication, and only then grant access to the unprivileged runtime role. The long-running process holds only runtime credentials. Normal startup validates the deployment and audit authenticity, and `/readyz` reads the core tables. Startup also checks the applied Goose version. The rules are in [Database](reference/stable-contracts.md#database).
 
-The development stack in `deploy/compose` pairs the Controller with a Rust transport stub and a bounded node simulator, and avoids Iroh, ocserv, and privileged execution. The simulator is off unless `OCSERV_LOCAL_SIMULATOR=true` and is rejected in production builds. Development bearer authentication carries no persisted identity, so it cannot perform identity-bound administrative mutations. Production rejects both. The [README](../README.md#development) has the setup overview.
+### Local transport simulation
+
+The development stack in `deploy/compose` can exercise transport-event ingestion and operation updates without Iroh, ocserv, or privileged execution. Default Compose startup skips the transport stub and its socket setup. Enable the `simulation` profile to start both services, and set `OCSERV_LOCAL_SIMULATOR=true` to enable the Controller's simulator:
+
+```bash
+OCSERV_LOCAL_SIMULATOR=true docker compose -f deploy/compose/compose.yaml --profile simulation up --build -d
+```
+
+Use the same `--profile simulation` option with `down` to remove the profiled services.
+
+On a local development machine using the default Controller port, set `DEV_AUTH_TOKEN` to the development bearer token configured in Compose and queue a probe:
+
+```bash
+curl -i http://127.0.0.1:8080/api/v1/development/simulations \
+  -H "Authorization: Bearer ${DEV_AUTH_TOKEN}" \
+  -H 'Content-Type: application/json' \
+  --data '{"heartbeat_count":3,"duplicate_event":true,"disconnect_after":true}'
+```
+
+Use the response's `Location` with the same bearer token to read the operation. The simulator uses a dedicated workspace and queue and emits connection, heartbeat, and simulation outcome events. It does not simulate Agent telemetry, command execution, trust updates, or privd receipts.
+
+`GET /api/v1/development/runtime` reports Controller process, database pool, and event-stream diagnostics when the simulator is enabled. Both development endpoints require the development principal and a local Host. That principal carries no persisted identity and cannot perform identity-bound administrative mutations. Production rejects the simulator and development bearer authentication.
 
 ### Domain services and transactions
 
@@ -247,7 +268,7 @@ On each VPN node, ocserv connection and disconnection hooks and an optional Linu
 - `--trust-socket` and one to eight `--controller-verification-key-file` paths are always required. Only a Controller-signed `SessionGrantV1` enables management, and `transportd` cannot mint one.
 - `SendCommand` returns once the frame is written to the Agent stream. Pre-send rejections (`FailedPrecondition` when the node is not connected or its grant/revision is invalid, `PermissionDenied`, `ResourceExhausted`, `InvalidArgument`) fail the dispatch attempt cleanly before sending. Ambiguous transport or stream failures (such as `Unavailable`, `DeadlineExceeded`, or `Canceled`) leave the `sending` lease intact so `Reap` moves the command to `unknown` and triggers `RECONCILE_ONLY`. The outcome arrives later as a `command_result` event; a stream that closes early, times out, or yields a malformed frame before a terminal event also produces an `unknown` result for the Controller to reconcile, never a clean failure and never a blind resend.
 - `transportd` verifies `SessionGrantV1` (including monotonic `session_epoch`) against its pinned Controller verification keys on every Agent session. A revoked `EndpointID` keeps its tombstone and node binding permanently.
-- The product launchers accept one dedicated Relay URL. `ocservia-transportd-stub` is the development default and is rejected in production.
+- The product launchers accept one dedicated Relay URL. `ocservia-transportd-stub` is only for the opt-in development simulator; it cannot replace a managed transport.
 
 Wire rules are in [Enrollment and transport](reference/stable-contracts.md#enrollment-and-transport) and [Commands and recovery](reference/stable-contracts.md#commands-and-recovery).
 

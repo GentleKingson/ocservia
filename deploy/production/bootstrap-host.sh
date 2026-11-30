@@ -36,6 +36,10 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+# shellcheck source=deploy/lib/host-platform.sh
+source "${ROOT}/deploy/lib/host-platform.sh"
+# shellcheck source=deploy/lib/controller-runtime.sh
+source "${ROOT}/deploy/lib/controller-runtime.sh"
 OS_RELEASE_FILE="${OCSERV_BOOTSTRAP_OS_RELEASE:-/etc/os-release}"
 KEYRING_DIR="${OCSERV_BOOTSTRAP_APT_KEYRING_DIR:-/etc/apt/keyrings}"
 APT_SOURCES_DIR="${OCSERV_BOOTSTRAP_APT_SOURCES_DIR:-/etc/apt/sources.list.d}"
@@ -46,7 +50,6 @@ BACKUP_DIR=""
 ARCH_WORD=""
 OS_ID=""
 OS_VERSION_ID=""
-OS_CODENAME=""
 DOCKER_REPO_CODENAME=""
 DOCKER_INSTALL_DOC=""
 # full: Docker may be installed from the official Docker apt repository.
@@ -105,42 +108,12 @@ compose_supports_wait() {
 }
 
 detect_platform() {
-  if [[ ! -r "${OS_RELEASE_FILE}" ]]; then
-    fail "cannot read the OS release file ${OS_RELEASE_FILE}; supported hosts are ${SUPPORTED_HOSTS}"
-  fi
-  # shellcheck disable=SC1090
-  . "${OS_RELEASE_FILE}"
-  # shellcheck disable=SC2154
-  OS_ID="${ID:-}"
-  # shellcheck disable=SC2154
-  OS_VERSION_ID="${VERSION_ID:-}"
-  # Docker's official Ubuntu repository suite follows ${UBUNTU_CODENAME:-$VERSION_CODENAME};
-  # the Debian repository suite uses $VERSION_CODENAME only.
-  case "${OS_ID}" in
-    ubuntu) OS_CODENAME="${UBUNTU_CODENAME:-${VERSION_CODENAME:-}}" ;;
-    *) OS_CODENAME="${VERSION_CODENAME:-}" ;;
-  esac
-  case "${OS_ID} ${OS_VERSION_ID}" in
-    "ubuntu 20.04") SUPPORT_MODE="existing-docker"; DOCKER_REPO_CODENAME="focal" ;;
-    "ubuntu 22.04") SUPPORT_MODE="full"; DOCKER_REPO_CODENAME="jammy" ;;
-    "ubuntu 24.04") SUPPORT_MODE="full"; DOCKER_REPO_CODENAME="noble" ;;
-    "ubuntu 26.04") SUPPORT_MODE="full"; DOCKER_REPO_CODENAME="resolute" ;;
-    "debian 11") SUPPORT_MODE="full"; DOCKER_REPO_CODENAME="bullseye" ;;
-    "debian 12") SUPPORT_MODE="full"; DOCKER_REPO_CODENAME="bookworm" ;;
-    "debian 13") SUPPORT_MODE="full"; DOCKER_REPO_CODENAME="trixie" ;;
-    *)
-      fail "unsupported OS '${OS_ID:-unknown} ${OS_VERSION_ID:-unknown}'; supported hosts are ${SUPPORTED_HOSTS}"
-      ;;
-  esac
-  [[ -n "${OS_CODENAME}" ]] ||
-    fail "the ${OS_ID} ${OS_VERSION_ID} OS release file is missing its distribution codename"
-  [[ "${OS_CODENAME}" == "${DOCKER_REPO_CODENAME}" ]] ||
-    fail "OS release codename '${OS_CODENAME}' does not match the expected '${DOCKER_REPO_CODENAME}' for ${OS_ID} ${OS_VERSION_ID}; derived or customized distributions are unsupported"
-  case "$(uname -m)" in
-    x86_64) ARCH_WORD=amd64 ;;
-    aarch64) ARCH_WORD=arm64 ;;
-    *) fail "unsupported architecture '$(uname -m)'; supported hosts are ${SUPPORTED_HOSTS}" ;;
-  esac
+  local platform
+  platform="$(controller_host_platform "${OS_RELEASE_FILE}")" || fail "supported hosts are ${SUPPORTED_HOSTS}"
+  IFS=: read -r OS_ID OS_VERSION_ID DOCKER_REPO_CODENAME <<<"${platform}"
+  ARCH_WORD="$(host_architecture)" || fail "supported hosts are ${SUPPORTED_HOSTS}"
+  SUPPORT_MODE=full
+  [[ "${OS_ID}:${OS_VERSION_ID}" != ubuntu:20.04 ]] || SUPPORT_MODE=existing-docker
   DOCKER_INSTALL_DOC="https://docs.docker.com/engine/install/${OS_ID}/"
   echo "platform: ${OS_ID} ${OS_VERSION_ID} (${DOCKER_REPO_CODENAME}, ${ARCH_WORD})"
   if [[ "${OS_ID} ${OS_VERSION_ID}" == "ubuntu 20.04" ]]; then
@@ -306,63 +279,17 @@ check_base_tools() {
 }
 
 validate_canonical_path() {
-  local path="$1" label="$2" mode="$3" message=""
-  if [[ "${path}" != /* ]]; then
-    message="${label} ${path} must be an absolute path"
-  else
-    case "${path}" in
-      /|*/|*/../*|*/..|*/./*|*/.)
-        message="${label} ${path} must be a canonical path without traversal" ;;
-    esac
-  fi
-  if [[ -n "${message}" ]]; then
-    if [[ "${mode}" == fail ]]; then
-      fail "${message}"
-    fi
-    record_failure "${message}"
-    return 1
-  fi
-  return 0
-}
-
-# The state root contract mirrors controller.sh prepare_state_root exactly so
-# a bootstrap pass can never be followed by a lifecycle ownership failure.
-state_root_absolute_canonical() {
-  local resolved
-  validate_canonical_path "${STATE_ROOT}" "state root" record || return 1
-  if ! resolved="$(realpath -e -- "${STATE_ROOT}" 2>/dev/null)"; then
-    record_failure "state root ${STATE_ROOT} does not exist"
-    return 1
-  fi
-  if [[ "${resolved}" != "${STATE_ROOT}" ]]; then
-    record_failure "state root ${STATE_ROOT} must not contain symlink ancestry"
-    return 1
-  fi
-  return 0
+  local path="$1" label="$2" report="$3"
+  runtime_canonical_path "${path}" && return 0
+  "${report}" "${label} ${path} must be a canonical absolute path without traversal"
+  return 1
 }
 
 validate_lifecycle_ancestry() {
-  local ancestor="$1" label="${2:-state root}" stat_line ancestor_uid ancestor_mode
-  while true; do
-    if [[ "$(realpath -e -- "${ancestor}" 2>/dev/null)" != "${ancestor}" ]]; then
-      record_failure "${label} ancestry must not contain symlinks: ${ancestor}"
-      return 1
-    fi
-    stat_line="$(stat -c '%u:%a' "${ancestor}")"
-    ancestor_uid="${stat_line%%:*}"
-    ancestor_mode="${stat_line##*:}"
-    if [[ "${ancestor_uid}" != 0 && "${ancestor_uid}" != "${launcher_uid}" ]]; then
-      record_failure "${label} ancestry must be root- or launcher-owned: ${ancestor} (uid ${ancestor_uid})"
-      return 1
-    fi
-    if (( (8#${ancestor_mode} & 8#022) != 0 )); then
-      record_failure "${label} ancestry must not be group/world writable: ${ancestor} (mode ${ancestor_mode})"
-      return 1
-    fi
-    [[ "${ancestor}" == "/" ]] && break
-    ancestor="$(dirname -- "${ancestor}")"
-  done
-  return 0
+  local ancestor="$1" label="${2:-state root}"
+  runtime_protected_ancestry "${ancestor}" "${launcher_uid}" && return 0
+  record_failure "${label} ancestry must be canonical, root- or launcher-owned, and not group/world-writable: ${ancestor}"
+  return 1
 }
 
 state_root_ownership() {
@@ -379,8 +306,9 @@ state_root_ownership() {
 
 check_state_root() {
   # The path contract applies whether or not the directory exists yet.
-  validate_canonical_path "${STATE_ROOT}" "state root" record || return
+  validate_canonical_path "${STATE_ROOT}" "state root" record_failure || return
   if [[ ! -e "${STATE_ROOT}" && ! -L "${STATE_ROOT}" ]]; then
+    validate_lifecycle_ancestry "$(dirname -- "${STATE_ROOT}")" || return
     record_pending "lifecycle state root ${STATE_ROOT} is not provisioned yet; 'bootstrap-host.sh install' (or controller.sh) creates it"
     return
   fi
@@ -388,7 +316,6 @@ check_state_root() {
     record_failure "state root ${STATE_ROOT} must be a real directory and not a symlink"
     return
   fi
-  state_root_absolute_canonical || return
   validate_lifecycle_ancestry "${STATE_ROOT}" || return
   if state_root_ownership; then
     echo "state root validated: ${STATE_ROOT} (launcher-owned, mode 0700)"
@@ -397,22 +324,19 @@ check_state_root() {
 
 ensure_state_root() {
   local parent
+  validate_canonical_path "${STATE_ROOT}" "state root" fail
   if [[ -L "${STATE_ROOT}" ]]; then
     fail "state root ${STATE_ROOT} must not be a symlink"
   fi
   if [[ -e "${STATE_ROOT}" ]]; then
     [[ -d "${STATE_ROOT}" ]] || fail "state root ${STATE_ROOT} must be a directory"
-    state_root_absolute_canonical || return 1
     validate_lifecycle_ancestry "${STATE_ROOT}" || return 1
     state_root_ownership || return 1
     echo "state root validated: ${STATE_ROOT} (launcher-owned, mode 0700)"
     return
   fi
-  validate_canonical_path "${STATE_ROOT}" "state root" fail
   parent="$(dirname -- "${STATE_ROOT}")"
   [[ -d "${parent}" ]] || fail "state root parent ${parent} does not exist; create it first"
-  [[ "$(realpath -e -- "${parent}")" == "${parent}" ]] ||
-    fail "state root parent ${parent} must not contain symlink ancestry"
   validate_lifecycle_ancestry "${parent}" || return 1
   mkdir -m 0700 -- "${STATE_ROOT}"
   chown "${launcher_uid}:${launcher_gid}" -- "${STATE_ROOT}"

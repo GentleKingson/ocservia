@@ -4,9 +4,6 @@ inputs:
   profiles:
     description: Space-separated scripts/bootstrap.sh profile names
     required: true
-  cache-label:
-    description: Optional cache key label override (defaults to profiles)
-    default: ''
   key-suffix:
     description: Optional extra cache key suffix (e.g. Cargo.lock hash when .tools/cargo caches crates)
     default: ''
@@ -16,13 +13,13 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Cache pinned tools (${{ inputs.cache-label || inputs.profiles }})
+    - name: Cache pinned tools (${{ inputs.profiles }})
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: .tools
-        key: tooling-v6-${{ inputs.cache-label || inputs.profiles }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('toolchains.lock', 'rust/rust-toolchain.toml', 'scripts/checksums.txt', 'scripts/bootstrap.sh', 'scripts/env.sh') }}${{ inputs.key-suffix }}
+        key: tooling-v6-${{ inputs.profiles }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('toolchains.lock', 'rust/rust-toolchain.toml', 'scripts/checksums.txt', 'scripts/bootstrap.sh', 'scripts/env.sh') }}${{ inputs.key-suffix }}
         restore-keys: |
-          tooling-v6-${{ inputs.cache-label || inputs.profiles }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('toolchains.lock', 'rust/rust-toolchain.toml', 'scripts/checksums.txt', 'scripts/bootstrap.sh', 'scripts/env.sh') }}
+          tooling-v6-${{ inputs.profiles }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('toolchains.lock', 'rust/rust-toolchain.toml', 'scripts/checksums.txt', 'scripts/bootstrap.sh', 'scripts/env.sh') }}
     - name: Cache npm downloads
       if: inputs.cache-npm == 'true'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6

@@ -3,16 +3,33 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "${ROOT}/scripts/env.sh"
 source "${ROOT}/scripts/go-test-environment.sh"
-# shellcheck source=scripts/postgres-test-common.sh
-source "${ROOT}/scripts/postgres-test-common.sh"
 
-require_test_commands go jq python3
+require_test_commands go python3
 require_test_docker
 
 case "${PG_MAJOR:-18}" in
-  18) image="${POSTGRES_18_IMAGE}" ;;
+  18) image='postgres:18.7-bookworm@sha256:e742a2668255221388004f3a42b6150a2103f5054ab3a4a93ae9e4f01e551c35' ;;
   *) echo 'PG_MAJOR must be 18' >&2; exit 2 ;;
 esac
+
+directory="${ROOT}/control-plane/migrations"
+stray="$(find "${directory}" -maxdepth 1 -type f \( -name '*.sql' -o -name '*.json' \))"
+[[ -z "${stray}" ]] || { echo "unexpected top-level migration artifacts in ${directory}: ${stray}" >&2; exit 1; }
+[[ -f "${directory}/sql/0001_initial_schema.sql" ]] || { echo "missing baseline migration ${directory}/sql/0001_initial_schema.sql" >&2; exit 1; }
+[[ ! -e "${ROOT}/control-plane/internal/database/mysql" ]] || { echo 'retired MySQL database package remains present' >&2; exit 1; }
+
+postgres_wait_tcp() {
+  local i
+  # initdb's temporary server only listens on the Unix socket.
+  for ((i = 0; i < 240; i++)); do
+    if docker exec -e PGPASSWORD=test-owner-only "${name}" psql -X -h 127.0.0.1 \
+      -U ocservia_owner -d ocservia -Atc 'SELECT 1' >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 0.25
+  done
+  return 1
+}
 
 tmp="$(private_go_tmpdir pg-smoke)"
 name="ocservia-pg-smoke-$$"
@@ -28,13 +45,12 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 export TMPDIR="${tmp}"
-port="$(postgres_allocate_loopback_port)"
+port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')"
 docker run -d --name "${name}" -p "127.0.0.1:${port}:5432" \
   -e POSTGRES_DB=ocservia -e POSTGRES_USER=ocservia_owner \
   -e POSTGRES_PASSWORD=test-owner-only "${image}" >/dev/null
 
-bash "${ROOT}/scripts/database-artifact-policy.sh" postgres
-postgres_wait_tcp "${name}" || { echo 'PostgreSQL did not become ready' >&2; exit 1; }
+postgres_wait_tcp || { echo 'PostgreSQL did not become ready' >&2; exit 1; }
 docker exec "${name}" psql -v ON_ERROR_STOP=1 -U ocservia_owner -d ocservia \
   -c "CREATE ROLE ocservia_app LOGIN PASSWORD 'test-runtime-only'" >/dev/null
 docker exec "${name}" psql -v ON_ERROR_STOP=1 -U ocservia_owner -d postgres \

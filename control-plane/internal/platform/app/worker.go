@@ -64,13 +64,16 @@ func startWorker(life *lifecycle, cfg config.Config, build BuildInfo, backend po
 		if simService != nil {
 			life.start("run simulator dispatch worker", devsim.NewWorker(simService, transport, logger).Run)
 		}
-		operationWorker, err := operations.NewWorker(operationService, transport, logger)
+	}
+	// The local probe uses its own dispatch queue and has no managed trust state.
+	if cfg.ControllerEndpointID != "" {
+		operationWorker, err := operations.NewWorker(operationService, workerTransport, logger)
 		if err != nil {
 
 			return nil, nil, cleanup, fmt.Errorf("configure outbox worker: %w", err)
 		}
 		life.start("run outbox worker", operationWorker.Run)
-		trustWorker, err := enrollment.NewTrustConvergenceWorker(backend, transport, logger)
+		trustWorker, err := enrollment.NewTrustConvergenceWorker(backend, workerTransport, logger)
 		if err != nil {
 
 			return nil, nil, cleanup, fmt.Errorf("configure trust convergence worker: %w", err)
