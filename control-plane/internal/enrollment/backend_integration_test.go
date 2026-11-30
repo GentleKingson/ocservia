@@ -106,28 +106,9 @@ func TestEnrollmentBackendIntegration(t *testing.T) {
 		t.Fatal("invalid exported binding")
 	}
 
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	manager, err := ownersession.NewManager(b, logger)
-	testutil.NoError(t, err)
-	s.ownerSessions = manager
-	connID := uuid.Must(uuid.NewV7())
-	handshake := &agentv1.SessionHandshake{
-		ProtocolMajor: ProtocolMajor, ProtocolMinor: ProtocolMinor, AgentVersion: "test",
-		NodeId: node[:], EndpointId: endpoint, Capabilities: req.Capabilities,
-		MaxMessageSize: 1024, Time: timestamppb.Now(), SealingKeys: req.SealingKeys,
-	}
-	resp, err := s.AuthorizeSession(ctx, &transportv1.AuthorizeSessionRequest{RemoteEndpointId: endpoint, Handshake: handshake, ConnectionId: connID[:]})
-	if err != nil || resp.GetSessionGrant() == nil || resp.GetSessionGrant().GetSessionEpoch() == 0 {
-		t.Fatalf("fenced session failed: %v %v", resp, err)
-	}
-	firstEpoch := resp.GetSessionGrant().GetSessionEpoch()
-	testutil.NoError(t, manager.CloseSession(ctx, node, connID, firstEpoch))
-	if state, err := connectionowner.ReadState(ctx, b, node); err != nil || state.Active {
-		t.Fatalf("close session did not release term: %+v %v", state, err)
-	}
+	checkSessionAuthorization(t, s, node, endpoint, req)
 
-	pool := runtime
-	requester, session := testfixture.InsertWorkspaceAdminSession(t, ctx, pool, workspace, "revoke")
+	requester, session := testfixture.InsertWorkspaceAdminSession(t, ctx, runtime, workspace, "revoke")
 	revocation := Revocation{NodeID: node, ActorID: requester.String(), IdentityID: requester, SessionID: session, Reason: "revoke", RequestID: uuid.NewString()}
 	if _, err := s.Revoke(ctx, revocation); err != nil {
 		t.Fatalf("revoke: %v", err)
@@ -139,5 +120,38 @@ func TestEnrollmentBackendIntegration(t *testing.T) {
 	}
 	if permitted, err := s.CheckEndpoint(ctx, &transportv1.CheckEndpointRequest{EndpointId: endpoint, Alpn: "ocserv-platform/agent/1"}); err != nil || permitted {
 		t.Fatalf("revoked endpoint permitted: %v %v", permitted, err)
+	}
+}
+
+func checkSessionAuthorization(t *testing.T, s *Service, node uuid.UUID, endpoint []byte, req *agentv1.EnrollRequest) {
+	t.Helper()
+	ctx := context.Background()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	manager, err := ownersession.NewManager(s.backend, logger)
+	testutil.NoError(t, err)
+	s.ownerSessions = manager
+	connID := uuid.Must(uuid.NewV7())
+	handshake := &agentv1.SessionHandshake{
+		ProtocolMajor: ProtocolMajor, ProtocolMinor: ProtocolMinor, AgentVersion: "test",
+		NodeId: node[:], EndpointId: endpoint, Capabilities: req.Capabilities,
+		MaxMessageSize: 1024, Time: timestamppb.Now(),
+	}
+	sessionRequest := &transportv1.AuthorizeSessionRequest{RemoteEndpointId: endpoint, Handshake: handshake, ConnectionId: connID[:]}
+	resp, err := s.AuthorizeSession(ctx, sessionRequest)
+	if err != nil || resp.GetResult() != agentv1.HandshakeResult_HANDSHAKE_RESULT_CAPABILITY_REJECTED || resp.GetSessionGrant() != nil {
+		t.Fatalf("missing sealing descriptors did not fail closed: %v %v", resp, err)
+	}
+	if state, err := connectionowner.ReadState(ctx, s.backend, node); err != nil && !errors.Is(err, connectionowner.ErrNoOwnerRow) || state.Active {
+		t.Fatalf("rejected session acquired an owner term: %+v %v", state, err)
+	}
+	handshake.SealingKeys = req.SealingKeys
+	resp, err = s.AuthorizeSession(ctx, sessionRequest)
+	if err != nil || resp.GetSessionGrant() == nil || resp.GetSessionGrant().GetSessionEpoch() == 0 {
+		t.Fatalf("fenced session failed: %v %v", resp, err)
+	}
+	firstEpoch := resp.GetSessionGrant().GetSessionEpoch()
+	testutil.NoError(t, manager.CloseSession(ctx, node, connID, firstEpoch))
+	if state, err := connectionowner.ReadState(ctx, s.backend, node); err != nil || state.Active {
+		t.Fatalf("close session did not release term: %+v %v", state, err)
 	}
 }

@@ -4,7 +4,6 @@ package operations_test
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
 	"strings"
 	"testing"
@@ -68,7 +67,8 @@ func (f *outboxFixture) node(t *testing.T) uuid.UUID {
 	node := uuid.Must(uuid.NewV7())
 	at := time.Now().UTC()
 	f.exec(t, `INSERT INTO nodes(id,workspace_id,name,status,created_at,updated_at) VALUES($1,$2,$3,'active',$4,$5)`, node, f.workspace, node.String(), at, at)
-	endpoint := sha256.Sum256(node[:])
+	var endpoint [32]byte
+	copy(endpoint[:], node[:])
 	f.exec(t, `INSERT INTO node_endpoint_keys(node_id,endpoint_id,state,bound_at) VALUES($1,$2,'active',$3)`, node, endpoint[:], at)
 	return node
 }

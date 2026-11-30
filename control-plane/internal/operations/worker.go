@@ -86,11 +86,6 @@ func (w *Worker) drain(ctx context.Context) {
 	}
 }
 
-func (w *Worker) dispatch(ctx context.Context) error {
-	_, _, err := w.dispatchBatch(ctx)
-	return err
-}
-
 func (w *Worker) dispatchBatch(ctx context.Context) (int, bool, error) {
 	jobs, err := w.service.Claim(ctx, w.id, dispatchBatchLimit, defaultCommandLease)
 	if err != nil {

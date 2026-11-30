@@ -18,13 +18,17 @@ import (
 	"testing"
 	"time"
 
+	agentv1 "github.com/GentleKingson/ocservia/control-plane/gen/proto/ocserv/platform/agent/v1"
 	"github.com/GentleKingson/ocservia/control-plane/internal/audit/auditstore"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database/connection"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
+	"github.com/GentleKingson/ocservia/control-plane/internal/telemetry"
 	telemetrystore "github.com/GentleKingson/ocservia/control-plane/internal/telemetry/store"
 	"github.com/GentleKingson/ocservia/control-plane/internal/testutil"
 	"github.com/google/uuid"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 func TestDatabaseCoreSmoke(t *testing.T) {
@@ -195,24 +199,46 @@ func checkSmokeTransactions(t *testing.T, ctx context.Context, store *postgres.B
 func checkSessionAuditObservations(t *testing.T, ctx context.Context, store *postgres.Backend, workspace uuid.UUID) {
 	t.Helper()
 	at := time.Now().UTC().Truncate(time.Second)
-	node := uuid.New()
+	node, batch, instance := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
 	_, err := store.Exec(ctx, `INSERT INTO nodes(id,workspace_id,name,status,created_at,updated_at) VALUES($1,$2,'session audit smoke','active',$3,$3)`, node, workspace, at)
 	testutil.NoError(t, err)
+	wire := &agentv1.TelemetryBatch{NodeId: node[:], BatchId: batch[:], Sequence: 1,
+		Priority: agentv1.TelemetryPriority_TELEMETRY_PRIORITY_CURRENT_HEALTH,
+		Snapshot: &agentv1.ObservedSnapshot{ObservedAt: timestamppb.New(at), BootId: "boot", AgentInstanceId: instance[:], AgentVersion: "2.0.0", OcservVersion: "1.4.2", OsRelease: "debian", OcservJson: []byte(`{}`), SystemJson: []byte(`{}`), PathJson: []byte(`{}`)},
+		Sessions: []*agentv1.SessionObservation{
+			{SessionId: "first-seen", Username: "alice", ClientIp: "192.0.2.1", ConnectedAt: timestamppb.New(at), StartEstimated: proto.Bool(true), BytesInMissing: true},
+			{SessionId: "reported", Username: "alice", ClientIp: "192.0.2.2", ConnectedAt: timestamppb.New(at.Add(-time.Minute)), BytesOutMissing: true},
+		},
+	}
 	err = database.Within(ctx, store, database.ReadCommitted, func(tx database.Tx) error {
-		return telemetrystore.FromTransaction(tx).ReplaceSessions(ctx, node, at, []telemetrystore.Session{
-			{ID: "first-seen", Username: "alice", ClientIP: "192.0.2.1", ConnectedAt: at, StartEstimated: true, BytesInMissing: true},
-			{ID: "reported", Username: "alice", ClientIP: "192.0.2.2", ConnectedAt: at.Add(-time.Minute), BytesOutMissing: true},
-			{ID: "legacy-unstable", Username: "alice", ClientIP: "192.0.2.3", ConnectedAt: at, Legacy: true, StartEstimated: true},
-			{ID: "legacy-stable", Username: "alice", ClientIP: "192.0.2.4", ConnectedAt: at.Add(-2 * time.Minute), Legacy: true, StartEstimated: true},
+		q := tx.(interface {
+			Exec(context.Context, string, ...any) (int64, error)
 		})
+		_, err := q.Exec(ctx, `SELECT id FROM nodes WHERE id=$1 FOR NO KEY UPDATE`, node)
+		testutil.NoError(t, err)
+		svc := telemetry.New(store)
+		payload, err := proto.Marshal(wire)
+		testutil.NoError(t, err)
+		if inserted, err := svc.IngestWireTransaction(ctx, tx, node, payload); inserted || !errors.Is(err, telemetry.ErrInvalidTelemetry) {
+			t.Fatalf("missing start source accepted: inserted=%t err=%v", inserted, err)
+		}
+		wire.Sessions[1].StartEstimated = proto.Bool(false)
+		payload, err = proto.Marshal(wire)
+		testutil.NoError(t, err)
+		if inserted, err := svc.IngestWireTransaction(ctx, tx, node, payload); !inserted || err != nil {
+			t.Fatalf("explicit start source rejected: inserted=%t err=%v", inserted, err)
+		}
+		return nil
 	})
+	testutil.NoError(t, err)
+	_, err = store.Exec(ctx, `INSERT INTO vpn_session_history(node_id,session_id,username,client_ip,connected_at,last_seen_at)
+		VALUES($1,'historical','alice','192.0.2.3',$2,$3)`, node, at.Add(-2*time.Minute), at)
 	testutil.NoError(t, err)
 	err = database.Within(ctx, store, database.ReadCommitted, func(tx database.Tx) error {
 		sessions, err := telemetrystore.FromTransaction(tx).Sessions(ctx, node, "", 10)
 		testutil.NoError(t, err)
-		if len(sessions) != 4 || sessions[0].StartEstimated == nil || !*sessions[0].StartEstimated ||
-			sessions[1].StartEstimated != nil || sessions[2].StartEstimated != nil ||
-			sessions[3].StartEstimated == nil || *sessions[3].StartEstimated {
+		if len(sessions) != 2 || sessions[0].StartEstimated == nil || !*sessions[0].StartEstimated ||
+			sessions[1].StartEstimated == nil || *sessions[1].StartEstimated {
 			t.Errorf("unexpected session start sources: %+v", sessions)
 		}
 		return err
@@ -223,14 +249,14 @@ func checkSessionAuditObservations(t *testing.T, ctx context.Context, store *pos
 	if len(rows) != 3 {
 		t.Fatalf("want three stable history rows, got %+v", rows)
 	}
-	first, reported, legacy := rows[0], rows[1], rows[2]
+	first, reported, historical := rows[0], rows[1], rows[2]
 	if first.SessionID != "first-seen" || first.StartEstimated == nil || !*first.StartEstimated || first.BytesIn != nil || first.BytesOut == nil || *first.BytesOut != "0" {
 		t.Fatalf("first observation lost its start source or counter availability: %+v", first)
 	}
 	if reported.SessionID != "reported" || reported.StartEstimated == nil || *reported.StartEstimated || reported.BytesOut != nil {
 		t.Fatalf("reported connection lost its start source or counter availability: %+v", reported)
 	}
-	if legacy.SessionID != "legacy-stable" || legacy.StartEstimated != nil {
-		t.Fatalf("legacy quota estimate leaked into the audit start source: %+v", legacy)
+	if historical.SessionID != "historical" || historical.StartEstimated != nil {
+		t.Fatalf("historical start source must remain unknown: %+v", historical)
 	}
 }

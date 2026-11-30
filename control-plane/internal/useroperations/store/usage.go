@@ -15,7 +15,6 @@ import (
 var ErrInvalidUsageSample = errors.New("usage sample is invalid")
 
 type UsageSample struct {
-	Legacy                               bool
 	Generation, VPNIP, BootID            string
 	Instance                             uuid.UUID
 	RXMissing, TXMissing, StartEstimated bool
@@ -28,12 +27,12 @@ type UsageSample struct {
 }
 
 type UsageCursor struct {
-	Generation, VPNIP, BootID         string
-	Instance                          uuid.UUID
-	Estimated, RXPositive, TXPositive bool
-	SessionID, Username               string
-	Connected, ObservedAt             time.Time
-	RXBytes, TXBytes                  int64
+	Generation, VPNIP, BootID string
+	Instance                  uuid.UUID
+	Estimated                 bool
+	SessionID, Username       string
+	Connected, ObservedAt     time.Time
+	RXBytes, TXBytes          int64
 }
 
 type UsageKey struct {
@@ -53,26 +52,14 @@ type UsageDelta struct {
 // UsageStore executes usage cursor locking, cursor upserts, and usage
 // aggregation in bulk queries.
 type UsageStore interface {
-	LockNode(context.Context, uuid.UUID) error
 	LockCursors(context.Context, uuid.UUID, []UsageKey) (map[UsageKey]UsageCursor, error)
 	PutCursors(context.Context, uuid.UUID, []UsageCursor) error
 	AddUsageBatch(context.Context, uuid.UUID, []UsageDelta) error
 }
 
-// RecordUsageTransaction resolves the usage store from the caller's transaction,
-// retaining node-before-cursor lock ordering.
-func RecordUsageTransaction(ctx context.Context, tx database.Tx, nodeID uuid.UUID, samples []UsageSample) error {
-	if len(samples) == 0 {
-		return nil
-	}
-	usage := database.Must[interface{ UsageStore() UsageStore }](tx).UsageStore()
-	if err := usage.LockNode(ctx, nodeID); err != nil {
-		return err
-	}
-	return RecordUsageTx(ctx, usage, nodeID, samples)
-}
-
-func RecordUsageTx(ctx context.Context, store UsageStore, nodeID uuid.UUID, samples []UsageSample) error {
+// RecordUsageTx accounts for the next snapshot. The caller must hold the node
+// lock before loading cursors and must not replace the previous snapshot yet.
+func RecordUsageTx(ctx context.Context, tx database.Tx, nodeID uuid.UUID, samples []UsageSample) error {
 	if len(samples) == 0 {
 		return nil
 	}
@@ -89,6 +76,7 @@ func RecordUsageTx(ctx context.Context, store UsageStore, nodeID uuid.UUID, samp
 		}
 	}
 	slices.SortFunc(keys, compareUsageKey)
+	store := database.Must[interface{ UsageStore() UsageStore }](tx).UsageStore()
 	cursors, err := store.LockCursors(ctx, nodeID, keys)
 	if err != nil {
 		return err
@@ -122,14 +110,6 @@ func RecordUsageTx(ctx context.Context, store UsageStore, nodeID uuid.UUID, samp
 		if hasPrior && current.Generation == "" {
 			current.Generation = prior.Generation
 		}
-		if sample.Legacy {
-			// A legacy cache miss emits zero. Only a fall from a positive reading
-			// in the same Agent process proves this zero was actually measured.
-			warmCache := hasPrior && prior.Instance == sample.Instance && prior.Connected.Equal(connected)
-			sample.RXMissing = sample.RXBytes == 0 && !(warmCache && prior.RXPositive)
-			sample.TXMissing = sample.TXBytes == 0 && !(warmCache && prior.TXPositive)
-		}
-		current.RXPositive, current.TXPositive = sample.RXBytes > 0, sample.TXBytes > 0
 		if !hasPrior && sample.StartEstimated {
 			// -1 represents a direction with no trustworthy baseline (SQL NULL).
 			prior.RXBytes, prior.TXBytes = -1, -1
@@ -197,11 +177,10 @@ func (p UsageCursor) continues(s UsageSample) bool {
 		return true
 	}
 	if s.StartEstimated {
-		return p.Instance != s.Instance || p.Instance == uuid.Nil || s.Legacy && s.VPNIP == ""
+		return p.Instance != s.Instance
 	}
 	// Refining a first-seen or minute-only start cannot move it past the previous observation.
-	legacyEstimate := p.Instance == uuid.Nil && !p.Connected.Equal(p.Connected.Truncate(time.Minute))
-	return !s.Connected.After(p.ObservedAt) && (p.Estimated || legacyEstimate || p.Connected.Equal(s.Connected.Truncate(time.Minute)))
+	return !s.Connected.After(p.ObservedAt) && (p.Estimated || p.Connected.Equal(s.Connected.Truncate(time.Minute)))
 }
 
 func usageIncrement(prior, current int64) int64 {

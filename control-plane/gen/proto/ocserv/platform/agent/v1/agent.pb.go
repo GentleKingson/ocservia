@@ -2256,10 +2256,11 @@ type SessionObservation struct {
 	BytesIn     uint64                 `protobuf:"varint,5,opt,name=bytes_in,json=bytesIn,proto3" json:"bytes_in,omitempty"`
 	BytesOut    uint64                 `protobuf:"varint,6,opt,name=bytes_out,json=bytesOut,proto3" json:"bytes_out,omitempty"`
 	VpnIp       string                 `protobuf:"bytes,7,opt,name=vpn_ip,json=vpnIp,proto3" json:"vpn_ip,omitempty"`
-	// Older agents sent scalar counters without availability metadata.
-	BytesInMissing  bool  `protobuf:"varint,8,opt,name=bytes_in_missing,json=bytesInMissing,proto3" json:"bytes_in_missing,omitempty"`
-	BytesOutMissing bool  `protobuf:"varint,9,opt,name=bytes_out_missing,json=bytesOutMissing,proto3" json:"bytes_out_missing,omitempty"`
-	StartEstimated  *bool `protobuf:"varint,10,opt,name=start_estimated,json=startEstimated,proto3,oneof" json:"start_estimated,omitempty"`
+	// True marks an unavailable counter; false includes measured zero.
+	BytesInMissing  bool `protobuf:"varint,8,opt,name=bytes_in_missing,json=bytesInMissing,proto3" json:"bytes_in_missing,omitempty"`
+	BytesOutMissing bool `protobuf:"varint,9,opt,name=bytes_out_missing,json=bytesOutMissing,proto3" json:"bytes_out_missing,omitempty"`
+	// Required by live ingestion: true for first-seen, false for a reported start.
+	StartEstimated *bool `protobuf:"varint,10,opt,name=start_estimated,json=startEstimated,proto3,oneof" json:"start_estimated,omitempty"`
 	// occtl's non-secret Full session identifier, not the administrative ID.
 	Generation    string `protobuf:"bytes,11,opt,name=generation,proto3" json:"generation,omitempty"`
 	unknownFields protoimpl.UnknownFields
@@ -3001,6 +3002,7 @@ func (x *CommandEnvelope) GetUserDisable() *UserDisable {
 	return nil
 }
 
+// Deprecated: Marked as deprecated in ocserv/platform/agent/v1/agent.proto.
 func (x *CommandEnvelope) GetConfigPlan() *ConfigPlan {
 	if x != nil {
 		if x, ok := x.Payload.(*CommandEnvelope_ConfigPlan); ok {
@@ -3010,6 +3012,7 @@ func (x *CommandEnvelope) GetConfigPlan() *ConfigPlan {
 	return nil
 }
 
+// Deprecated: Marked as deprecated in ocserv/platform/agent/v1/agent.proto.
 func (x *CommandEnvelope) GetConfigApply() *ConfigApply {
 	if x != nil {
 		if x, ok := x.Payload.(*CommandEnvelope_ConfigApply); ok {
@@ -3220,10 +3223,14 @@ type CommandEnvelope_UserDisable struct {
 }
 
 type CommandEnvelope_ConfigPlan struct {
+	// Retired; kept for historical decoding only. Never dispatched or authorized.
+	//
+	// Deprecated: Marked as deprecated in ocserv/platform/agent/v1/agent.proto.
 	ConfigPlan *ConfigPlan `protobuf:"bytes,103,opt,name=config_plan,json=configPlan,proto3,oneof"`
 }
 
 type CommandEnvelope_ConfigApply struct {
+	// Deprecated: Marked as deprecated in ocserv/platform/agent/v1/agent.proto.
 	ConfigApply *ConfigApply `protobuf:"bytes,104,opt,name=config_apply,json=configApply,proto3,oneof"`
 }
 
@@ -6261,7 +6268,7 @@ const file_ocserv_platform_agent_v1_agent_proto_rawDesc = "" +
 	"\n" +
 	"group_name\x18\x01 \x01(\tR\tgroupName\x12\x18\n" +
 	"\amembers\x18\x02 \x03(\tR\amembers\x12\x1a\n" +
-	"\brevision\x18\x03 \x01(\x04R\brevision\"\xce\x14\n" +
+	"\brevision\x18\x03 \x01(\x04R\brevision\"\xd6\x14\n" +
 	"\x0fCommandEnvelope\x12)\n" +
 	"\x10protocol_version\x18\x01 \x01(\tR\x0fprotocolVersion\x12\x1d\n" +
 	"\n" +
@@ -6282,10 +6289,10 @@ const file_ocserv_platform_agent_v1_agent_proto_rawDesc = "" +
 	"\x12session_disconnect\x18d \x01(\v2+.ocserv.platform.agent.v1.SessionDisconnectH\x00R\x11sessionDisconnect\x12G\n" +
 	"\vuser_create\x18e \x01(\v2$.ocserv.platform.agent.v1.UserCreateH\x00R\n" +
 	"userCreate\x12J\n" +
-	"\fuser_disable\x18f \x01(\v2%.ocserv.platform.agent.v1.UserDisableH\x00R\vuserDisable\x12G\n" +
-	"\vconfig_plan\x18g \x01(\v2$.ocserv.platform.agent.v1.ConfigPlanH\x00R\n" +
-	"configPlan\x12J\n" +
-	"\fconfig_apply\x18h \x01(\v2%.ocserv.platform.agent.v1.ConfigApplyH\x00R\vconfigApply\x12P\n" +
+	"\fuser_disable\x18f \x01(\v2%.ocserv.platform.agent.v1.UserDisableH\x00R\vuserDisable\x12K\n" +
+	"\vconfig_plan\x18g \x01(\v2$.ocserv.platform.agent.v1.ConfigPlanB\x02\x18\x01H\x00R\n" +
+	"configPlan\x12N\n" +
+	"\fconfig_apply\x18h \x01(\v2%.ocserv.platform.agent.v1.ConfigApplyB\x02\x18\x01H\x00R\vconfigApply\x12P\n" +
 	"\x0eservice_reload\x18i \x01(\v2'.ocserv.platform.agent.v1.ServiceReloadH\x00R\rserviceReload\x12V\n" +
 	"\x10simulation_probe\x18j \x01(\v2).ocserv.platform.agent.v1.SimulationProbeH\x00R\x0fsimulationProbe\x12P\n" +
 	"\x0esynthetic_noop\x18k \x01(\v2'.ocserv.platform.agent.v1.SyntheticNoopH\x00R\rsyntheticNoop\x12P\n" +

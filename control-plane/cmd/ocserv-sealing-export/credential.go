@@ -14,11 +14,3 @@ func readCredentialFile(path string) ([]byte, error) {
 	}
 	return raw, nil
 }
-
-func openCredentialFile(path string) (*os.File, error) {
-	file, err := protectedfile.OpenPrivate(path, uint32(os.Geteuid()), true, 4096)
-	if err != nil {
-		return nil, fmt.Errorf("open credential: %w", err)
-	}
-	return file, nil
-}

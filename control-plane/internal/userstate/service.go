@@ -92,14 +92,6 @@ type Service struct {
 	queue   *operations.Service
 }
 
-func New(backend database.Backend) *Service {
-	return NewWithOperations(backend, nil, operations.New(backend, 0, nil))
-}
-
-func NewWithSigner(backend database.Backend, signer *commandauth.Signer) *Service {
-	return NewWithOperations(backend, signer, operations.New(backend, 0, signer))
-}
-
 func NewWithOperations(backend database.Backend, signer *commandauth.Signer, queue *operations.Service) *Service {
 	return &Service{backend: backend, signer: signer, queue: queue, now: func() time.Time { return time.Now().UTC() }}
 }

@@ -480,7 +480,7 @@ func (s *Service) AuthorizeSession(ctx context.Context, request *transportv1.Aut
 		if err != nil {
 			return fmt.Errorf("verify session sealing keys: %w", err)
 		}
-		if !matchingSealingKeys && len(handshake.GetSealingKeys()) != 0 {
+		if !matchingSealingKeys {
 			earlyResult = agentv1.HandshakeResult_HANDSHAKE_RESULT_CAPABILITY_REJECTED
 			return nil
 		}
@@ -500,39 +500,32 @@ func (s *Service) AuthorizeSession(ctx context.Context, request *transportv1.Aut
 	}
 	advertised := handshake.GetCapabilities()
 	negotiated := make([]string, 0, len(advertised))
-	mutationCapable := len(handshake.GetSealingKeys()) != 0
 	for _, capability := range advertised {
-		if _, ok := approved[capability]; ok && (mutationCapable || legacyReadOnlyCapability(capability)) {
+		if _, ok := approved[capability]; ok {
 			negotiated = append(negotiated, capability)
 		}
 	}
 	slices.Sort(negotiated)
 	response.ProtocolMinor = handshake.GetProtocolMinor()
 	response.NegotiatedCapabilities = negotiated
-	if s.signer == nil {
-		return nil, errors.New("controller session signer is unavailable")
+	if s.signer == nil || s.ownerSessions == nil {
+		return nil, errors.New("controller session authority is unavailable")
 	}
 	var fixedNode [16]byte
 	var fixedEndpoint [32]byte
 	copy(fixedNode[:], nodeID[:])
 	copy(fixedEndpoint[:], request.GetRemoteEndpointId())
-	var sessionEpoch uint64 = 1
-	var openedSession *ownersession.Session
-	if s.ownerSessions != nil {
-		opened, openErr := s.ownerSessions.OpenSession(ctx, fixedNode, connectionID, fixedEndpoint)
-		if openErr != nil {
-			return nil, fmt.Errorf("open owner session: %w", openErr)
-		}
-		sessionEpoch = opened.SessionEpoch
-		openedSession = &opened
-		defer func() {
-			if openedSession != nil && response.Result != agentv1.HandshakeResult_HANDSHAKE_RESULT_ACCEPTED {
-				s.closeOpenedSession(ctx, nodeID, *openedSession)
-			}
-		}()
+	opened, err := s.ownerSessions.OpenSession(ctx, fixedNode, connectionID, fixedEndpoint)
+	if err != nil {
+		return nil, fmt.Errorf("open owner session: %w", err)
 	}
+	defer func() {
+		if response.Result != agentv1.HandshakeResult_HANDSHAKE_RESULT_ACCEPTED {
+			s.closeOpenedSession(ctx, nodeID, opened)
+		}
+	}()
 	now := s.now().UTC()
-	response.SessionGrant, err = s.signer.IssueSessionGrant(fixedNode, fixedEndpoint, authorizationRevision, sessionEpoch, negotiated, ProtocolMajor, ProtocolMinor, now, now.Add(SessionGrantTTL))
+	response.SessionGrant, err = s.signer.IssueSessionGrant(fixedNode, fixedEndpoint, authorizationRevision, opened.SessionEpoch, negotiated, ProtocolMajor, ProtocolMinor, now, now.Add(SessionGrantTTL))
 	if err != nil {
 		return nil, fmt.Errorf("issue session grant: %w", err)
 	}
@@ -564,9 +557,6 @@ func (s *Service) AuthorizeSession(ctx context.Context, request *transportv1.Aut
 }
 
 func (s *Service) closeOpenedSession(ctx context.Context, nodeID uuid.UUID, opened ownersession.Session) {
-	if s.ownerSessions == nil {
-		return
-	}
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	_ = s.ownerSessions.CloseSession(cleanupCtx, nodeID, opened.ConnectionID, opened.SessionEpoch)
@@ -637,18 +627,6 @@ func normalizedCapabilities(values []string) []string {
 	}
 	slices.Sort(result)
 	return result
-}
-
-// Keep grantless/legacy sessions within the reviewed Rust contracts::session
-// allowlist; a newly advertised .read capability is not implicitly compatible.
-func legacyReadOnlyCapability(capability string) bool {
-	switch capability {
-	case "ocserv.config_fingerprint.read", "ocserv.ip_bans.read", "ocserv.sessions.read",
-		"ocserv.status.read", "ocserv.version.read":
-		return true
-	default:
-		return false
-	}
 }
 
 func validCapabilities(values []string) bool {

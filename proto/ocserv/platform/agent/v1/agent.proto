@@ -294,9 +294,10 @@ message SessionObservation {
   uint64 bytes_in = 5;
   uint64 bytes_out = 6;
   string vpn_ip = 7;
-  // Older agents sent scalar counters without availability metadata.
+  // True marks an unavailable counter; false includes measured zero.
   bool bytes_in_missing = 8;
   bool bytes_out_missing = 9;
+  // Required by live ingestion: true for first-seen, false for a reported start.
   optional bool start_estimated = 10;
   // occtl's non-secret Full session identifier, not the administrative ID.
   string generation = 11;
@@ -367,8 +368,9 @@ message CommandEnvelope {
     SessionDisconnect session_disconnect = 100;
     UserCreate user_create = 101;
     UserDisable user_disable = 102;
-    ConfigPlan config_plan = 103;
-    ConfigApply config_apply = 104;
+    // Retired; kept for historical decoding only. Never dispatched or authorized.
+    ConfigPlan config_plan = 103 [deprecated = true];
+    ConfigApply config_apply = 104 [deprecated = true];
     ServiceReload service_reload = 105;
     SimulationProbe simulation_probe = 106;
     SyntheticNoop synthetic_noop = 107;

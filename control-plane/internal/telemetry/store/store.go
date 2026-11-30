@@ -56,7 +56,6 @@ type Snapshot struct {
 }
 
 type Session struct {
-	Legacy          bool      `json:"-"`
 	Generation      string    `json:"-"`
 	BytesInMissing  bool      `json:"bytes_in_missing,omitempty"`
 	BytesOutMissing bool      `json:"bytes_out_missing,omitempty"`
@@ -119,7 +118,6 @@ type Store interface {
 	Sessions(context.Context, uuid.UUID, string, int) ([]ReadSession, error)
 	IPBans(context.Context, uuid.UUID, int) ([]IPBan, error)
 
-	LockNode(context.Context, uuid.UUID) error
 	InsertObservation(context.Context, uuid.UUID, uuid.UUID, uint64, string, int, Snapshot, []SecurityEvent) (inserted, updated bool, err error)
 	ReplaceSessions(context.Context, uuid.UUID, time.Time, []Session) error
 	ReplaceIPBans(context.Context, uuid.UUID, time.Time, []IPBan) error

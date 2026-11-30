@@ -116,12 +116,12 @@ func checkSessionQuota(t *testing.T, tx *transaction) {
 	t.Helper()
 	ctx, node := context.Background(), uuid.New()
 	start := time.Date(2026, 1, 5, 0, 0, 1, 0, time.UTC)
-	s := userstore.UsageSample{SessionID: "17", Username: "alice", Instance: uuid.New(), Legacy: true, StartEstimated: true, Connected: start, ObservedAt: start}
+	s := userstore.UsageSample{SessionID: "17", Username: "alice", Instance: uuid.New(), StartEstimated: true, TXMissing: true, Connected: start, ObservedAt: start}
 	observe := func(rx, want int64) {
 		t.Helper()
 		s.RXBytes = rx
 		s.ObservedAt = s.ObservedAt.Add(time.Second)
-		testutil.NoError(t, userstore.RecordUsageTx(ctx, NewUsageStore(tx), node, []userstore.UsageSample{s, s}))
+		testutil.NoError(t, userstore.RecordUsageTx(ctx, tx, node, []userstore.UsageSample{s, s}))
 		_, err := tx.Exec(ctx, `INSERT INTO node_sessions(node_id,session_id,connected_at,start_estimated,bytes_in) VALUES($1,$2,$3,$4,$5)
 		 ON CONFLICT(node_id,session_id) DO UPDATE SET connected_at=EXCLUDED.connected_at,start_estimated=EXCLUDED.start_estimated,bytes_in=EXCLUDED.bytes_in`, node, s.SessionID, s.Connected, s.StartEstimated, rx)
 		testutil.NoError(t, err)
@@ -135,12 +135,14 @@ func checkSessionQuota(t *testing.T, tx *transaction) {
 	observe(100, 0) // Estimated start: baseline only.
 	observe(105, 5)
 	s.Instance, s.Connected = uuid.New(), s.ObservedAt.Add(time.Second)
-	observe(0, 5) // Cold legacy cache; repeated missing values must not reset it.
+	s.RXMissing = true
+	observe(0, 5) // No measurement after restart; retain the previous baseline.
 	observe(0, 5)
+	s.RXMissing = false
 	observe(120, 20)
-	observe(0, 20) // Same warm cache: a measured reset to zero.
+	observe(0, 20) // A measured reset to zero is not a missing reading.
 	observe(7, 27)
-	s.Legacy, s.StartEstimated, s.TXMissing = false, false, true
+	s.StartEstimated = false
 	s.Connected, s.Generation = start.Truncate(time.Minute), "one"
 	observe(9, 29) // Refining the start doesn't start a new epoch.
 	s.RXMissing = true

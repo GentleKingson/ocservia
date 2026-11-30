@@ -39,6 +39,10 @@ compatibility-policy reset in v1.1.0 described below.
 
 ### Breaking changes and upgrade notes
 
+- Deploy matched Controller and native Agent packages. Runtime sessions require
+  both enrolled password sealing descriptors, and live session telemetry must
+  report its start source. The owner migration removes the inferred start flag
+  without rewriting historical observations or usage totals.
 - Remove MySQL 8.4 LTS support across the Controller, SQL schema and migration
   artifacts, installation and Compose descriptors, `mysql_backup` image and
   backup/restore scripts, and CI gates. PostgreSQL 18.x (`bundled` or

@@ -421,14 +421,8 @@ impl Adapter {
         let _guard = self.config_plan_lock.lock().await;
         let _config_file = safe_file(&self.resources.config, 0o600)?;
         let _file_lock = lock_config_file(&self.resources.config)?;
-        let before = self.config_fingerprint().await?;
-        validate_reload_bindings(
-            &tokio::fs::read(&self.resources.config)
-                .await
-                .map_err(AdapterError::Io)?,
-            &materialized.bytes,
-            &self.resources.audit_hook,
-        )?;
+        let before = self.read_config().await?;
+        validate_reload_bindings(&before, &materialized.bytes, &self.resources.audit_hook)?;
         let parent = self
             .resources
             .config
@@ -456,7 +450,7 @@ impl Adapter {
         )
         .await?;
         stage.remove().await?;
-        if self.config_fingerprint().await? != before {
+        if self.read_config().await? != before {
             return Err(AdapterError::Unavailable);
         }
         Ok(ConfigPlanResult {
@@ -465,7 +459,7 @@ impl Adapter {
             warnings: Vec::new(),
             current_unchanged: true,
             staging_cleaned: !path.exists(),
-            current_hash: hex::decode(before.sha256).map_err(|_| AdapterError::MalformedOutput)?,
+            current_hash: Sha256::digest(&before).to_vec(),
             materialized_hash: Sha256::digest(&materialized.bytes).to_vec(),
         })
     }
