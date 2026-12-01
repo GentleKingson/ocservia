@@ -1775,8 +1775,6 @@ export interface components {
       id: components["schemas"]["UuidV7"];
       /** @enum {string} */
       status: "active" | "revoked";
-      /** @description Controller Ed25519 signature bound to the retired node UUID and endpoint. */
-      retirement_proof: string;
     };
     DropCounters: {
       /** Format: int64 */

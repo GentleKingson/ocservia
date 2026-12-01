@@ -2542,17 +2542,13 @@ components:
     NodeTrustState:
       type: object
       additionalProperties: false
-      required: [id, status, retirement_proof]
+      required: [id, status]
       properties:
         id:
           $ref: "#/components/schemas/UuidV7"
         status:
           type: string
           enum: [active, revoked]
-        retirement_proof:
-          description: Controller Ed25519 signature bound to the retired node UUID and endpoint.
-          type: string
-          pattern: "^[0-9a-f]{128}$"
     DropCounters:
       type: object
       additionalProperties: false

@@ -248,13 +248,12 @@ test("redirects Settings to login when the password change session is expired", 
   await expect(page).toHaveURL(/\/login$/);
 });
 
-test("Nodes retires the selected UUID and downloads its proof again after revocation", async ({
+test("Nodes revokes the selected UUID with retry after transport failure", async ({
   page,
 }) => {
   await mockAuthRoutes(page, true);
   let revoked = false;
   let attempts = 0;
-  const proof = "ab".repeat(64);
   await page.route("**/api/v1/nodes?**", (route) =>
     route.fulfill({
       json: {
@@ -276,37 +275,28 @@ test("Nodes retires the selected UUID and downloads its proof again after revoca
   await page.route(`**/api/v1/nodes/${alphaId}/revocation`, (route) => {
     expect(route.request().method()).toBe("POST");
     expect(route.request().postDataJSON()).toEqual({
-      reason: "Retire node from Nodes console",
+      reason: "Revoke node from Nodes console",
     });
     revoked = true;
     if (++attempts === 1) return route.fulfill({ status: 503 });
     return route.fulfill({
-      json: { id: alphaId, status: "revoked", retirement_proof: proof },
+      json: { id: alphaId, status: "revoked" },
     });
   });
   await page.goto("/nodes");
-  await page.getByRole("button", { name: "Retire node", exact: true }).click();
+  await page.getByRole("button", { name: "Revoke node", exact: true }).click();
   const dialog = page.getByRole("dialog");
   await expect(dialog).toContainText(alphaId);
   expect(attempts).toBe(0);
   const confirm = dialog.getByRole("button", {
-    name: "Revoke trust and download proof",
+    name: "Revoke node",
   });
   await confirm.click();
   await expect(dialog.getByRole("alert")).toContainText("Retry");
-  async function downloadUsing(label: string) {
-    const downloading = page.waitForEvent("download");
-    await dialog.getByRole("button", { name: label }).click();
-    const download = await downloading;
-    expect(download.suggestedFilename()).toBe(alphaId + ".proof");
-    const stream = await download.createReadStream();
-    const chunks = [];
-    for await (const chunk of stream) chunks.push(chunk);
-    expect(Buffer.concat(chunks).toString()).toBe(proof + "\n");
-    await expect(dialog).toHaveCount(0);
-  }
-  await downloadUsing("Revoke trust and download proof");
-  await page.getByRole("button", { name: "Download retirement proof" }).click();
-  await downloadUsing("Download retirement proof");
-  expect(attempts).toBe(3);
+  await confirm.click();
+  await expect(dialog).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Revoke node", exact: true }),
+  ).toHaveCount(0);
+  expect(attempts).toBe(2);
 });

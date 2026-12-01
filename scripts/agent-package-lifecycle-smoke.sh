@@ -41,7 +41,7 @@ case "$2" in
         apt-get update -qq
         DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3 systemd curl openssl util-linux diffutils ca-certificates
       fi
-    else
+    elif ! command -v systemctl >/dev/null || ! command -v python3 >/dev/null; then
       dnf install -y -q --allowerasing python3 systemd curl openssl util-linux diffutils ca-certificates
     fi
     install_package
@@ -77,13 +77,15 @@ with sqlite3.connect("/var/lib/ocservia-agent/agent.db") as db:
     echo evidence >/var/lib/ocservia-privd/desired-effects.key
     mkdir -p /etc/ocserv
     echo preserved >/etc/ocserv/sentinel
+    mkdir -p /run/ocserv-platform
+    echo shared >/run/ocserv-platform/foreign-socket-owner
     echo 'connect-script = /usr/libexec/ocservia/vpn-session-hook' >/etc/ocserv/ocserv.conf
     if /usr/sbin/ocservia-agent-uninstall --remove --yes; then exit 1; fi
     printf '#!/bin/sh\nexec /usr/libexec/ocservia/vpn-session-hook\n' >/root/custom-hook
     chmod 0755 /root/custom-hook
     echo 'disconnect-script = /root/custom-hook' >/etc/ocserv/ocserv.conf
     if /usr/sbin/ocservia-agent-uninstall --remove --yes; then exit 1; fi
-    rm /etc/ocserv/ocserv.conf
+    printf '#!/bin/sh\nexit 0\n' >/root/custom-hook
     /usr/sbin/ocservia-agent-uninstall --remove --yes
     test ! -e /usr/sbin/ocservia-agent-uninstall
     test -s /var/lib/ocservia-agent/agent.db
@@ -103,30 +105,22 @@ with sqlite3.connect("/var/lib/ocservia-agent/agent.db") as db:
     mv /root/desired-effects.{sqlite3,key} /var/lib/ocservia-privd/
     install_package
     test "$(identity)" = "$old"
-    if python3 /uninstall-node --purge --yes; then exit 1; fi
     ;;
   purge)
-    # Purge's first pass drained the queue before administrator revocation.
-    # The marker also fences a stale live Hook between the two invocations.
-    REASON=connect ID=test USERNAME=alice IP_REAL=192.0.2.1 IP_REMOTE=192.0.2.2 /usr/libexec/ocservia/vpn-session-hook
-    test ! -e /var/lib/ocservia-vpn-audit/events.sqlite
-    cat >/root/proof
-    if python3 /uninstall-node --purge --yes; then exit 1; fi
     ln -s /etc/ocservia-agent/controller-command-verification-key.pem /etc/ocserv/ca.pem
-    if python3 /uninstall-node --purge --yes --retirement-proof /root/proof; then exit 1; fi
+    if python3 /uninstall-node --purge --yes; then exit 1; fi
     rm /etc/ocserv/ca.pem
     runuser -u ocserv-agent -- python3 -c '
 import sqlite3
 with sqlite3.connect("/var/lib/ocservia-vpn-audit/events.sqlite") as db:
     db.execute("CREATE TABLE pending(event_id TEXT PRIMARY KEY, body TEXT NOT NULL)")
     db.execute("INSERT INTO pending VALUES(?,?)", ("pending-event", "{}"))'
-    if python3 /uninstall-node --purge --yes --retirement-proof /root/proof; then exit 1; fi
+    if python3 /uninstall-node --purge --yes; then exit 1; fi
     test -f /var/lib/ocservia-vpn-audit/events.sqlite
     gpasswd -a nobody ocserv-agent
-    if python3 /uninstall-node --purge --yes --accept-audit-loss --retirement-proof /root/proof; then exit 1; fi
+    if python3 /uninstall-node --purge --yes --accept-audit-loss; then exit 1; fi
     gpasswd -d nobody ocserv-agent
-    # Cleanup failed after verified revocation. Retry must still account for
-    # unacknowledged events even with the confirmed receipt on disk.
+    # Every retry must account for unacknowledged events.
     if python3 /uninstall-node --purge --yes; then exit 1; fi
     test -f /var/lib/ocservia-vpn-audit/events.sqlite
     python3 /uninstall-node --purge --yes --accept-audit-loss
@@ -135,6 +129,7 @@ with sqlite3.connect("/var/lib/ocservia-vpn-audit/events.sqlite") as db:
     test ! -d /etc/ocservia-agent
     if getent passwd ocserv-agent; then exit 1; fi
     test "$(cat /etc/ocserv/sentinel)" = preserved
+    test "$(cat /run/ocserv-platform/foreign-socket-owner)" = shared
     install_package
     ;;
   *) exit 2 ;;

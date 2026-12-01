@@ -13,7 +13,6 @@ import { useRoute, useRouter } from "vue-router";
 import { revokeNode } from "@/api/enrollment";
 import { ResponseError } from "@/api/transport";
 import OperationDialog from "../components/common/OperationDialog.vue";
-import { downloadBlob } from "../shared/download";
 import type { NodeObservedState } from "@/api/models";
 import type { NodeListQuery } from "@/api/nodes";
 
@@ -118,55 +117,40 @@ const trustBadge: Record<string, string> = {
 const selectionMode = ref(false);
 
 const installDialog = ref(false);
-const retirementNode = ref<NodeObservedState>();
-const retirementError = ref("");
-const retiring = ref(false);
-let retirementRequest: AbortController | undefined;
+const revocationNode = ref<NodeObservedState>();
+const revocationError = ref("");
+const revoking = ref(false);
+let revocationRequest: AbortController | undefined;
 
-function closeRetirement() {
-  retirementRequest?.abort();
-  retirementRequest = undefined;
-  retirementNode.value = undefined;
-  retirementError.value = "";
-  retiring.value = false;
+function closeRevocation() {
+  revocationRequest?.abort();
+  revocationRequest = undefined;
+  revocationNode.value = undefined;
+  revocationError.value = "";
+  revoking.value = false;
 }
-onBeforeUnmount(closeRetirement);
+onBeforeUnmount(closeRevocation);
 
-async function downloadRetirementProof() {
-  const node = retirementNode.value;
-  if (!node || retiring.value) return;
+async function confirmRevocation() {
+  const node = revocationNode.value;
+  if (!node || revoking.value) return;
   const request = new AbortController();
-  retirementRequest = request;
-  retiring.value = true;
-  retirementError.value = "";
+  revocationRequest = request;
+  revoking.value = true;
+  revocationError.value = "";
   try {
-    const result = await revokeNode(
-      node.id,
-      "Retire node from Nodes console",
-      request.signal,
-    );
+    await revokeNode(node.id, "Revoke node from Nodes console", request.signal);
     if (request.signal.aborted) return;
-    if (
-      result.id !== node.id ||
-      result.status !== "revoked" ||
-      !/^[0-9a-f]{128}$/.test(result.retirement_proof)
-    ) {
-      throw new Error("Invalid retirement proof response");
-    }
-    downloadBlob(
-      new Blob([result.retirement_proof + "\n"], { type: "text/plain" }),
-      node.id + ".proof",
-    );
-    closeRetirement();
+    closeRevocation();
     void fleet.rebuild();
   } catch (error) {
     if (request.signal.aborted) return;
-    retirementError.value =
+    revocationError.value =
       error instanceof ResponseError && error.response.status === 503
-        ? "retirementPending"
-        : "retirementFailed";
+        ? "revocationPending"
+        : "revocationFailed";
   } finally {
-    if (retirementRequest === request) retiring.value = false;
+    if (revocationRequest === request) revoking.value = false;
   }
 }
 const selected = ref(new Map<string, NodeObservedState>());
@@ -237,45 +221,17 @@ async function handleRolloutStarted(rolloutId: string): Promise<void> {
     <NodeInstallDialog v-if="installDialog" @close="installDialog = false" />
 
     <OperationDialog
-      v-if="retirementNode"
-      :title="
-        $t(
-          retirementNode.trust_status === 'revoked'
-            ? 'downloadRetirementProof'
-            : 'retireNode',
-        )
-      "
-      :subject="retirementNode.name + ' · ' + retirementNode.id"
-      :error="retirementError ? $t(retirementError) : ''"
-      @close="closeRetirement"
-      @submit="downloadRetirementProof"
+      v-if="revocationNode"
+      :title="$t('revokeNode')"
+      :subject="revocationNode.name + ' · ' + revocationNode.id"
+      :error="revocationError ? $t(revocationError) : ''"
+      @close="closeRevocation"
+      @submit="confirmRevocation"
     >
-      <p class="text-sm">
-        {{
-          $t(
-            retirementNode.trust_status === "revoked"
-              ? "retirementCopy"
-              : "retirementConfirm",
-          )
-        }}
-      </p>
+      <p class="text-sm">{{ $t("revocationConfirm") }}</p>
       <template #footer>
-        <Button
-          type="submit"
-          :variant="
-            retirementNode.trust_status === 'revoked'
-              ? 'default'
-              : 'destructive'
-          "
-          :disabled="retiring"
-        >
-          {{
-            $t(
-              retirementNode.trust_status === "revoked"
-                ? "downloadRetirementProof"
-                : "retireAndDownload",
-            )
-          }}
+        <Button type="submit" variant="destructive" :disabled="revoking">
+          {{ $t("revokeNode") }}
         </Button>
       </template>
     </OperationDialog>
@@ -467,20 +423,14 @@ async function handleRolloutStarted(rolloutId: string): Promise<void> {
                     >{{ $t(node.trust_status) }}</Badge
                   >
                   <Button
+                    v-if="node.trust_status !== 'revoked'"
                     type="button"
                     variant="ghost"
                     size="xs"
                     class="block"
-                    @click="retirementNode = node"
+                    @click="revocationNode = node"
+                    >{{ $t("revokeNode") }}</Button
                   >
-                    {{
-                      $t(
-                        node.trust_status === "revoked"
-                          ? "downloadRetirementProof"
-                          : "retireNode",
-                      )
-                    }}
-                  </Button>
                 </TableCell>
                 <TableCell
                   class="connection-cell"

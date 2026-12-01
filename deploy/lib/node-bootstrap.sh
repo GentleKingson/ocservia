@@ -215,7 +215,7 @@ node_bootstrap_request() {
 node_bootstrap_prepare() {
   ((EUID == 0)) || fail 'token installation requires the root lifecycle'
   command -v python3 >/dev/null || fail 'Python 3 is required for bounded bootstrap JSON parsing'
-  # Serialize enrollment with retirement before either touches identity/state.
+  # Serialize enrollment with uninstall before either touches identity/state.
   exec {NODE_LIFECYCLE_FD}>/run/ocservia-agent-lifecycle.lock
   flock -n "${NODE_LIFECYCLE_FD}" || fail 'another Agent installation or uninstall is running'
   # A direct native transaction retains its database lock between scriptlets.

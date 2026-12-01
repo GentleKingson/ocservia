@@ -136,10 +136,13 @@ func TestEnrollmentBackendIntegration(t *testing.T) {
 	}
 
 	batch := checkSessionAuthorization(t, s, node, endpoint, req)
-	checkRetirementAndReenrollment(t, s, workspace, node, endpoint, batch)
+	checkRevocationAndReenrollment(t, s, workspace, node, endpoint, batch)
+	if _, err := s.Enroll(ctx, req); !errors.Is(err, ErrInvalidToken) {
+		t.Fatalf("revoked identity recovered through its consumed token: %v", err)
+	}
 }
 
-func checkRetirementAndReenrollment(t *testing.T, s *Service, workspace, node uuid.UUID, endpoint []byte, batch *transportv1.StoreVpnAuditRequest) {
+func checkRevocationAndReenrollment(t *testing.T, s *Service, workspace, node uuid.UUID, endpoint []byte, batch *transportv1.StoreVpnAuditRequest) {
 	t.Helper()
 	ctx := context.Background()
 	requester, session := testfixture.InsertWorkspaceAdminSession(t, ctx, s.backend.(*postgres.Backend).Pool(), workspace, "revoke")
@@ -149,8 +152,9 @@ func checkRetirementAndReenrollment(t *testing.T, s *Service, workspace, node uu
 		der, err := x509.MarshalPKIXPublicKey(s.signer.PublicKey())
 		testutil.NoError(t, err)
 		nativePhase(t, container, pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}), "remove", node.String(), hex.EncodeToString(endpoint))
+		nativePhase(t, container, nil, "purge")
 	}
-	_, request := testEndpointAndRequest(t, s, workspace, 102, "")
+	_, request := testEndpointAndRequest(t, s, workspace, 102, container)
 	if _, err := s.Enroll(ctx, request); !errors.Is(err, ErrLiveNodeName) {
 		t.Fatalf("same name before revocation: %v", err)
 	}
@@ -167,14 +171,6 @@ func checkRetirementAndReenrollment(t *testing.T, s *Service, workspace, node uu
 	}
 	if permitted, err := s.CheckEndpoint(ctx, &transportv1.CheckEndpointRequest{EndpointId: endpoint, Alpn: "ocserv-platform/agent/1"}); err != nil || permitted {
 		t.Fatalf("revoked endpoint permitted: %v %v", permitted, err)
-	}
-	trust, err := s.Revoke(ctx, revocation)
-	testutil.NoError(t, err)
-	if container != "" {
-		proof, err := s.RetirementProof(trust)
-		testutil.NoError(t, err)
-		nativePhase(t, container, []byte(proof), "purge")
-		_, request = testEndpointAndRequest(t, s, workspace, 102, container)
 	}
 	response, err := s.Enroll(ctx, request)
 	testutil.NoError(t, err)

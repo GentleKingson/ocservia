@@ -329,10 +329,6 @@ func (s *Service) Enroll(ctx context.Context, request *agentv1.EnrollRequest) (*
 	return &agentv1.EnrollResponse{Result: agentv1.HandshakeResult_HANDSHAKE_RESULT_ACCEPTED, NodeId: nodeID[:], ControllerEndpointId: s.controllerEndpointID}, nil
 }
 
-func (s *Service) RetirementProof(trust NodeTrust) (string, error) {
-	return s.signer.RetirementProof(trust.NodeID, trust.EndpointID)
-}
-
 func (s *Service) Revoke(ctx context.Context, revocation Revocation) (NodeTrust, error) {
 	if revocation.NodeID == uuid.Nil || revocation.IdentityID == uuid.Nil || revocation.SessionID == uuid.Nil || !validActor(revocation.ActorID, revocation.RequestID, revocation.Reason) {
 		return NodeTrust{}, ErrInvalidRequest

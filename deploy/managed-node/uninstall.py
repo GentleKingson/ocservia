@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""Remove the native Agent package, or permanently retire its local binding."""
+"""Remove the native Agent package, or purge its dedicated local resources."""
 import argparse
 import contextlib
 import fcntl
-import json
 import grp
 import os
 from pathlib import Path
@@ -15,7 +14,6 @@ import subprocess
 import sys
 import time
 import tempfile
-import uuid
 
 PACKAGE = 'ocservia-agent'
 UNITS = ['ocservia-agent.service', 'ocservia-privd.service', 'ocservia-network-audit.service']
@@ -24,7 +22,6 @@ DATA = [Path(p) for p in (
     '/var/lib/ocservia-upgrade', '/var/lib/ocservia-bootstrap', '/var/lib/ocservia-vpn-audit',
     '/var/cache/ocservia-agent', '/var/cache/ocservia-upgrade',
 )]
-RECEIPT = Path('/var/lib/ocservia-agent-retirement.json')
 HOOK = '/usr/libexec/ocservia/vpn-session-hook'
 LOCK = '/run/ocservia-agent-lifecycle.lock'
 
@@ -52,15 +49,6 @@ def lifecycle_lock():
         os.close(fd)
 
 
-def package_lock():
-    # RPM closes inherited file descriptors before executing scriptlets. The
-    # root CLI keeps its lock open for the transaction; its child hooks must
-    # not try to acquire that same lock again. Direct package calls acquire it.
-    if os.environ.get('OCSERVIA_LIFECYCLE_CHILD') == '1':
-        return contextlib.nullcontext()
-    return lifecycle_lock()
-
-
 def safe_path(path):
     """Never traverse symlinked deletion roots or operator-selected ancestors."""
     require(path.is_absolute() and '..' not in path.parts, f'unsafe path: {path}')
@@ -77,36 +65,6 @@ def private_file(path):
             info.st_nlink == 1 and info.st_mode & 0o077 == 0,
             f'expected root-owned private regular file: {path}')
     return path.read_text().strip()
-
-
-def binding():
-    env = safe_path(Path('/etc/ocservia-agent/agent.env'))
-    identity = safe_path(Path('/var/lib/ocservia-agent/identity'))
-    bootstrap = Path('/var/lib/ocservia-bootstrap')
-    text = env.read_text() if env.exists() else ''
-    if env.exists():
-        info = env.stat()
-        require(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022,
-                'unsafe Agent environment file')
-        node = assignment(text, 'NODE_ID')
-        require(str(uuid.UUID(node)) == node, 'invalid NODE_ID')
-        if node != '00000000-0000-7000-8000-000000000000':
-            endpoint = assignment(text, 'AGENT_ENDPOINT_ID')
-            require(re.fullmatch('[0-9a-f]{64}', endpoint), 'invalid Agent endpoint binding')
-            return {'node': node, 'endpoint': endpoint}
-    require(not identity.exists() or not any(identity.iterdir()), 'restore partial endpoint identity before Purge')
-    evidence = [bootstrap / 'config.json', bootstrap / 'registered.json', bootstrap / 'online.json',
-                Path('/etc/ocservia-agent/controller-command-verification-key.pem'),
-                Path('/etc/ocservia-agent/relay-access-token')]
-    evidence.extend(Path('/etc/ocservia-agent').glob('*-private.pem'))
-    for directory in ('/var/lib/ocservia-agent', '/var/lib/ocservia-privd',
-                      '/var/lib/ocservia-vpn-audit', '/var/lib/ocservia-upgrade/operations'):
-        require(not any(p.is_file() and p.name not in ('.run.lock', '.schedule.lock')
-                        for p in Path(directory).rglob('*')),
-                f'{directory} contains state without a binding; restore the original identity before Purge')
-    require(not any(path.exists() for path in evidence),
-            'incomplete Agent binding; restore original configuration before Purge')
-    return None
 
 
 def assignment(text, name):
@@ -159,33 +117,26 @@ def dependencies(purge=False):
             line = line.strip()
             if not line or line.startswith('#'):
                 continue
-            paths = re.findall(r'/[^\s\"\']+', line)
-            resolved_paths = [Path(p).resolve() for p in paths]
             directive, _, value = line.partition('=')
             directive = directive.strip()
-            raw_value = value.strip()
+            if directive not in ('connect-script', 'disconnect-script', 'server-cert', 'server-key',
+                                 'ca-cert', 'dh-params', 'crl', 'config-per-user', 'config-per-group'):
+                continue
             value = value.split('#', 1)[0].strip().strip('"').strip("'")
+            if not value:
+                continue
+            targets = {(base / value).resolve() for base in working_dirs | {path.parent}}
+            if directive in ('config-per-user', 'config-per-group'):
+                pending.extend(targets)
             if directive in ('connect-script', 'disconnect-script'):
-                # Arbitrary executable hooks can source or dispatch other scripts.
-                # Only a known no-op can be cleared without interpreting program code.
-                if raw_value not in ('/bin/true', '/usr/bin/true', '"/bin/true"', '"/usr/bin/true"'):
-                    raise RuntimeError(f'{path}: {directive} = {value!r}: cannot exclude a direct or indirect '
-                                       'dependency on the Agent VPN hook; detach this hook, validate and reload '
-                                       'ocserv, then retry')
-            if value and directive in ('server-cert', 'server-key',
-                                       'ca-cert', 'dh-params', 'crl', 'config-per-user', 'config-per-group'):
-                candidates = {(base / value).resolve() for base in working_dirs | {path.parent}}
-                resolved_paths.extend(candidates)
-                if directive in ('config-per-user', 'config-per-group'):
-                    pending.extend(candidates)
-            require(HOOK not in line and Path(HOOK) not in resolved_paths,
-                    f'{path} still references the VPN session Hook. Detach only the Ocservia '
-                    'connect/disconnect hook, validate and reload ocserv, then retry.')
+                # Protect explicit wrappers without interpreting arbitrary shell code.
+                require(Path(HOOK) not in targets and not any(
+                    hook.is_file() and HOOK.encode() in hook.read_bytes() for hook in targets),
+                    f'{path}: {directive} references the Agent Hook; detach it, validate and reload ocserv')
             if purge:
-                require(not any(str(p) in line or any(q.is_relative_to(p) for q in resolved_paths)
-                                for p in DATA),
-                        f'{path} depends on Agent data (possibly TLS). Move the dependency '
-                        'to an ocserv-owned path, validate and reload ocserv, then retry.')
+                require(not any(target.is_relative_to(root) for target in targets for root in DATA),
+                        f'{path}: {directive} depends on Agent data; move it to an ocserv-owned '
+                        'path, validate and reload ocserv, then retry.')
 
 
 @contextlib.contextmanager
@@ -235,44 +186,6 @@ def quiesce():
         pass
 
 
-def verify_revocation(proof_path, bound):
-    require(proof_path, f"Final audit check complete. Ask an administrator to revoke node {bound['node']} "
-            "on the Controller, then retry with --retirement-proof FILE")
-    # agent.env records the Controller binding. A mismatched surviving
-    # endpoint secret must never be retired by another node's proof.
-    endpoint_key = safe_path(Path('/var/lib/ocservia-agent/identity/endpoint.key'))
-    if endpoint_key.exists():
-        with os.fdopen(os.open(endpoint_key, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as key_file:
-            metadata = os.fstat(key_file.fileno())
-            require(stat.S_ISREG(metadata.st_mode) and metadata.st_size == 32 and metadata.st_nlink == 1,
-                    'invalid local endpoint key')
-            der = bytes.fromhex('302e020100300506032b657004220420') + key_file.read(32)
-        public = subprocess.run(['openssl', 'pkey', '-inform', 'DER', '-pubout', '-outform', 'DER'],
-                                input=der, capture_output=True, check=True).stdout
-        require(public == bytes.fromhex('302a300506032b6570032100' + bound['endpoint']),
-                'endpoint secret disagrees with agent.env; restore the original binding')
-    with open(proof_path, encoding='ascii') as proof_file:
-        proof = proof_file.read(130).strip()
-    require(re.fullmatch('[0-9a-f]{128}', proof), 'invalid Controller retirement proof')
-    env = safe_path(Path('/etc/ocservia-agent/agent.env')).read_text()
-    key = safe_path(Path(assignment(env, 'CONTROLLER_COMMAND_VERIFICATION_KEY_FILE')))
-    for parent in key.parents:
-        info = parent.stat()
-        require(info.st_uid == 0 and not info.st_mode & 0o022, 'unsafe Controller verification key directory')
-    info = key.stat()
-    require(info.st_uid == 0 and stat.S_ISREG(info.st_mode) and not info.st_mode & 0o022,
-            'unsafe Controller verification key')
-    message = b'ocservia/node-retirement/v1\x00' + uuid.UUID(bound['node']).bytes + bytes.fromhex(bound['endpoint'])
-    with tempfile.TemporaryDirectory() as tmp:
-        data, signature = Path(tmp) / 'binding', Path(tmp) / 'signature'
-        data.write_bytes(message)
-        signature.write_bytes(bytes.fromhex(proof))
-        require(subprocess.run(['openssl', 'pkeyutl', '-verify', '-pubin', '-inkey', str(key),
-                                '-rawin', '-in', str(data), '-sigfile', str(signature)],
-                               capture_output=True, check=False).returncode == 0,
-                'retirement proof does not verify for this Controller, node and endpoint')
-
-
 def final_sync(args):
     database = Path('/var/lib/ocservia-vpn-audit/events.sqlite')
     deadline = time.monotonic() + 60
@@ -299,7 +212,7 @@ def final_sync(args):
         if time.monotonic() >= deadline or not Path('/run/systemd/system').exists():
             break
         time.sleep(min(1, max(0, deadline - time.monotonic())))
-    print('Final audit sync incomplete. Purge will permanently lose unuploaded audit records.', file=sys.stderr)
+    print('Final audit sync incomplete. Purge will permanently lose unacknowledged audit records.', file=sys.stderr)
     if not args.accept_audit_loss:
         require(not args.yes and sys.stdin.isatty() and input('Type DISCARD to accept audit loss: ') == 'DISCARD',
                 'retain data and restore upload, or explicitly pass --accept-audit-loss')
@@ -355,64 +268,36 @@ def check_removal_roots():
                 f'{path} contains a mount; unmount it before Purge')
 
 
+@contextlib.contextmanager
 def prepare(args):
     check_removal_roots()
     dependencies(purge=True)
-    previous = json.loads(private_file(RECEIPT)) if RECEIPT.exists() else None
-    confirmed = previous is not None and 'binding' in previous
-    if confirmed:
-        validate_receipt()
-        bound = previous['binding']
-    else:
-        bound = binding()
-    if previous is not None and 'pending_binding' in previous:
-        require(previous['pending_binding'] == bound, 'pending retirement belongs to another node')
-    elif previous is not None and not confirmed:
-        require('node' in previous and previous['node'] == (bound and bound['node']),
-                'retirement receipt belongs to another node')
-        confirmed = True  # legacy receipt recorded confirmed Controller revocation
     with upgrade_guard():
         if Path('/run/systemd/system').exists():
             stop_unit('ocservia-network-audit.service')
-        # Hook invocations are bounded to 1.1s. The exclusive directory lock
-        # waits for in-flight writers while Agent continues uploading.
-        audit = Path('/var/lib/ocservia-vpn-audit')
-        fd = os.open(audit, os.O_DIRECTORY | os.O_NOFOLLOW) if audit.exists() else None
-        try:
-            if fd is not None:
-                end = time.monotonic() + 2
-                while True:
-                    try:
-                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                        break
-                    except BlockingIOError:
-                        require(time.monotonic() < end, 'audit producer still running; retry after it exits')
-                        time.sleep(0.05)
-            final_sync(args)
-            if bound and not confirmed:
-                # Keep producers stopped between the drain and the administrator's
-                # revocation, even across reboot. This stage cannot authorize deletion.
-                write_state_file(RECEIPT, json.dumps({'pending_binding': bound}))
-                verify_revocation(args.retirement_proof, bound)
-            write_state_file(RECEIPT, json.dumps({'binding': bound}))
-        finally:
-            if fd is not None:
-                os.close(fd)
-
-
-def validate_receipt():
-    require(RECEIPT.exists(), 'run ocservia-agent-uninstall --purge before package purge')
-    receipt = json.loads(private_file(RECEIPT))
-    require('binding' in receipt, 'run ocservia-agent-uninstall --purge to finish final audit sync')
-    require(not Path('/etc/ocservia-agent/agent.env').exists() or receipt['binding'] == binding(),
-            'retirement receipt belongs to another node')
+    # Hook invocations are bounded to 1.1s. The exclusive directory lock
+    # waits for in-flight writers while Agent continues uploading.
+    audit = Path('/var/lib/ocservia-vpn-audit')
+    fd = os.open(audit, os.O_DIRECTORY | os.O_NOFOLLOW) if audit.exists() else None
+    try:
+        if fd is not None:
+            end = time.monotonic() + 2
+            while True:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    require(time.monotonic() < end, 'audit producer still running; retry after it exits')
+                    time.sleep(0.05)
+        final_sync(args)
+        # Keep the producer lock until services stop and cleanup completes.
+        yield
+    finally:
+        if fd is not None:
+            os.close(fd)
 
 
 def purge():
-    validate_receipt()
-    dependencies(purge=True)
-    quiesce()
-    check_removal_roots()
     # Delete only the product-owned account, never use userdel --remove.
     try:
         account = pwd.getpwnam('ocserv-agent')
@@ -464,7 +349,6 @@ def purge():
         run('userdel', 'ocserv-agent')
     if group and any(g.gr_name == 'ocserv-agent' for g in grp.getgrall()):
         run('groupdel', 'ocserv-agent')
-    RECEIPT.unlink()
 
 
 def check_native_transaction():
@@ -497,24 +381,22 @@ def main():
     require(os.geteuid() == 0, 'must run as root')
     os.umask(0o077)
     if sys.argv[1:2] == ['--package-preremove']:
-        if sys.argv[2:] in (['remove'], ['0']):
-            with package_lock():
+        if sys.argv[2:] in (['remove'], ['0']) and os.environ.get('OCSERVIA_LIFECYCLE_CHILD') != '1':
+            with lifecycle_lock():
                 quiesce()
-                if not RECEIPT.exists():
-                    remember_runtime()
+                remember_runtime()
         return
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--remove', action='store_true', help='retain identity, data and system account')
-    mode.add_argument('--purge', action='store_true', help='sync audit and delete retired Agent data')
+    mode.add_argument('--purge', action='store_true', help='sync audit and delete dedicated Agent data')
     parser.add_argument('--yes', action='store_true', help='non-interactive confirmation (explicit mode required)')
-    parser.add_argument('--retirement-proof', help='file containing Controller retirement signature')
     parser.add_argument('--accept-audit-loss', action='store_true', help='discard unacknowledged audit records if final sync fails')
     args = parser.parse_args()
     if not args.yes:
         require(sys.stdin.isatty(), 'non-interactive use requires --remove or --purge and --yes')
         if not args.remove and not args.purge:
-            args.purge = input('Remove retains identity/data; Purge permanently retires the node. [Remove/Purge]: ').lower() == 'purge'
+            args.purge = input('Remove retains identity/data; Purge deletes local Agent data. [Remove/Purge]: ').lower() == 'purge'
         require(input(f'Type {"PURGE" if args.purge else "REMOVE"} to continue: ') ==
                 ('PURGE' if args.purge else 'REMOVE'), 'cancelled')
     else:
@@ -524,21 +406,19 @@ def main():
         # A transaction that starts later must pass our preinstall/preremove lock.
         check_native_transaction()
         command = native_removal()
-        if args.purge:
-            prepare(args)
-        quiesce()
-        if not args.purge:
-            remember_runtime()
-        os.environ['OCSERVIA_LIFECYCLE_CHILD'] = '1'
-        # Retained older maintainer scripts recognize the original child marker.
-        os.environ['OCSERVIA_UNINSTALL_PACKAGE_CHILD'] = '1'
-        if command and '--purge' not in command:
-            run(*command, capture=False)
-        if args.purge and RECEIPT.exists():
-            purge()
-            if command and command[0] == 'dpkg' and native_removal():
-                run('dpkg', '--purge', PACKAGE, capture=False)
-        print('Purge complete; use a fresh installation token to register a new identity.' if args.purge else
+        with prepare(args) if args.purge else contextlib.nullcontext():
+            quiesce()
+            if not args.purge:
+                remember_runtime()
+            os.environ['OCSERVIA_LIFECYCLE_CHILD'] = '1'
+            if command and '--purge' not in command:
+                run(*command, capture=False)
+            if args.purge:
+                purge()
+                if command and command[0] == 'dpkg' and native_removal():
+                    run('dpkg', '--purge', PACKAGE, capture=False)
+        print('Purge complete; Controller trust is unchanged. Revoke the old node before reusing its name; '
+              'use a fresh installation token for a new identity.' if args.purge else
               'Remove complete; identity and data retained for reinstall/resume.')
 
 

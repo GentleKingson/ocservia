@@ -120,8 +120,6 @@ def flow_event(db, boot, active, line, now):
 
 
 def main():
-    if os.path.exists("/var/lib/ocservia-agent-retirement.json"):
-        return
     os.umask(0o077)
     if os.geteuid() == 0:
         account = pwd.getpwnam("ocserv-agent")

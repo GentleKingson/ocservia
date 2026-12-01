@@ -651,7 +651,7 @@ enforces are in
 5. Before retiring or re-enrolling a node, stop affected mutations, reconcile
    pending work, stop Signer, run `disable --node UUID`, and restart Signer.
 
-Node retirement is a separate procedure that starts with the Controller online:
+Controller trust revocation is separate from local Agent Purge, which can finish offline with explicit authorization to discard unacknowledged audit data. To withdraw Controller and Signer trust:
 reconcile pending operations, retire the node as administrator
 through the Controller, then stop affected mutations and Signer before running
 `disable` (the `signer_admin` helper is defined in

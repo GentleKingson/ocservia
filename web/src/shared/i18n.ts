@@ -94,17 +94,13 @@ export const i18n = createI18n({
       filters: "Filters",
       clearFilters: "Clear filters",
       removeFilter: "Remove filter {filter}",
-      retireNode: "Retire node",
-      downloadRetirementProof: "Download retirement proof",
-      retireAndDownload: "Revoke trust and download proof",
-      retirementConfirm:
-        "First run Purge on this node and wait for its final audit check. Revocation permanently disconnects this identity and prevents further uploads. Its Controller audit history is retained.",
-      retirementCopy:
-        "Copy the downloaded proof to the retired node to finish Purge.",
-      retirementPending:
-        "Revocation may already be committed. Retry to confirm disconnection and download the proof.",
-      retirementFailed:
-        "Could not obtain a confirmed retirement proof. Check your administrator access and retry.",
+      revokeNode: "Revoke node",
+      revocationConfirm:
+        "Revocation permanently disconnects this identity and prevents further uploads. Purge locally first if pending audit records must be uploaded. Controller audit history is retained.",
+      revocationPending:
+        "Revocation may already be committed. Retry to confirm disconnection.",
+      revocationFailed:
+        "Could not revoke the node. Check your administrator access and retry.",
       installNode: "Install node",
       installIntro:
         "Create a short-lived installation token and run the installer. The Controller supplies configuration and activates the node automatically.",
