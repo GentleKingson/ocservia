@@ -1775,6 +1775,8 @@ export interface components {
       id: components["schemas"]["UuidV7"];
       /** @enum {string} */
       status: "active" | "revoked";
+      /** @description Controller Ed25519 signature bound to the retired node UUID and endpoint. */
+      retirement_proof: string;
     };
     DropCounters: {
       /** Format: int64 */
@@ -2523,6 +2525,7 @@ export interface operations {
           "application/json": components["schemas"]["NodeBootstrapConfiguration"];
         };
       };
+      409: components["responses"]["Problem"];
       415: components["responses"]["UnsupportedMediaType"];
       default: components["responses"]["Problem"];
     };
@@ -2631,7 +2634,7 @@ export interface operations {
       };
     };
     responses: {
-      /** @description The node is revoked. */
+      /** @description The node is revoked and its transport connection is closed. */
       200: {
         headers: {
           [name: string]: unknown;

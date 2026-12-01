@@ -33,7 +33,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-tools
         with:
-          profiles: native-packages
+          profiles: native-packages go-test
           key-suffix: -${{ hashFiles('rust/Cargo.lock') }}
       - name: Restore Rocky Agent compilation cache
         id: agent-target-cache
@@ -61,7 +61,7 @@ jobs:
         run: |
           bash scripts/build-agent-binaries.sh
           bash scripts/package-native-agent.sh
-      - name: Check native package removal and new enrollment identity
+      - name: Verify native package lifecycle and same-name registration
         run: |
           for package in "$RUNNER_TEMP/packages/"*.deb "$RUNNER_TEMP/packages/"*.rpm; do
             scripts/agent-package-lifecycle-smoke.sh "$package"

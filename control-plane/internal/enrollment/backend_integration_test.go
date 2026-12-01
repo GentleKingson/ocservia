@@ -6,13 +6,17 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"io"
 	"log/slog"
+	"os"
+	"os/exec"
 	"slices"
-	"sync"
+	"strings"
 	"testing"
 
 	agentv1 "github.com/GentleKingson/ocservia/control-plane/gen/proto/ocserv/platform/agent/v1"
@@ -28,10 +32,28 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
-func testEndpointAndRequest(t *testing.T, service *Service, workspace uuid.UUID, seed byte) ([]byte, *agentv1.EnrollRequest) {
+// nativePhase runs only inside the disposable release package fixture.
+func nativePhase(t *testing.T, container string, input []byte, args ...string) []byte {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), "docker", append([]string{"exec", "-i", container, "bash", "/lifecycle", "--node"}, args...)...)
+	cmd.Stdin = bytes.NewReader(input)
+	cmd.Stderr = os.Stderr
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("native package phase %s: %v\n%s", args[0], err, out)
+	}
+	return out
+}
+
+func testEndpointAndRequest(t *testing.T, service *Service, workspace uuid.UUID, seed byte, container string) ([]byte, *agentv1.EnrollRequest) {
 	t.Helper()
 	priv := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{seed}, ed25519.SeedSize))
 	endpoint := slices.Clone(priv.Public().(ed25519.PublicKey))
+	if container != "" {
+		var err error
+		endpoint, err = hex.DecodeString(strings.TrimSpace(string(nativePhase(t, container, nil, "endpoint"))))
+		testutil.NoError(t, err)
+	}
 	if service.installation.Origin == "" {
 		testutil.NoError(t, service.ConfigureInstallation(InstallationTrust{
 			Origin: "https://controller.example", RelayURL: "https://relay.example", RelayToken: "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr",
@@ -40,7 +62,7 @@ func testEndpointAndRequest(t *testing.T, service *Service, workspace uuid.UUID,
 	pool := service.backend.(*postgres.Backend).Pool()
 	identity, session := testfixture.InsertWorkspaceAdminSession(t, context.Background(), pool, workspace, "integration")
 	token, err := service.CreateInstallationToken(context.Background(), BootstrapTokenSpec{
-		WorkspaceID: workspace, Environment: "test", ExpectedEndpointID: endpoint,
+		WorkspaceID: workspace, Environment: "test", ExpectedEndpointID: endpoint, ExpectedNodeName: "vpn-east",
 		ActorID: identity.String(), ActorIdentityID: identity, ActorSessionID: session,
 		Reason: "test enrollment", RequestID: uuid.Must(uuid.NewV7()).String(),
 	})
@@ -62,7 +84,11 @@ func testEndpointAndRequest(t *testing.T, service *Service, workspace uuid.UUID,
 	}
 	canonical, err := EnrollmentCanonicalV1(req)
 	testutil.NoError(t, err)
-	req.Proof = &agentv1.EnrollmentProofV1{Version: EnrollmentProofVersionV1, Signature: ed25519.Sign(priv, canonical)}
+	signature := ed25519.Sign(priv, canonical)
+	if container != "" {
+		signature = nativePhase(t, container, canonical, "sign")
+	}
+	req.Proof = &agentv1.EnrollmentProofV1{Version: EnrollmentProofVersionV1, Signature: signature}
 	return endpoint, req
 }
 
@@ -78,23 +104,24 @@ func TestEnrollmentBackendIntegration(t *testing.T) {
 	testutil.NoError(t, err)
 	s := New(b, "", "test", signer)
 
-	endpoint, req := testEndpointAndRequest(t, s, workspace, 101)
+	endpoint, req := testEndpointAndRequest(t, s, workspace, 101, os.Getenv("OCSERV_TEST_NATIVE_CONTAINER"))
 	testutil.NoError(t, s.ValidateEnrollment(ctx, req))
 
-	var wg sync.WaitGroup
-	var node uuid.UUID
-	for range 4 {
-		wg.Add(1)
+	ids := make(chan uuid.UUID, 4)
+	for range cap(ids) {
 		go func() {
-			defer wg.Done()
-			if resp, err := s.Enroll(ctx, req); err == nil && resp.Result == agentv1.HandshakeResult_HANDSHAKE_RESULT_ACCEPTED {
-				copy(node[:], resp.NodeId)
+			var id uuid.UUID
+			if resp, err := s.Enroll(ctx, req); err == nil && resp.GetResult() == agentv1.HandshakeResult_HANDSHAKE_RESULT_ACCEPTED {
+				copy(id[:], resp.NodeId)
 			}
+			ids <- id
 		}()
 	}
-	wg.Wait()
-	if node == uuid.Nil {
-		t.Fatal("concurrent enrollment failed")
+	node := <-ids
+	for range cap(ids) - 1 {
+		if id := <-ids; id != node || id == uuid.Nil {
+			t.Fatal("concurrent enrollment did not recover the same identity")
+		}
 	}
 
 	exported, err := ExportSealingBinding(ctx, b, workspace, node, hex.EncodeToString(endpoint))
@@ -115,6 +142,16 @@ func checkRetirementAndReenrollment(t *testing.T, s *Service, workspace, node uu
 	ctx := context.Background()
 	requester, session := testfixture.InsertWorkspaceAdminSession(t, ctx, s.backend.(*postgres.Backend).Pool(), workspace, "revoke")
 	revocation := Revocation{NodeID: node, ActorID: requester.String(), IdentityID: requester, SessionID: session, Reason: "revoke", RequestID: uuid.NewString()}
+	container := os.Getenv("OCSERV_TEST_NATIVE_CONTAINER")
+	if container != "" {
+		der, err := x509.MarshalPKIXPublicKey(s.signer.PublicKey())
+		testutil.NoError(t, err)
+		nativePhase(t, container, pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}), "remove", node.String(), hex.EncodeToString(endpoint))
+	}
+	_, request := testEndpointAndRequest(t, s, workspace, 102, "")
+	if _, err := s.Enroll(ctx, request); !errors.Is(err, ErrLiveNodeName) {
+		t.Fatalf("same name before revocation: %v", err)
+	}
 	if _, err := s.Revoke(ctx, revocation); err != nil {
 		t.Fatalf("revoke: %v", err)
 	}
@@ -126,13 +163,23 @@ func checkRetirementAndReenrollment(t *testing.T, s *Service, workspace, node uu
 	if permitted, err := s.CheckEndpoint(ctx, &transportv1.CheckEndpointRequest{EndpointId: endpoint, Alpn: "ocserv-platform/agent/1"}); err != nil || permitted {
 		t.Fatalf("revoked endpoint permitted: %v %v", permitted, err)
 	}
-	_, err := s.Revoke(ctx, revocation)
+	trust, err := s.Revoke(ctx, revocation)
 	testutil.NoError(t, err)
-	_, request := testEndpointAndRequest(t, s, workspace, 102)
+	if container != "" {
+		proof, err := s.RetirementProof(trust)
+		testutil.NoError(t, err)
+		nativePhase(t, container, []byte(proof), "purge")
+		_, request = testEndpointAndRequest(t, s, workspace, 102, container)
+	}
 	response, err := s.Enroll(ctx, request)
 	testutil.NoError(t, err)
 	if response.Result != agentv1.HandshakeResult_HANDSHAKE_RESULT_ACCEPTED || bytes.Equal(response.NodeId, node[:]) {
 		t.Fatal("fresh installation must create a new accepted binding after retirement")
+	}
+	var retained bool
+	err = s.backend.(*postgres.Backend).Pool().QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM nodes n JOIN audit_events a ON a.node_id=n.id WHERE n.id=$1 AND n.name='vpn-east' AND n.status='revoked' AND a.action='node.revoke')`, node).Scan(&retained)
+	if err != nil || !retained {
+		t.Fatalf("retired node history missing: %v", err)
 	}
 }
 

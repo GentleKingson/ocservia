@@ -73,9 +73,15 @@ func (s EnrollmentStore) EndpointExists(ctx context.Context, endpoint []byte) (v
 	return
 }
 
-func (s EnrollmentStore) InsertNode(ctx context.Context, id, workspace uuid.UUID, name string, at time.Time) error {
-	_, err := s.Exec(ctx, `INSERT INTO nodes(id,workspace_id,name,status,created_at,updated_at)VALUES($1,$2,$3,'pending',$4,$4)`, id, workspace, name, at)
-	return err
+func (s EnrollmentStore) LiveNameExists(ctx context.Context, workspace uuid.UUID, name string) (bool, error) {
+	var exists bool
+	err := s.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM nodes WHERE workspace_id=$1 AND name=$2 AND status <> 'revoked')`, workspace, name).Scan(&exists)
+	return exists, err
+}
+
+func (s EnrollmentStore) InsertNode(ctx context.Context, id, workspace uuid.UUID, name string, at time.Time) (bool, error) {
+	n, err := s.Exec(ctx, `INSERT INTO nodes(id,workspace_id,name,status,created_at,updated_at)VALUES($1,$2,$3,'pending',$4,$4) ON CONFLICT (workspace_id,name) WHERE status <> 'revoked' DO NOTHING`, id, workspace, name, at)
+	return n == 1, err
 }
 
 func (s EnrollmentStore) InsertEndpoint(ctx context.Context, id uuid.UUID, endpoint []byte, at time.Time) error {

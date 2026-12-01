@@ -117,7 +117,12 @@ func (s *Server) revokeNode(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, http.StatusServiceUnavailable, "https://ocservia.dev/problems/transport-unavailable", "Revocation committed", "the node is revoked but transport disconnect synchronization is pending")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"id": nodeID, "status": "revoked"})
+	proof, err := s.enrollment.RetirementProof(trust)
+	if err != nil {
+		s.writeEnrollmentError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"id": nodeID, "status": "revoked", "retirement_proof": proof})
 }
 
 func (s *Server) writeEnrollmentError(w http.ResponseWriter, r *http.Request, err error) {

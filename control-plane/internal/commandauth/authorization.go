@@ -204,6 +204,15 @@ func KeyID(publicKey ed25519.PublicKey) string {
 	return keyIDPrefix + hex.EncodeToString(digest[:])
 }
 
+// RetirementProof binds permanent retirement to the node UUID and endpoint public key.
+func (s *Signer) RetirementProof(node [16]byte, endpoint []byte) (string, error) {
+	if s == nil || len(endpoint) != ed25519.PublicKeySize {
+		return "", errors.New("retirement signer or endpoint unavailable")
+	}
+	message := append([]byte("ocservia/node-retirement/v1\x00"), node[:]...)
+	return hex.EncodeToString(ed25519.Sign(s.privateKey, append(message, endpoint...))), nil
+}
+
 // KeyID returns this signer's active key identifier.
 func (s *Signer) KeyID() string { return s.keyID }
 

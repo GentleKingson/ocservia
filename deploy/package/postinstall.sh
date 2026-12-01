@@ -1,9 +1,5 @@
 #!/bin/sh
 set -eu
-if [ -e /var/lib/ocservia-agent-retirement.json ]; then
-  echo 'Agent retirement is pending; finish Purge before reinstalling' >&2
-  exit 1
-fi
 systemd-sysusers ocservia-agent.conf
 systemd-tmpfiles --create ocservia-agent.conf
 env_file=/etc/ocservia-agent/privd.env

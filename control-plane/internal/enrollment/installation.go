@@ -131,6 +131,14 @@ func (s *Service) InstallationConfig(ctx context.Context, root string) (Installa
 		if err != nil || !bootstrapNodeState(node) || !slices.Equal(node.Endpoint, token.Endpoint) {
 			return InstallationConfig{}, ErrInvalidToken
 		}
+	} else if token.ExpectedName != nil {
+		exists, err := store.LiveNameExists(ctx, token.WorkspaceID, *token.ExpectedName)
+		if err != nil {
+			return InstallationConfig{}, err
+		}
+		if exists {
+			return InstallationConfig{}, ErrLiveNodeName
+		}
 	}
 	return InstallationConfig{ControllerEndpointID: s.controllerEndpointID, Environment: token.Environment, EnrollmentToken: child, RelayURL: s.installation.RelayURL, RelayAccessToken: s.installation.RelayToken, CommandVerificationKeyHex: hex.EncodeToString(s.signer.PublicKey()), ExpiresAt: token.ExpiresAt}, nil
 }

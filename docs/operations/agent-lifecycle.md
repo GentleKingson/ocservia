@@ -439,101 +439,19 @@ Rollout state persists across Controller restarts and console sessions. Viewing,
 
 ## Remove a node package
 
-The native DEB/RPM remains the owner of binaries, hooks and unit files. Choose:
+Before removing the package, detach its connect/disconnect Hook from the live ocserv configuration, validate the configuration and reload ocserv. For Purge, also move certificates, keys and other VPN dependencies out of Agent-owned directories. Check inactive custom configurations outside `/etc/ocserv`. Resolve outstanding upgrade operations before starting either mode.
 
-| Mode | Controller trust | Local identity, configuration, journals and account |
-| --- | --- | --- |
-| **Remove** | Retained | Retained for reinstall and `--resume-install` |
-| **Purge** | Revoked through the existing administrator API | Audit archived first; dedicated data, secrets and account deleted |
+**Remove** stops and disables the Agent services and uninstalls the native package. Identity, credentials, configuration, journals, caches and the system account stay on disk. Use `sudo ocservia-agent-uninstall --remove --yes`, `dpkg -r ocservia-agent` or `rpm -e ocservia-agent`. Reinstall the pinned package and use the original bootstrap state with `--resume-install` to restore service. If files were manually deleted, restore the original binding from backup. When the entire binding has been cleared, an administrator must review and revoke the previous live node before its workspace name can be registered by a new identity.
 
-Run `sudo ocservia-agent-uninstall` for an interactive choice, missing Purge
-parameters and confirmation. It asks for the protected cookie file path, never
-the credential itself.
-For automation, select a mode explicitly:
+**Purge** permanently retires the local binding. Run these steps in order.
 
-```bash
-sudo ocservia-agent-uninstall --remove --yes
-sudo ocservia-agent-uninstall --purge --yes \
-  --controller https://controller.example.com --workspace WORKSPACE_UUID \
-  --cookie-file /root/controller-cookie --archive /root/node-audit.tar.gz \
-  --reason 'Permanently retire this node'
-```
+1. On the node, run `sudo ocservia-agent-uninstall --purge --yes`. The tool stops new audit collection and gives the running Agent up to 60 seconds to drain its existing queue. The Agent removes batches only after the Controller acknowledges the committed event IDs. A failed sync leaves the data available for recovery. If the uploader was removed, reinstall it and resume the original identity to deliver the pending events. To authorize permanent loss, explicitly pass `--accept-audit-loss` or type `DISCARD` at the interactive loss prompt. The ordinary `--yes` flag only confirms the operation.
+2. When the tool reports the node UUID is ready for retirement, call `POST /api/v1/nodes/{node_id}/revocation` on a trusted management workstation with the administrator session, workspace, Origin and a JSON `reason`. Save the successful HTTP 200 JSON response using `jq -er .retirement_proof > node.proof`. The proof is also available when repeating revocation of the same node. After a 503, repeat the request until transport revocation and disconnect succeed. Copy only the proof to the node. The administrator session stays on the management workstation.
+3. On the node, run `sudo ocservia-agent-uninstall --purge --yes --retirement-proof /root/node.proof`. The uninstaller checks the final queue and verifies the Controller signature over the exact node UUID and Agent endpoint using the installed Controller verification key. An empty, unregistered installation can be purged directly. A root-only retirement receipt allows interrupted cleanup to resume. For a retry after Remove or payload deletion, use `sudo python3 ./uninstall-node` from the same trusted, pinned release with the same options.
 
-The cookie file contains the administrator session's Cookie header value
-(`__Host-ocservia_session=...`), belongs to root, and has mode `0600`.
-Credentials are never placed in command arguments or the archive. Use `--origin`
-when the configured browser origin differs from the API origin. HTTPS verification
-remains enabled and credential-bearing redirects are refused. Remove requires no
-Controller access. An unregistered, empty installation can be purged without
-Controller credentials; ambiguous or partially enrolled identity must first be
-recovered with the existing installation workflow.
+Purge deletes the dedicated Agent and privd data, VPN audit queue, bootstrap credentials, upgrade operations and package caches, Agent configuration and unit overrides, the privd socket and the dedicated account and group. Shared VPN files, ocserv and Controller-side node and audit history remain available. Direct Debian purge requires prepared retirement if retained data exists. RPM erase performs Remove.
 
-Purge calls `POST /api/v1/nodes/{node_id}/revocation` and requires a confirmed
-`revoked` response before deleting anything. A timeout or `503` can mean revocation
-was committed but transport synchronization is pending: retain the original
-identity and repeat the same command. No offline bypass treats a local deletion
-as Controller revocation. Controller records and central audit retention remain
-under the Controller's existing policy; local Purge does not delete them.
-
-Before either mode, detach Ocservia's `connect-script` and `disconnect-script`
-references from ocserv configuration, validate and reload ocserv using your normal
-maintenance procedure. Keep unrelated hooks. The uninstaller refuses configurations
-that still reference the package hook, including symlink aliases. Before Purge,
-also migrate TLS certificates, keys, CA files or other dependencies from Agent data
-to ocserv-owned paths and validate/reload those changes. It checks `/etc/ocserv`
-fragments, live ocserv `-c`/`--config` paths and resolved absolute dependencies.
-Review any inactive configurations outside these locations before uninstalling. The uninstaller
-never stops, restarts or removes ocserv, changes VPN routing, or deletes `/etc/ocserv`,
-shared certificates, system trust stores or shared system journals.
-
-An active upgrader or an accepted/running/unknown local operation blocks removal.
-Let the original operation finish or recover and reconcile it with the Controller;
-do not kill a package transaction or erase its journal. Once safe, removal disables
-Agent, privd and VPN audit producers. Installation recovery and uninstall share a
-local lifecycle lock. A failed attempt may leave these daemons stopped; after
-resolving the reported condition either retry uninstall or deliberately resume them.
-
-The audit archive is a root-only tarball in an existing root-owned directory outside
-Agent data. It contains Agent journals with WAL/SHM, privd durable evidence, upgrade
-operations and VPN audit data. Endpoint identity, enrollment tokens, private keys
-and cached packages are excluded. Treat the archive as sensitive audit data and
-apply your retention policy. Purge removes the dedicated `/etc/ocservia-agent`,
-`/var/lib/ocservia-{agent,privd,upgrade,bootstrap,vpn-audit}` and Agent/upgrader caches,
-Agent service overrides, the privd socket and the `ocserv-agent` account/group.
-It rejects symlinked deletion roots, mounted data and a repurposed/shared account.
-Operator-configured external storage, keys, TLS renewal hooks and shared resources
-remain operator-owned and must be reviewed separately.
-
-A root-only retirement receipt records confirmed revocation and the chosen archive
-path until cleanup completes. Retry preserves that authorization, stops producers
-again and takes a fresh archive before deletion. If the original archive exists,
-a `.retry-UUID.tar.gz` archive is added without overwriting prior evidence. Failed
-archive or cleanup leaves the receipt and remaining data for retry. A retry may
-select a different protected destination with `--archive`. Complete Purge
-removes the receipt; subsequent Purge is a no-op. The empty lifecycle lock in
-`/run` remains until reboot so concurrent retries cannot lock different inodes. Reinstallation after Purge requires
-a fresh installation token and creates a new node identity. Never reuse the retired
-node's binding to bypass revocation.
-
-`dpkg -r ocservia-agent` and `rpm -e ocservia-agent` perform Remove with the same
-preflight checks. RPM has no native Purge mode. Unprepared `dpkg --purge` refuses
-to delete retained data and instructs you to use the CLI; payload removal may already
-have completed. Upgrade scriptlet calls do not run retirement logic.
-
-After Remove, the installed CLI is gone. Download `uninstall-node` from the same
-trusted pinned Release (or use `deploy/managed-node/uninstall.py` from that reviewed
-checkout), then run it with Python 3 and the same options to finish Purge:
-
-```bash
-wget --https-only https://github.com/GentleKingson/ocservia/releases/download/vX.Y.Z/uninstall-node
-sudo python3 ./uninstall-node --purge --yes \
-  --controller https://controller.example.com --workspace WORKSPACE_UUID \
-  --cookie-file /root/controller-cookie --archive /root/node-audit.tar.gz
-```
-
-The standalone entry also supports `--remove` and the interactive flow. Debian's
-retained post-removal script embeds the same cleanup implementation so a prepared
-Purge remains retryable after package-owned executables have been removed.
+After Purge, use a fresh installation token to register a new endpoint and node UUID. The Controller permits reuse of the retired name within its workspace. Historical records remain linked to the retired UUID.
 
 ## Diagnostics
 

@@ -368,6 +368,7 @@ paths:
           headers:
             Cache-Control: { schema: { type: string, const: no-store } }
           content: { application/json: { schema: { $ref: "#/components/schemas/NodeBootstrapConfiguration" } } }
+        "409": { $ref: "#/components/responses/Problem" }
         "415": { $ref: "#/components/responses/UnsupportedMediaType" }
         default: { $ref: "#/components/responses/Problem" }
   /node-bootstrap/attestation:
@@ -452,7 +453,7 @@ paths:
               $ref: "#/components/schemas/NodeRevocation"
       responses:
         "200":
-          description: The node is revoked.
+          description: The node is revoked and its transport connection is closed.
           content:
             application/json:
               schema:
@@ -2541,13 +2542,17 @@ components:
     NodeTrustState:
       type: object
       additionalProperties: false
-      required: [id, status]
+      required: [id, status, retirement_proof]
       properties:
         id:
           $ref: "#/components/schemas/UuidV7"
         status:
           type: string
           enum: [active, revoked]
+        retirement_proof:
+          description: Controller Ed25519 signature bound to the retired node UUID and endpoint.
+          type: string
+          pattern: "^[0-9a-f]{128}$"
     DropCounters:
       type: object
       additionalProperties: false

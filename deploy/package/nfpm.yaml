@@ -70,6 +70,7 @@ contents:
     file_info:
       mode: 0644
 scripts:
-  postinstall: deploy/package/postinstall.sh
+  preinstall: "@PREINSTALL@"
+  postinstall: "@POSTINSTALL@"
   preremove: deploy/package/preremove.sh
-  postremove: "@POSTREMOVE@"
+  postremove: deploy/package/postremove.sh

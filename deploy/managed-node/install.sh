@@ -28,6 +28,8 @@ readonly DEFAULT_VERSION=""
 SCRIPT_LIB="$(dirname "${BASH_SOURCE[0]}")/../lib"
 # shellcheck source=deploy/lib/host-platform.sh
 source "${SCRIPT_LIB}/host-platform.sh" # release-embed
+# shellcheck source=deploy/lib/node-install-guard.sh
+source "${SCRIPT_LIB}/node-install-guard.sh" # release-embed
 # shellcheck source=deploy/lib/node-bootstrap.sh
 source "${SCRIPT_LIB}/node-bootstrap.sh" # release-embed
 NON_INTERACTIVE=false
@@ -318,8 +320,8 @@ install_native_package() {
   mv -fT -- "${PACKAGE_DOWNLOAD}" "${package}"
   PACKAGE_DOWNLOAD=""
   case "${PACKAGE_FAMILY}" in
-    deb) dpkg -i "${package}" ;;
-    rpm) rpm -U "${package}" ;;
+    deb) OCSERVIA_LIFECYCLE_CHILD=1 dpkg -i "${package}" ;;
+    rpm) OCSERVIA_LIFECYCLE_CHILD=1 rpm -U "${package}" ;;
   esac
   [[ -f "${RELAY_DROPIN}" && ! -L "${RELAY_DROPIN}" && -x "${AGENT_BINARY}" ]] ||
     fail "native package did not install the Agent and production relay unit"
@@ -655,7 +657,7 @@ converge_enrollment() {
     "${relay_args[@]}" \
     --relay-token-file "${RELAY_TOKEN_FILE}")" ||
     {
-      fail "enrollment failed or its response is unknown; preserve the original EndpointID, identity and bootstrap binding; rerun --resume-install to recover the committed result before requesting new authority"
+      fail "if the workspace name is in use, ask the administrator to review and revoke the old node. Otherwise enrollment failed or its response is unknown; preserve the original EndpointID, identity and bootstrap binding; rerun --resume-install to recover the committed result before requesting new authority"
     }
   node_id="$(printf '%s\n' "${node_id}" | awk 'NF {last=$0} END {print last}')"
   is_final_node_id "${node_id}" ||
