@@ -53,28 +53,8 @@ export default defineConfig(
     rules: { "vue/multi-word-component-names": "off" },
   },
   {
-    files: ["test/**/*.mjs"],
-    ...tseslint.configs.disableTypeChecked,
-  },
-  {
     // The root script invocation uses --config web/eslint.config.ts from the
     // repository root, so these patterns are relative to that working directory.
-    files: ["scripts/redact-release-upgrade-log.mjs"],
-    ...tseslint.configs.disableTypeChecked,
-    languageOptions: {
-      sourceType: "module",
-      globals: {
-        process: "readonly",
-        console: "readonly",
-        Buffer: "readonly",
-        URL: "readonly",
-        URLSearchParams: "readonly",
-        setTimeout: "readonly",
-        clearTimeout: "readonly",
-      },
-    },
-  },
-  {
     files: [".github/actions/build-cache-credentials/index.js"],
     ...tseslint.configs.disableTypeChecked,
     languageOptions: {

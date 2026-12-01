@@ -55,18 +55,6 @@ func confirmTerm(ctx context.Context, backend postgres.Database, nodeID, connect
 	return nil
 }
 
-func (t *Term) AssertTransaction(ctx context.Context, tx *postgres.Tx) error {
-	err := tx.ConnectionOwnerStore().Assert(ctx, t.nodeID, t.connectionID, t.epoch)
-	if errors.Is(err, database.ErrNotFound) {
-		return ErrNotOwner
-	}
-	return err
-}
-
-func (t *Term) AssertCurrent(ctx context.Context, backend postgres.Database) error {
-	return postgres.Within(ctx, backend, database.ReadCommitted, func(tx *postgres.Tx) error { return t.AssertTransaction(ctx, tx) })
-}
-
 func ReadState(ctx context.Context, backend postgres.Database, nodeID [16]byte) (state postgres.OwnerState, err error) {
 	err = postgres.Within(ctx, backend, database.ReadCommitted, func(tx *postgres.Tx) (err error) {
 		state, err = tx.ConnectionOwnerStore().Read(ctx, nodeID)

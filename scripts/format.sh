@@ -8,6 +8,4 @@ source "${ROOT}/scripts/env.sh"
 (cd "${ROOT}/signer" && gofmt -w .)
 (cd "${ROOT}/rust" && cargo fmt --all)
 (cd "${ROOT}/web" && npm run format)
-(cd "${ROOT}" && web/node_modules/.bin/prettier --write \
-  scripts/redact-release-upgrade-log.mjs \
-  .github/actions/build-cache-credentials/index.js)
+(cd "${ROOT}" && web/node_modules/.bin/prettier --write .github/actions/build-cache-credentials/index.js)

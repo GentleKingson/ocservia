@@ -3,15 +3,12 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "${ROOT}/scripts/env.sh"
 source "${ROOT}/scripts/go-test-environment.sh"
+source "${ROOT}/scripts/release-common.sh"
 
 require_test_commands go python3
 require_test_docker
 
-case "${PG_MAJOR:-18}" in
-  18) image='postgres:18.7-bookworm@sha256:e742a2668255221388004f3a42b6150a2103f5054ab3a4a93ae9e4f01e551c35' ;;
-  *) echo 'PG_MAJOR must be 18' >&2; exit 2 ;;
-esac
-
+image="${OCSERV_POSTGRES_IMAGE}"
 directory="${ROOT}/control-plane/migrations"
 stray="$(find "${directory}" -maxdepth 1 -type f \( -name '*.sql' -o -name '*.json' \))"
 [[ -z "${stray}" ]] || { echo "unexpected top-level migration artifacts in ${directory}: ${stray}" >&2; exit 1; }

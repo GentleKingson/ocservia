@@ -19,7 +19,7 @@ use ocservia_contracts::generated::ocserv::platform::transport::v1::{
     transport_service_server::TransportService,
 };
 use ocservia_contracts::traceparent::validate_status as validate_traceparent;
-use tokio::sync::{Mutex, Semaphore, mpsc, watch};
+use tokio::sync::{Mutex, mpsc, watch};
 use tokio_stream::{Stream, wrappers::ReceiverStream};
 use tonic::{Request, Response, Status};
 use uuid::Uuid;
@@ -38,18 +38,13 @@ pub struct StubService {
 struct State {
     delivery: Mutex<EventState>,
     nodes: Mutex<HashMap<Vec<u8>, ActiveNode>>,
-    accepted_commands: Mutex<AcceptedCommands>,
+    accepted_commands: Mutex<HashSet<Vec<u8>>>,
     retention: usize,
-    tasks: Arc<Semaphore>,
 }
 
 struct EventState {
     retained: VecDeque<TransportEvent>,
     subscribers: Vec<mpsc::Sender<Result<TransportEvent, Status>>>,
-}
-
-struct AcceptedCommands {
-    keys: HashSet<Vec<u8>>,
 }
 
 struct ActiveNode {
@@ -71,11 +66,8 @@ impl StubService {
                     subscribers: Vec::new(),
                 }),
                 nodes: Mutex::new(HashMap::new()),
-                accepted_commands: Mutex::new(AcceptedCommands {
-                    keys: HashSet::with_capacity(capacity),
-                }),
+                accepted_commands: Mutex::new(HashSet::with_capacity(capacity)),
                 retention: capacity,
-                tasks: Arc::new(Semaphore::new(capacity)),
             }),
         }
     }
@@ -357,29 +349,19 @@ impl TransportService for StubService {
             return Ok(Response::new(SendCommandResponse { accepted: true }));
         }
         let mut accepted = self.state.accepted_commands.lock().await;
-        if accepted.keys.contains(&idempotency_key) {
+        if accepted.contains(&idempotency_key) {
             return Ok(Response::new(SendCommandResponse { accepted: true }));
         }
-        if accepted.keys.len() == self.state.retention {
+        // Each retained key can start at most one task, so the key cap bounds both.
+        if accepted.len() == self.state.retention {
             return Err(Status::resource_exhausted(
                 "idempotency capacity reached; restart the development stub",
             ));
         }
-        let permit = self
-            .state
-            .tasks
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| Status::resource_exhausted("simulator task capacity reached"))?;
-        accepted.keys.insert(idempotency_key.clone());
+        accepted.insert(idempotency_key);
         drop(accepted);
         let service = self.clone();
-        tokio::spawn(async move {
-            service
-                .run_probe(node_id, envelope.traceparent, probe)
-                .await;
-            drop(permit);
-        });
+        tokio::spawn(service.run_probe(node_id, envelope.traceparent, probe));
         Ok(Response::new(SendCommandResponse { accepted: true }))
     }
 

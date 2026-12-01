@@ -10,7 +10,7 @@ Pick the smallest validation target that covers what you changed. Direct `go`, `
 | Go (`control-plane`, `signer`) | `scripts/go-check.sh standard` | Runs `gofmt`, `go vet`, and `go test -count=1`; use `full` for `-race`. |
 | Rust | `make rust-check` | Runs `cargo fmt --check`, `cargo clippy -- -D warnings`, and `cargo test --workspace --all-features --lib --bins`. |
 | Web | `scripts/web-check.sh basic` | Runs Prettier, ESLint, `vue-tsc`, Vitest, and Vite build; `full` adds desktop Playwright E2E. |
-| PostgreSQL 18 smoke | `scripts/database-postgres-smoke.sh` | Starts one disposable PostgreSQL 18 container and runs `go test -tags=integration` core smoke checks. |
+| PostgreSQL 18 smoke | `scripts/database-postgres-smoke.sh` | Starts one disposable PostgreSQL container using the Controller release's pinned image and runs `go test -tags=integration` core smoke checks. |
 | Docs, scripts & hygiene | `make docs-check`, `scripts/lint.sh source-style`, `scripts/test-hygiene-check.sh` | Validates Markdown links, ShellCheck/Ruff, and test-to-prod line ratio/file limits. |
 | Full local baseline | `make verify` | Runs lint, breaking checks, Go, Rust, Web, boundary checks, generated cleanliness, and test hygiene. |
 

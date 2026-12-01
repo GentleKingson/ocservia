@@ -66,9 +66,6 @@ func TestDatabaseCoreSmoke(t *testing.T) {
 		return env
 	}
 
-	if out, err := exec.CommandContext(ctx, binary, "--migrate-only").CombinedOutput(); err == nil {
-		_ = out // ensure env-configured run below works
-	}
 	migrate := exec.CommandContext(ctx, binary, "--migrate-only")
 	migrate.Env = envFor(ownerURL, nil)
 	if out, err := migrate.CombinedOutput(); err != nil {

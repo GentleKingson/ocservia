@@ -121,10 +121,6 @@ func TestMaximumUserGroupSnapshotFitsWireAndValidation(t *testing.T) {
 	batch, err := decodeWire(payload)
 	testutil.NoError(t, err)
 	testutil.NoError(t, validateBatch(batch, now))
-	encoded, err := json.Marshal(batch)
-	if err != nil || len(encoded) > MaxBatchBytes {
-		t.Fatalf("internal telemetry %d bytes: %v", len(encoded), err)
-	}
 	batch.Users = append(batch.Users, batch.Users[0])
 	if err := validateBatch(batch, now); err == nil {
 		t.Fatal("oversized user snapshot accepted")

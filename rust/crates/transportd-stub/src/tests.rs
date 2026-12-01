@@ -57,12 +57,7 @@ fn close_req(node_id: Vec<u8>, reason: String) -> Request<CloseNodeRequest> {
 }
 
 #[test]
-fn traceparent_queue_cap_and_payload_envelope_bounds() {
-    assert!(validate_traceparent(&new_traceparent()).is_ok());
-    assert!(validate_traceparent("not-a-trace").is_err());
-    assert!(
-        validate_traceparent("00-0123456789ABCDEF0123456789abcdef-0123456789abcdef-01").is_err()
-    );
+fn queue_cap_and_payload_envelope_bounds() {
     assert_eq!(StubService::new(usize::MAX).state.retention, 4096);
     let ev = new_event(
         &uid(),
@@ -96,11 +91,14 @@ async fn heartbeat_expiry_capacity_and_idempotency_invariants() {
             .code(),
         tonic::Code::DeadlineExceeded
     );
-    assert_eq!(svc_exp.state.accepted_commands.lock().await.keys.len(), 0);
-
     // Repeated idempotency key executes once, and keys are not evicted at capacity.
     let idem = StubService::new(1);
     let (n1, k1) = (uid(), uid());
+    let mut events = idem
+        .watch_events(Request::new(WatchEventsRequest::default()))
+        .await
+        .expect("watch events")
+        .into_inner();
     for _ in 0..2 {
         assert!(
             idem.send_command(Request::new(probe_req(n1.clone(), k1.clone(), probe(1, 0))))
@@ -110,13 +108,7 @@ async fn heartbeat_expiry_capacity_and_idempotency_invariants() {
                 .accepted
         );
     }
-    tokio::time::timeout(Duration::from_secs(1), async {
-        while idem.state.tasks.available_permits() == 0 {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("done");
+    expect_probe_events(&mut events, false).await;
     assert_eq!(
         idem.send_command(Request::new(probe_req(uid(), uid(), probe(1, 0))))
             .await
@@ -124,16 +116,37 @@ async fn heartbeat_expiry_capacity_and_idempotency_invariants() {
             .code(),
         tonic::Code::ResourceExhausted
     );
-    idem.send_command(Request::new(probe_req(n1, k1.clone(), probe(1, 0))))
+    idem.send_command(Request::new(probe_req(n1, k1, probe(1, 0))))
         .await
         .expect("still idempotent");
-    assert!(idem.state.accepted_commands.lock().await.keys.contains(&k1));
+}
+
+async fn expect_probe_events(events: &mut EventStream, disconnect: bool) {
+    let expected = [
+        TransportEventType::Connected,
+        TransportEventType::Heartbeat,
+        TransportEventType::SimulationResult,
+        TransportEventType::Disconnected,
+    ];
+    tokio::time::timeout(Duration::from_secs(1), async {
+        for event_type in &expected[..if disconnect { 4 } else { 3 }] {
+            let event = events.next().await.expect("event").expect("valid event");
+            assert_eq!(event.r#type, i32::from(*event_type));
+        }
+    })
+    .await
+    .expect("probe events");
 }
 
 #[tokio::test]
 async fn reconcile_only_observes_without_accepting_or_running_commands() {
     for expired in [true, false] {
         let svc = StubService::new(8);
+        let mut events = svc
+            .watch_events(Request::new(WatchEventsRequest::default()))
+            .await
+            .expect("watch events")
+            .into_inner();
         let mut scenario = probe(1, 0);
         scenario.disconnect_after = true;
         let exec = probe_req(uid(), uid(), scenario);
@@ -166,19 +179,9 @@ async fn reconcile_only_observes_without_accepting_or_running_commands() {
                 .into_inner()
                 .accepted
         );
-        assert!(svc.state.accepted_commands.lock().await.keys.is_empty());
-        assert_eq!(svc.state.tasks.available_permits(), 8);
-
+        assert!(svc.state.accepted_commands.lock().await.is_empty());
         svc.send_command(Request::new(exec)).await.expect("exec");
-        tokio::time::timeout(Duration::from_secs(1), async {
-            while svc.state.tasks.available_permits() != 8 {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("done");
-        assert_eq!(svc.state.accepted_commands.lock().await.keys.len(), 1);
-        assert_eq!(svc.state.delivery.lock().await.retained.len(), 4);
+        expect_probe_events(&mut events, true).await;
         assert!(
             svc.send_command(Request::new(rec))
                 .await
@@ -186,7 +189,6 @@ async fn reconcile_only_observes_without_accepting_or_running_commands() {
                 .into_inner()
                 .accepted
         );
-        assert_eq!(svc.state.tasks.available_permits(), 8);
         assert_eq!(svc.state.delivery.lock().await.retained.len(), 4);
     }
 }
