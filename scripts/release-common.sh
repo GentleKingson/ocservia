@@ -3,7 +3,7 @@
 # pinned third-party runtime images, image loading, and local manifest generation).
 
 readonly RELEASE_CONTROLLER_ROLES=(gateway control transport backup edge relay signer)
-readonly OCSERV_POSTGRES_IMAGE="docker.io/library/postgres@sha256:e742a2668255221388004f3a42b6150a2103f5054ab3a4a93ae9e4f01e551c35"
+readonly OCSERV_POSTGRES_IMAGE="docker.io/library/postgres@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328"
 readonly OCSERV_OTEL_IMAGE="docker.io/otel/opentelemetry-collector@sha256:5dfb40297a8da893e4e9b6b98d3ddbdd9082f73611170d6381e355e08b235334"
 export OCSERV_POSTGRES_IMAGE OCSERV_OTEL_IMAGE
 

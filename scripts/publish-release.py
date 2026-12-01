@@ -26,7 +26,7 @@ PREFIX = 'ghcr.io/gentlekingson/ocservia'
 ROOT = Path(__file__).resolve().parent.parent
 MIGRATIONS = ROOT / 'control-plane/migrations'
 PINNED_IMAGES = {
-    'postgres': 'docker.io/library/postgres@sha256:e742a2668255221388004f3a42b6150a2103f5054ab3a4a93ae9e4f01e551c35',
+    'postgres': 'docker.io/library/postgres@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328',
     'otel': 'docker.io/otel/opentelemetry-collector@sha256:5dfb40297a8da893e4e9b6b98d3ddbdd9082f73611170d6381e355e08b235334',
 }
 MANIFEST_ASSETS = ('controller-release.json', 'controller-release-amd64.json',
