@@ -30,14 +30,48 @@ node_install_guard() (
     for file in "$identity/endpoint.key" "$identity/controller.endpoint" "$conf/privd.env" "$conf/relays.env" \
         "$conf/controller-command-verification-key.pem" "$conf/user-password-seal-private.pem" \
         "$conf/p12-password-seal-private.pem" "$conf/relay-access-token"; do
-      [ -s "$file" ] && [ ! -L "$file" ] || partial "$file"
+      [ -f "$file" ] && [ -s "$file" ] && [ ! -L "$file" ] || partial "$file"
     done
+    journal=/var/lib/ocservia-agent/agent.db
+    db=/var/lib/ocservia-privd/desired-effects.sqlite3
+    key=/var/lib/ocservia-privd/desired-effects.key
+    stage=''
+    if [ -e "$conf/retained-runtime" ] || [ -L "$conf/retained-runtime" ]; then
+      [ -f "$conf/retained-runtime" ] && [ ! -L "$conf/retained-runtime" ] || partial retained-runtime
+      stage=$(cat "$conf/retained-runtime")
+      case "$stage" in "$node:journal"|"$node:effects") ;; *) partial retained-runtime ;; esac
+    fi
+    # A completed or interrupted upgrade has already passed the privd command fence.
+    for operation in /var/lib/ocservia-upgrade/operations/*; do
+      if [ -d "$operation" ]; then stage="$node:effects"; break; fi
+    done
+    if [ "$stage" = "$node:effects" ] || [ -e "$db" ] || [ -L "$db" ] || [ -e "$key" ] || [ -L "$key" ] ||
+        [ -e "$db-wal" ] || [ -e "$db-shm" ] || [ -e "$db-journal" ] || [ -d /var/lib/ocservia-privd/certificates ]; then
+      for file in "$db" "$key"; do
+        [ -f "$file" ] && [ -s "$file" ] && [ ! -L "$file" ] || partial "$file"
+      done
+      stage="$node:effects"
+    fi
+    if [ -n "$stage" ] || [ ! -s "$state/config.json" ] || [ -e "$state/online.json" ] || [ -e "$journal" ] || [ -L "$journal" ] ||
+        [ -e "$journal-wal" ] || [ -e "$journal-shm" ]; then
+      [ -f "$journal" ] && [ -s "$journal" ] && [ ! -L "$journal" ] || partial "$journal"
+    fi
+    # Older removals have no marker. A nonempty command journal cannot prove
+    # that privd never initialized its execution evidence and revision fences.
+    if [ -s "$journal" ] && [ ! -e "$db" ]; then
+      runuser -u ocserv-agent -- python3 -I -c '
+import sqlite3, sys
+with sqlite3.connect("file:/var/lib/ocservia-agent/agent.db?mode=ro", uri=True) as db:
+    db.execute("PRAGMA trusted_schema=OFF")
+    sys.exit(int(db.execute("SELECT EXISTS(SELECT 1 FROM command_journal)").fetchone()[0]))
+' || partial 'cannot establish unused desired-effects.sqlite3 and desired-effects.key from agent.db'
+    fi
     if [ "${1:-0}" != 1 ] || [ ! -s "$state/config.json" ] || [ -f "$state/registered.json" ] || [ -f "$state/online.json" ] || [ -f /var/lib/ocservia-agent/agent.db ]; then
-      [ -s /var/lib/ocservia-privd/attestation.key ] || partial 'privd attestation'
+      [ -f /var/lib/ocservia-privd/attestation.key ] && [ -s /var/lib/ocservia-privd/attestation.key ] && [ ! -L /var/lib/ocservia-privd/attestation.key ] || partial 'privd attestation'
     fi
     return
   fi
-  for file in "$state/registered.json" "$state/online.json" /var/lib/ocservia-privd/attestation.key /var/lib/ocservia-agent/agent.db; do
+  for file in "$conf/retained-runtime" "$state/registered.json" "$state/online.json" /var/lib/ocservia-privd/attestation.key /var/lib/ocservia-agent/agent.db; do
     [ ! -e "$file" ] || partial "$file without final agent.env"
   done
   for dir in /var/lib/ocservia-vpn-audit /var/lib/ocservia-privd /var/lib/ocservia-upgrade/operations; do

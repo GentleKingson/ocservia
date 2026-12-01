@@ -163,8 +163,16 @@ def dependencies(purge=False):
             resolved_paths = [Path(p).resolve() for p in paths]
             directive, _, value = line.partition('=')
             directive = directive.strip()
+            raw_value = value.strip()
             value = value.split('#', 1)[0].strip().strip('"').strip("'")
-            if value and directive in ('connect-script', 'disconnect-script', 'server-cert', 'server-key',
+            if directive in ('connect-script', 'disconnect-script'):
+                # Arbitrary executable hooks can source or dispatch other scripts.
+                # Only a known no-op can be cleared without interpreting program code.
+                if raw_value not in ('/bin/true', '/usr/bin/true', '"/bin/true"', '"/usr/bin/true"'):
+                    raise RuntimeError(f'{path}: {directive} = {value!r}: cannot exclude a direct or indirect '
+                                       'dependency on the Agent VPN hook; detach this hook, validate and reload '
+                                       'ocserv, then retry')
+            if value and directive in ('server-cert', 'server-key',
                                        'ca-cert', 'dh-params', 'crl', 'config-per-user', 'config-per-group'):
                 candidates = {(base / value).resolve() for base in working_dirs | {path.parent}}
                 resolved_paths.extend(candidates)
@@ -297,22 +305,46 @@ def final_sync(args):
                 'retain data and restore upload, or explicitly pass --accept-audit-loss')
 
 
-def save_receipt(receipt):
-    with tempfile.NamedTemporaryFile(mode='w', dir=RECEIPT.parent, prefix='.ocservia-retirement-',
+def write_state_file(path, text):
+    with tempfile.NamedTemporaryFile(mode='w', dir=path.parent, prefix='.ocservia-state-',
                                      delete=False) as file:
         temporary = Path(file.name)
-        json.dump(receipt, file)
+        file.write(text)
         file.flush()
         os.fsync(file.fileno())
     try:
-        os.replace(temporary, RECEIPT)
-        fd = os.open(RECEIPT.parent, os.O_RDONLY | os.O_DIRECTORY)
+        os.replace(temporary, path)
+        fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
         try:
             os.fsync(fd)
         finally:
             os.close(fd)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def remember_runtime():
+    # The effects store is lazy. Preserve the highest observed stage across
+    # Remove retries so losing both the DB and its key cannot look like first use.
+    env = safe_path(Path('/etc/ocservia-agent/agent.env'))
+    if not env.is_file():
+        return
+    marker = safe_path(env.with_name('retained-runtime'))
+    journal = Path('/var/lib/ocservia-agent/agent.db')
+    effects = Path('/var/lib/ocservia-privd')
+    if any((effects / name).exists() for name in ('desired-effects.sqlite3', 'desired-effects.key')):
+        stage = 'effects'
+    elif journal.exists():
+        stage = 'journal'
+    else:
+        return
+    node = assignment(env.read_text(), 'NODE_ID')
+    if marker.exists():
+        prior = private_file(marker)
+        require(prior in (f'{node}:journal', f'{node}:effects'), 'retained runtime belongs to another binding')
+        if prior == f'{node}:effects' or prior == f'{node}:{stage}':
+            return
+    write_state_file(marker, f'{node}:{stage}\n')
 
 
 def check_removal_roots():
@@ -327,13 +359,18 @@ def prepare(args):
     check_removal_roots()
     dependencies(purge=True)
     previous = json.loads(private_file(RECEIPT)) if RECEIPT.exists() else None
-    if previous is not None and 'binding' in previous:
+    confirmed = previous is not None and 'binding' in previous
+    if confirmed:
         validate_receipt()
-        return
-    bound = binding()
-    if previous is not None:
+        bound = previous['binding']
+    else:
+        bound = binding()
+    if previous is not None and 'pending_binding' in previous:
+        require(previous['pending_binding'] == bound, 'pending retirement belongs to another node')
+    elif previous is not None and not confirmed:
         require('node' in previous and previous['node'] == (bound and bound['node']),
                 'retirement receipt belongs to another node')
+        confirmed = True  # legacy receipt recorded confirmed Controller revocation
     with upgrade_guard():
         if Path('/run/systemd/system').exists():
             stop_unit('ocservia-network-audit.service')
@@ -352,9 +389,12 @@ def prepare(args):
                         require(time.monotonic() < end, 'audit producer still running; retry after it exits')
                         time.sleep(0.05)
             final_sync(args)
-            if bound and previous is None:
+            if bound and not confirmed:
+                # Keep producers stopped between the drain and the administrator's
+                # revocation, even across reboot. This stage cannot authorize deletion.
+                write_state_file(RECEIPT, json.dumps({'pending_binding': bound}))
                 verify_revocation(args.retirement_proof, bound)
-            save_receipt({'binding': bound})
+            write_state_file(RECEIPT, json.dumps({'binding': bound}))
         finally:
             if fd is not None:
                 os.close(fd)
@@ -460,6 +500,8 @@ def main():
         if sys.argv[2:] in (['remove'], ['0']):
             with package_lock():
                 quiesce()
+                if not RECEIPT.exists():
+                    remember_runtime()
         return
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
@@ -485,6 +527,8 @@ def main():
         if args.purge:
             prepare(args)
         quiesce()
+        if not args.purge:
+            remember_runtime()
         os.environ['OCSERVIA_LIFECYCLE_CHILD'] = '1'
         # Retained older maintainer scripts recognize the original child marker.
         os.environ['OCSERVIA_UNINSTALL_PACKAGE_CHILD'] = '1'

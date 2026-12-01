@@ -1,8 +1,19 @@
 <script setup lang="ts">
 import { useIntervalFn, useNow } from "@vueuse/core";
-import { computed, onMounted, ref, useTemplateRef, watch } from "vue";
+import {
+  computed,
+  onBeforeUnmount,
+  onMounted,
+  ref,
+  useTemplateRef,
+  watch,
+} from "vue";
 import { useI18n } from "vue-i18n";
 import { useRoute, useRouter } from "vue-router";
+import { revokeNode } from "@/api/enrollment";
+import { ResponseError } from "@/api/transport";
+import OperationDialog from "../components/common/OperationDialog.vue";
+import { downloadBlob } from "../shared/download";
 import type { NodeObservedState } from "@/api/models";
 import type { NodeListQuery } from "@/api/nodes";
 
@@ -107,6 +118,57 @@ const trustBadge: Record<string, string> = {
 const selectionMode = ref(false);
 
 const installDialog = ref(false);
+const retirementNode = ref<NodeObservedState>();
+const retirementError = ref("");
+const retiring = ref(false);
+let retirementRequest: AbortController | undefined;
+
+function closeRetirement() {
+  retirementRequest?.abort();
+  retirementRequest = undefined;
+  retirementNode.value = undefined;
+  retirementError.value = "";
+  retiring.value = false;
+}
+onBeforeUnmount(closeRetirement);
+
+async function downloadRetirementProof() {
+  const node = retirementNode.value;
+  if (!node || retiring.value) return;
+  const request = new AbortController();
+  retirementRequest = request;
+  retiring.value = true;
+  retirementError.value = "";
+  try {
+    const result = await revokeNode(
+      node.id,
+      "Retire node from Nodes console",
+      request.signal,
+    );
+    if (request.signal.aborted) return;
+    if (
+      result.id !== node.id ||
+      result.status !== "revoked" ||
+      !/^[0-9a-f]{128}$/.test(result.retirement_proof)
+    ) {
+      throw new Error("Invalid retirement proof response");
+    }
+    downloadBlob(
+      new Blob([result.retirement_proof + "\n"], { type: "text/plain" }),
+      node.id + ".proof",
+    );
+    closeRetirement();
+    void fleet.rebuild();
+  } catch (error) {
+    if (request.signal.aborted) return;
+    retirementError.value =
+      error instanceof ResponseError && error.response.status === 503
+        ? "retirementPending"
+        : "retirementFailed";
+  } finally {
+    if (retirementRequest === request) retiring.value = false;
+  }
+}
 const selected = ref(new Map<string, NodeObservedState>());
 const selectedSet = computed(() => new Set(selected.value.keys()));
 const rolloutDialog =
@@ -173,6 +235,50 @@ async function handleRolloutStarted(rolloutId: string): Promise<void> {
       </template>
     </PageHeader>
     <NodeInstallDialog v-if="installDialog" @close="installDialog = false" />
+
+    <OperationDialog
+      v-if="retirementNode"
+      :title="
+        $t(
+          retirementNode.trust_status === 'revoked'
+            ? 'downloadRetirementProof'
+            : 'retireNode',
+        )
+      "
+      :subject="retirementNode.name + ' · ' + retirementNode.id"
+      :error="retirementError ? $t(retirementError) : ''"
+      @close="closeRetirement"
+      @submit="downloadRetirementProof"
+    >
+      <p class="text-sm">
+        {{
+          $t(
+            retirementNode.trust_status === "revoked"
+              ? "retirementCopy"
+              : "retirementConfirm",
+          )
+        }}
+      </p>
+      <template #footer>
+        <Button
+          type="submit"
+          :variant="
+            retirementNode.trust_status === 'revoked'
+              ? 'default'
+              : 'destructive'
+          "
+          :disabled="retiring"
+        >
+          {{
+            $t(
+              retirementNode.trust_status === "revoked"
+                ? "downloadRetirementProof"
+                : "retireAndDownload",
+            )
+          }}
+        </Button>
+      </template>
+    </OperationDialog>
 
     <div v-if="!fleet.initialized && fleet.unavailable && !fleet.loading">
       <DataState kind="error" :message="$t('fleetLoadFailed')" />
@@ -360,6 +466,21 @@ async function handleRolloutStarted(rolloutId: string): Promise<void> {
                     :class="trustBadge[node.trust_status]"
                     >{{ $t(node.trust_status) }}</Badge
                   >
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    class="block"
+                    @click="retirementNode = node"
+                  >
+                    {{
+                      $t(
+                        node.trust_status === "revoked"
+                          ? "downloadRetirementProof"
+                          : "retireNode",
+                      )
+                    }}
+                  </Button>
                 </TableCell>
                 <TableCell
                   class="connection-cell"

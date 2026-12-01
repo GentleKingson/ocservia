@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	agentv1 "github.com/GentleKingson/ocservia/control-plane/gen/proto/ocserv/platform/agent/v1"
 	transportv1 "github.com/GentleKingson/ocservia/control-plane/gen/proto/ocserv/platform/transport/v1"
@@ -28,6 +29,7 @@ import (
 	"github.com/GentleKingson/ocservia/control-plane/internal/ownersession"
 	"github.com/GentleKingson/ocservia/control-plane/internal/testfixture"
 	"github.com/GentleKingson/ocservia/control-plane/internal/testutil"
+	"github.com/GentleKingson/ocservia/control-plane/internal/vpnaudit"
 	"github.com/google/uuid"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
@@ -133,11 +135,11 @@ func TestEnrollmentBackendIntegration(t *testing.T) {
 		t.Fatal("invalid exported binding")
 	}
 
-	checkSessionAuthorization(t, s, node, endpoint, req)
-	checkRetirementAndReenrollment(t, s, workspace, node, endpoint)
+	batch := checkSessionAuthorization(t, s, node, endpoint, req)
+	checkRetirementAndReenrollment(t, s, workspace, node, endpoint, batch)
 }
 
-func checkRetirementAndReenrollment(t *testing.T, s *Service, workspace, node uuid.UUID, endpoint []byte) {
+func checkRetirementAndReenrollment(t *testing.T, s *Service, workspace, node uuid.UUID, endpoint []byte, batch *transportv1.StoreVpnAuditRequest) {
 	t.Helper()
 	ctx := context.Background()
 	requester, session := testfixture.InsertWorkspaceAdminSession(t, ctx, s.backend.(*postgres.Backend).Pool(), workspace, "revoke")
@@ -154,6 +156,9 @@ func checkRetirementAndReenrollment(t *testing.T, s *Service, workspace, node uu
 	}
 	if _, err := s.Revoke(ctx, revocation); err != nil {
 		t.Fatalf("revoke: %v", err)
+	}
+	if receipt, err := vpnaudit.Ingest(ctx, s.backend, batch); !errors.Is(err, vpnaudit.ErrInactive) || receipt != nil {
+		t.Fatalf("retired endpoint received an audit receipt: %v, %v", receipt, err)
 	}
 	unrelated := revocation
 	unrelated.IdentityID = uuid.Must(uuid.NewV7())
@@ -177,13 +182,13 @@ func checkRetirementAndReenrollment(t *testing.T, s *Service, workspace, node uu
 		t.Fatal("fresh installation must create a new accepted binding after retirement")
 	}
 	var retained bool
-	err = s.backend.(*postgres.Backend).Pool().QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM nodes n JOIN audit_events a ON a.node_id=n.id WHERE n.id=$1 AND n.name='vpn-east' AND n.status='revoked' AND a.action='node.revoke')`, node).Scan(&retained)
+	err = s.backend.(*postgres.Backend).Pool().QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM nodes n JOIN audit_events a ON a.node_id=n.id WHERE n.id=$1 AND n.name='vpn-east' AND n.status='revoked' AND a.action='node.revoke' AND EXISTS (SELECT 1 FROM vpn_session_events v WHERE v.node_id=n.id AND v.event_id=$2))`, node, batch.Batch.Records[0].EventId).Scan(&retained)
 	if err != nil || !retained {
 		t.Fatalf("retired node history missing: %v", err)
 	}
 }
 
-func checkSessionAuthorization(t *testing.T, s *Service, node uuid.UUID, endpoint []byte, req *agentv1.EnrollRequest) {
+func checkSessionAuthorization(t *testing.T, s *Service, node uuid.UUID, endpoint []byte, req *agentv1.EnrollRequest) *transportv1.StoreVpnAuditRequest {
 	t.Helper()
 	ctx := context.Background()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -210,8 +215,20 @@ func checkSessionAuthorization(t *testing.T, s *Service, node uuid.UUID, endpoin
 		t.Fatalf("fenced session failed: %v %v", resp, err)
 	}
 	firstEpoch := resp.GetSessionGrant().GetSessionEpoch()
+	event := &agentv1.VpnAuditRecord{EventId: uuid.NewString(), EventType: "connect", Username: "alice", SessionId: "final", ClientIp: "192.0.2.1", VpnIp: "192.0.2.2", ObservedMs: time.Now().UnixMilli()}
+	batch := &transportv1.StoreVpnAuditRequest{NodeId: node[:], EndpointId: endpoint, ConnectionId: connID[:], SessionEpoch: firstEpoch, Batch: &agentv1.VpnAuditBatch{Records: []*agentv1.VpnAuditRecord{event}}}
+	failed := &testfixture.CommitFaultBackend{Database: s.backend, Always: true, Err: errors.New("audit commit failed")}
+	if receipt, err := vpnaudit.Ingest(ctx, failed, batch); err == nil || receipt != nil {
+		t.Fatal("uncommitted final batch was acknowledged")
+	}
+	receipt, err := vpnaudit.Ingest(ctx, s.backend, batch)
+	testutil.NoError(t, err)
+	if !slices.Equal(receipt.EventIds, []string{event.EventId}) {
+		t.Fatal("missing final audit receipt")
+	}
 	testutil.NoError(t, manager.CloseSession(ctx, node, connID, firstEpoch))
 	if state, err := connectionowner.ReadState(ctx, s.backend, node); err != nil || state.Active {
 		t.Fatalf("close session did not release term: %+v %v", state, err)
 	}
+	return batch
 }
