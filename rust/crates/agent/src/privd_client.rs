@@ -254,7 +254,8 @@ impl PrivdClient {
     ///
     /// # Errors
     ///
-    /// Returns the first transport error.
+    /// Returns an error for incomplete required snapshots or security/protocol failures.
+    /// Optional status, version, and fingerprint collection failures are omitted.
     pub async fn snapshot(&self) -> Result<Vec<PrivdResponse>, io::Error> {
         let operations = [
             privd_request::Operation::ServiceStatus(ReadRequest {}),
@@ -275,14 +276,89 @@ impl PrivdClient {
             let client = self.clone();
             tasks.spawn(async move {
                 let _permit = permit;
-                client.call(operation).await
+                let required = matches!(
+                    operation,
+                    privd_request::Operation::SessionList(_)
+                        | privd_request::Operation::IpBanList(_)
+                        | privd_request::Operation::UserGroupList(_)
+                );
+                let result = client
+                    .call(operation.clone())
+                    .await
+                    .and_then(|response| validate_snapshot_response(&operation, response));
+                (required, result)
             });
         }
+        let mut collection_error = None;
         while let Some(result) = tasks.join_next().await {
-            responses.push(result.map_err(|_| io::Error::other("read task failed"))??);
+            let (required, result) = result.map_err(|_| io::Error::other("read task failed"))?;
+            match result {
+                Ok(response) => responses.push(response),
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::PermissionDenied | io::ErrorKind::InvalidData
+                    ) =>
+                {
+                    return Err(error);
+                }
+                Err(error) if required => collection_error = Some(error),
+                Err(error) => {
+                    tracing::warn!(error = %error, "optional telemetry field unavailable");
+                }
+            }
+        }
+        if let Some(error) = collection_error {
+            return Err(error);
         }
         Ok(responses)
     }
+}
+
+fn validate_snapshot_response(
+    operation: &privd_request::Operation,
+    response: PrivdResponse,
+) -> Result<PrivdResponse, io::Error> {
+    if let Some(privd_response::Result::Error(error)) = &response.result {
+        let kind = match ocservia_agent_protocol::ErrorKind::try_from(error.kind) {
+            Ok(ocservia_agent_protocol::ErrorKind::PermissionDenied) => {
+                io::ErrorKind::PermissionDenied
+            }
+            Ok(ocservia_agent_protocol::ErrorKind::InvalidRequest) | Err(_) => {
+                io::ErrorKind::InvalidData
+            }
+            _ => io::ErrorKind::Other,
+        };
+        return Err(io::Error::new(kind, error.detail.clone()));
+    }
+    if !matches!(
+        (operation, &response.result),
+        (
+            privd_request::Operation::ServiceStatus(_),
+            Some(privd_response::Result::ServiceStatus(_))
+        ) | (
+            privd_request::Operation::OcservVersion(_),
+            Some(privd_response::Result::OcservVersion(_))
+        ) | (
+            privd_request::Operation::SessionList(_),
+            Some(privd_response::Result::SessionList(_))
+        ) | (
+            privd_request::Operation::IpBanList(_),
+            Some(privd_response::Result::IpBanList(_))
+        ) | (
+            privd_request::Operation::ConfigFingerprint(_),
+            Some(privd_response::Result::ConfigFingerprint(_))
+        ) | (
+            privd_request::Operation::UserGroupList(_),
+            Some(privd_response::Result::UserGroupList(_))
+        )
+    ) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "privd snapshot response invalid",
+        ));
+    }
+    Ok(response)
 }
 
 /// Rejects root execution before any network or local RPC is opened.

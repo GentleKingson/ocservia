@@ -1,5 +1,12 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, shallowRef } from "vue";
+import {
+  onBeforeUnmount,
+  onMounted,
+  ref,
+  shallowRef,
+  watch,
+  computed,
+} from "vue";
 import { useI18n } from "vue-i18n";
 import type { ListVpnAuditRecordsRequest } from "@/api/events";
 import type { VpnAuditRecord } from "@/api/models";
@@ -39,9 +46,37 @@ const reads = createReadRequest();
 const exportReads = createReadRequest();
 const exporting = ref(false);
 const exportFailed = ref(false);
+const exportCount = ref(0);
+const exportLimited = ref(false);
+const maxExportRecords = 10_000;
+const maxExportBytes = 16 * 1024 * 1024;
+function cancelExport() {
+  exportReads.cancel();
+  exporting.value = false;
+}
 const nodeReads = createReadRequest();
 const nodes = shallowRef<{ id: string; name: string }[]>([]);
 const nodesNext = ref<string>();
+const nodeSearch = ref("");
+const selectedNode = shallowRef<{ id: string; name: string }>();
+const nodeOptions = computed(() =>
+  selectedNode.value &&
+  !nodes.value.some((n) => n.id === selectedNode.value?.id)
+    ? [selectedNode.value, ...nodes.value]
+    : nodes.value,
+);
+watch(nodeId, (id) => {
+  selectedNode.value = nodeOptions.value.find((n) => n.id === id);
+});
+let nodeSearchTimer: ReturnType<typeof setTimeout> | undefined;
+watch(nodeSearch, () => {
+  clearTimeout(nodeSearchTimer);
+  nodeReads.cancel();
+  nodesLoading.value = false;
+  nodes.value = [];
+  nodesNext.value = undefined;
+  nodeSearchTimer = setTimeout(() => void loadNodes(), 300);
+});
 const nodesFailed = ref(false);
 const nodesLoading = ref(false);
 onMounted(() => void loadNodes());
@@ -49,16 +84,24 @@ onBeforeUnmount(() => {
   reads.cancel();
   exportReads.cancel();
   nodeReads.cancel();
+  clearTimeout(nodeSearchTimer);
 });
 
 async function loadNodes() {
+  if (nodeReads.pending) return;
+  clearTimeout(nodeSearchTimer);
   const read = nodeReads.begin();
   nodesLoading.value = true;
   nodesFailed.value = false;
   const cursor = nodesNext.value;
   try {
     const page = await listNodes(
-      { sort: "name", page_size: 50, ...(cursor ? { cursor } : {}) },
+      {
+        q: nodeSearch.value.trim(),
+        sort: "name",
+        page_size: 50,
+        ...(cursor ? { cursor } : {}),
+      },
       read.signal,
     );
     if (!read.current()) return;
@@ -89,6 +132,7 @@ async function search(more = false) {
     exportReads.cancel();
     exporting.value = false;
     exportFailed.value = false;
+    exportLimited.value = false;
     items.value = undefined;
     nextCursor.value = undefined;
   }
@@ -138,11 +182,14 @@ async function download() {
   if (!items.value?.length || exporting.value) return;
   const read = exportReads.begin();
   const query = submitted;
-  const chunks = ["[\n"];
+  const chunks: BlobPart[] = ["[\n"];
+  let exportBytes = 5;
   const cursors = new Set<string>();
   let cursor: string | undefined;
   exporting.value = true;
   exportFailed.value = false;
+  exportLimited.value = false;
+  exportCount.value = 0;
   try {
     do {
       const page = await listVpnAuditRecords(
@@ -150,10 +197,22 @@ async function download() {
         read.signal,
       );
       if (!read.current()) return;
-      if (page.items.length) {
-        if (chunks.length > 1) chunks.push(",\n");
-        chunks.push(page.items.map((row) => JSON.stringify(row)).join(",\n"));
+      if (!page.items.length && page.next_cursor)
+        throw new Error("Empty VPN audit cursor page");
+      const chunk = new Blob([
+        page.items.map((row) => JSON.stringify(row)).join(",\n"),
+      ]);
+      const separator = exportCount.value && page.items.length ? ",\n" : "";
+      if (
+        exportCount.value + page.items.length > maxExportRecords ||
+        exportBytes + chunk.size + separator.length > maxExportBytes
+      ) {
+        exportLimited.value = true;
+        return;
       }
+      if (page.items.length) chunks.push(separator, chunk);
+      exportBytes += chunk.size + separator.length;
+      exportCount.value += page.items.length;
       cursor = page.next_cursor;
       if (cursor && cursors.has(cursor))
         throw new Error("Repeated VPN audit cursor");
@@ -193,10 +252,14 @@ async function download() {
       /></label>
       <div class="flex flex-wrap items-end gap-2">
         <label
+          >{{ t("vpnAuditNodeSearch")
+          }}<Input v-model="nodeSearch" maxlength="128"
+        /></label>
+        <label
           >{{ t("node")
           }}<NativeSelect v-model="nodeId" class="max-w-72">
             <option value="">{{ t("vpnAuditAllNodes") }}</option>
-            <option v-for="node in nodes" :key="node.id" :value="node.id">
+            <option v-for="node in nodeOptions" :key="node.id" :value="node.id">
               {{ node.name || node.id }}
             </option>
           </NativeSelect></label
@@ -235,6 +298,13 @@ async function download() {
         @click="download"
         >{{ t(exporting ? "vpnAuditExporting" : "vpnAuditExport") }}</Button
       >
+      <Button
+        v-if="exporting"
+        type="button"
+        variant="outline"
+        @click="cancelExport"
+        >{{ t("cancel") }}</Button
+      >
     </form>
     <p class="text-muted-foreground m-0 text-xs">
       {{ t("vpnAuditLocalRange") }}
@@ -243,6 +313,10 @@ async function download() {
     </p>
     <p v-if="error" role="alert">{{ error }}</p>
     <p v-if="nodesFailed" role="status">{{ t("vpnAuditNodesFailed") }}</p>
+    <p v-if="exporting" role="status">
+      {{ t("vpnAuditExportProgress", { count: exportCount }) }}
+    </p>
+    <p v-if="exportLimited" role="alert">{{ t("vpnAuditExportLimit") }}</p>
     <p v-if="exportFailed" role="alert">{{ t("vpnAuditExportFailed") }}</p>
     <p v-if="items && !items.length">{{ t("vpnAuditEmpty") }}</p>
     <Table v-if="items?.length">

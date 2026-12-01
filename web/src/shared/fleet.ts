@@ -39,56 +39,10 @@ import {
 } from "../api/users";
 
 import { createReadRequest } from "./read-request";
-import { abortableDelay } from "./abortable-delay";
+import { createNodeOperation } from "@/features/operations/node-operation";
 import { createForegroundRefresh, isPageActive } from "./foreground-refresh";
 
-const terminalStates = new Set([
-  "succeeded",
-  "failed",
-  "expired",
-  "rolled_back",
-  "drifted",
-  "superseded",
-]);
-// A reconciled agent upgrade ends in one of the family outcomes; unknown is
-// terminal there because no retry of the same upgrade may be inferred.
-const recoveryPollDelays = [1_500, 3_000, 5_000] as const;
 const fleetEventRefreshDelay = 5_000;
-
-function pollDelay(state: Operation["state"], recoveryAttempt: number): number {
-  if (state === "offline_pending")
-    return Math.min(5_000 * 2 ** Math.min(recoveryAttempt, 4), 60_000);
-  if (state !== "unknown") return 750;
-  return (
-    recoveryPollDelays[
-      Math.min(recoveryAttempt, recoveryPollDelays.length - 1)
-    ] ?? 5_000
-  );
-}
-
-async function waitForVisiblePage(signal: AbortSignal): Promise<void> {
-  signal.throwIfAborted();
-  if (typeof document === "undefined" || document.visibilityState !== "hidden")
-    return;
-  const page = document;
-  await new Promise<void>((resolve, reject) => {
-    function cleanup() {
-      page.removeEventListener("visibilitychange", onVisibility);
-      signal.removeEventListener("abort", onAbort);
-    }
-    function onVisibility() {
-      if (page.visibilityState === "hidden") return;
-      cleanup();
-      resolve();
-    }
-    function onAbort() {
-      cleanup();
-      reject(new DOMException("Operation polling aborted", "AbortError"));
-    }
-    page.addEventListener("visibilitychange", onVisibility);
-    signal.addEventListener("abort", onAbort, { once: true });
-  });
-}
 
 export type DetailReadState = "loading" | "ready" | "unavailable" | "stale";
 
@@ -172,10 +126,15 @@ export const useFleetStore = defineStore("fleet", () => {
     rescheduleDetail,
   );
   const detailSections = [sessionSection, ipBanSection, userGroupSection];
-  const latestOperation = ref<Operation>();
-  const operationNodeId = ref<string>();
-  const operationTracking = ref(false);
-  const operationError = ref<string>();
+  const {
+    latestOperation,
+    operationNodeId,
+    operationTracking,
+    operationError,
+    track,
+    detachOperation,
+    clearOperation,
+  } = createNodeOperation();
   const loading = ref(false);
   const initialized = ref(false);
   const selecting = ref(false);
@@ -194,7 +153,6 @@ export const useFleetStore = defineStore("fleet", () => {
   const streamReads = createReadRequest();
   const rebuildReads = createReadRequest();
   const selectReads = createReadRequest();
-  let operationController: AbortController | undefined;
 
   async function rebuild(): Promise<void> {
     if (!isPageActive()) return;
@@ -325,66 +283,17 @@ export const useFleetStore = defineStore("fleet", () => {
   ): Promise<void> {
     const node = selected.value;
     if (!node || node.id !== selectionTarget || operationTracking.value) return;
-    const nodeId = node.id;
-    const controller = new AbortController();
-    operationController = controller;
-    latestOperation.value = undefined;
-    operationNodeId.value = nodeId;
-    operationTracking.value = true;
-    const selectSequenceAtStart = selectReads.revision;
-    const isLatestOperation = () => operationController === controller;
-    function observeOperation(operation: Operation): void {
-      if (operation.node_id !== nodeId)
-        throw new Error("Operation does not belong to the selected node");
-      latestOperation.value = operation;
-    }
-    operationError.value = undefined;
-    try {
-      let currentOperation = await create(node, controller.signal);
-      if (!isLatestOperation()) return;
-      observeOperation(currentOperation);
-      let recoveryAttempt = 0;
-      while (
-        !terminalStates.has(currentOperation.state) &&
-        !(stopOnUnknown && currentOperation.state === "unknown")
-      ) {
-        await abortableDelay(
-          pollDelay(currentOperation.state, recoveryAttempt),
-          controller.signal,
-          "Operation polling aborted",
-        );
-        if (currentOperation.state === "offline_pending")
-          await waitForVisiblePage(controller.signal);
-        if (!isLatestOperation()) return;
-        const nextOperation = await getOperation(
-          currentOperation.id,
-          controller.signal,
-        );
-        if (!isLatestOperation()) return;
-        observeOperation(nextOperation);
-        recoveryAttempt =
-          nextOperation.state === currentOperation.state
-            ? recoveryAttempt + 1
-            : 0;
-        currentOperation = nextOperation;
-      }
-      if (
-        isLatestOperation() &&
-        currentOperation.state === "succeeded" &&
-        selectReads.revision === selectSequenceAtStart &&
-        selected.value?.id === nodeId
-      ) {
-        await select(nodeId);
-      }
-    } catch (error) {
-      if (!isLatestOperation() || controller.signal.aborted) return;
-      operationError.value = error instanceof Error ? error.message : "";
-    } finally {
-      if (operationController === controller) {
-        operationController = undefined;
-        operationTracking.value = false;
-      }
-    }
+    const succeeded = await track(
+      node.id,
+      (signal) => create(node, signal),
+      stopOnUnknown,
+    );
+    if (
+      succeeded &&
+      selected.value?.id === node.id &&
+      selectionTarget === node.id
+    )
+      foregroundRefresh.request();
   }
 
   async function runSectionOperation(
@@ -393,19 +302,6 @@ export const useFleetStore = defineStore("fleet", () => {
   ): Promise<void> {
     if (section.state.value === "ready" && !selectionError.value)
       await runOperation(create);
-  }
-
-  function detachOperation(): void {
-    operationController?.abort();
-    operationController = undefined;
-    operationTracking.value = false;
-  }
-
-  function clearOperation(): void {
-    detachOperation();
-    latestOperation.value = undefined;
-    operationNodeId.value = undefined;
-    operationError.value = undefined;
   }
 
   function pauseRefresh(): void {
