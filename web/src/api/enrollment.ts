@@ -21,3 +21,18 @@ export function createNodeBootstrapToken(
     }),
   );
 }
+
+export function revokeNode(
+  nodeId: string,
+  reason: string,
+  signal: AbortSignal,
+) {
+  return read(
+    client.POST("/nodes/{node_id}/revocation", {
+      params: { path: { node_id: nodeId } },
+      body: { reason },
+      cache: "no-store",
+      signal,
+    }),
+  );
+}

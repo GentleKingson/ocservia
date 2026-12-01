@@ -41,6 +41,7 @@ var (
 	ErrEndpointProof     = errors.New("endpoint proof of possession is invalid")
 	ErrInvalidTransition = errors.New("node state transition is invalid")
 	ErrNotFound          = errors.New("resource not found")
+	ErrLiveNodeName      = errors.New("an unrevoked node already uses this name in the workspace; ask an administrator to review and revoke the old node before enrolling a new identity")
 	ErrInvalidRequest    = errors.New("enrollment request is invalid")
 )
 
@@ -281,8 +282,12 @@ func (s *Service) Enroll(ctx context.Context, request *agentv1.EnrollRequest) (*
 	if expectedName != nil {
 		name = *expectedName
 	}
-	if err := store.InsertNode(ctx, nodeID, workspaceID, name, now); err != nil {
+	inserted, err := store.InsertNode(ctx, nodeID, workspaceID, name, now)
+	if err != nil {
 		return nil, fmt.Errorf("insert bootstrap node: %w", err)
+	}
+	if !inserted {
+		return nil, ErrLiveNodeName
 	}
 	if err := store.InsertEndpoint(ctx, nodeID, request.GetEndpointId(), now); err != nil {
 		return nil, fmt.Errorf("bind bootstrap endpoint: %w", err)

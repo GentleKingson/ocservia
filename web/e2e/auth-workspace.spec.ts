@@ -247,3 +247,56 @@ test("redirects Settings to login when the password change session is expired", 
     .click();
   await expect(page).toHaveURL(/\/login$/);
 });
+
+test("Nodes revokes the selected UUID with retry after transport failure", async ({
+  page,
+}) => {
+  await mockAuthRoutes(page, true);
+  let revoked = false;
+  let attempts = 0;
+  await page.route("**/api/v1/nodes?**", (route) =>
+    route.fulfill({
+      json: {
+        items: [
+          {
+            id: alphaId,
+            name: "vpn-east",
+            trust_status: revoked ? "revoked" : "active",
+            connection_state: "offline",
+            version: 1,
+            freshness: "never",
+            session_count: 0,
+          },
+        ],
+        page: { has_more: false },
+      },
+    }),
+  );
+  await page.route(`**/api/v1/nodes/${alphaId}/revocation`, (route) => {
+    expect(route.request().method()).toBe("POST");
+    expect(route.request().postDataJSON()).toEqual({
+      reason: "Revoke node from Nodes console",
+    });
+    revoked = true;
+    if (++attempts === 1) return route.fulfill({ status: 503 });
+    return route.fulfill({
+      json: { id: alphaId, status: "revoked" },
+    });
+  });
+  await page.goto("/nodes");
+  await page.getByRole("button", { name: "Revoke node", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText(alphaId);
+  expect(attempts).toBe(0);
+  const confirm = dialog.getByRole("button", {
+    name: "Revoke node",
+  });
+  await confirm.click();
+  await expect(dialog.getByRole("alert")).toContainText("Retry");
+  await confirm.click();
+  await expect(dialog).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Revoke node", exact: true }),
+  ).toHaveCount(0);
+  expect(attempts).toBe(2);
+});

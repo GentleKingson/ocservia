@@ -94,6 +94,13 @@ export const i18n = createI18n({
       filters: "Filters",
       clearFilters: "Clear filters",
       removeFilter: "Remove filter {filter}",
+      revokeNode: "Revoke node",
+      revocationConfirm:
+        "Revocation permanently disconnects this identity and prevents further uploads. Purge locally first if pending audit records must be uploaded. Controller audit history is retained.",
+      revocationPending:
+        "Revocation may already be committed. Retry to confirm disconnection.",
+      revocationFailed:
+        "Could not revoke the node. Check your administrator access and retry.",
       installNode: "Install node",
       installIntro:
         "Create a short-lived installation token and run the installer. The Controller supplies configuration and activates the node automatically.",

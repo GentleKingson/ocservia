@@ -125,6 +125,9 @@ func (s *Server) writeInstallationError(w http.ResponseWriter, r *http.Request, 
 	if errors.Is(err, enrollment.ErrInvalidToken) || errors.Is(err, enrollment.ErrEndpointMismatch) {
 		status, detail = http.StatusUnauthorized, "installation token is invalid, expired, or does not match this node"
 	}
+	if errors.Is(err, enrollment.ErrLiveNodeName) {
+		status, detail = http.StatusConflict, enrollment.ErrLiveNodeName.Error()
+	}
 	if errors.Is(err, enrollment.ErrInvalidRequest) {
 		status, detail = http.StatusBadRequest, "installation request is invalid"
 	}

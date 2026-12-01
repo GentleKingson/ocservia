@@ -63,7 +63,7 @@ def api(path, *args):
 def asset_files(version, directory, include_manifests=True):
     names = {'install-controller', 'install-node', 'install.env.example',
              f'controller-runtime-v{version}.tar.gz', f'controller-runtime-v{version}.tar.gz.sha256',
-             'controller-bootstrap.sh', 'managed-node-bootstrap.sh'}
+             'controller-bootstrap.sh', 'managed-node-bootstrap.sh', 'uninstall-node'}
     if include_manifests:
         names.update(MANIFEST_ASSETS)
     for arch, rpm_arch in (('amd64', 'x86_64'), ('arm64', 'aarch64')):

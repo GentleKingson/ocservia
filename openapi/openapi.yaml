@@ -368,6 +368,7 @@ paths:
           headers:
             Cache-Control: { schema: { type: string, const: no-store } }
           content: { application/json: { schema: { $ref: "#/components/schemas/NodeBootstrapConfiguration" } } }
+        "409": { $ref: "#/components/responses/Problem" }
         "415": { $ref: "#/components/responses/UnsupportedMediaType" }
         default: { $ref: "#/components/responses/Problem" }
   /node-bootstrap/attestation:
@@ -452,7 +453,7 @@ paths:
               $ref: "#/components/schemas/NodeRevocation"
       responses:
         "200":
-          description: The node is revoked.
+          description: The node is revoked and its transport connection is closed.
           content:
             application/json:
               schema:

@@ -2523,6 +2523,7 @@ export interface operations {
           "application/json": components["schemas"]["NodeBootstrapConfiguration"];
         };
       };
+      409: components["responses"]["Problem"];
       415: components["responses"]["UnsupportedMediaType"];
       default: components["responses"]["Problem"];
     };
@@ -2631,7 +2632,7 @@ export interface operations {
       };
     };
     responses: {
-      /** @description The node is revoked. */
+      /** @description The node is revoked and its transport connection is closed. */
       200: {
         headers: {
           [name: string]: unknown;

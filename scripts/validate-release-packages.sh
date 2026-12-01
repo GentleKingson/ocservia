@@ -14,7 +14,7 @@ require_asset() {
     exit 1
   }
 }
-for asset in install-controller install-node install.env.example controller-bootstrap.sh managed-node-bootstrap.sh \
+for asset in install-controller install-node uninstall-node install.env.example controller-bootstrap.sh managed-node-bootstrap.sh \
   "controller-runtime-v$VERSION.tar.gz" "controller-runtime-v$VERSION.tar.gz.sha256"; do
   require_asset "$asset"
 done
@@ -23,7 +23,7 @@ done
 # old source/asset equality gate without treating the stamped bytes as source.
 mkdir "$work/expected"
 "$ROOT/scripts/prepare-bootstrap-release-assets.sh" "$work/expected" "v$VERSION"
-for asset in install-controller install-node controller-bootstrap.sh managed-node-bootstrap.sh install.env.example; do
+for asset in install-controller install-node uninstall-node controller-bootstrap.sh managed-node-bootstrap.sh install.env.example; do
   cmp "$ASSET_DIR/$asset" "$work/expected/$asset"
 done
 cmp "$ASSET_DIR/install-controller" "$ASSET_DIR/controller-bootstrap.sh"

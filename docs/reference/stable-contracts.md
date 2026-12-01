@@ -645,6 +645,18 @@ group-readable by the Agent group). See
 [Recover an uncertain enrollment response](../operations/agent-lifecycle.md#recover-an-uncertain-enrollment-response)
 before retrying an interrupted enrollment.
 
+Within a workspace, node names are unique among non-revoked nodes. After
+revocation, a fresh installation may reuse the name but must create a new
+endpoint identity and node UUID. Old endpoints cannot re-enroll, and historical
+audit records remain bound to the original node.
+
+Local Remove preserves identity, credentials, configuration and runtime data for
+reinstallation. Local Purge is independent of Controller revocation: it stops
+audit production, bounds the existing uploader's final drain to 60 seconds, and
+requires separate authorization to discard any records without Controller
+commit acknowledgment. Controller unavailability does not prevent an explicitly
+authorized offline Purge. See [Agent lifecycle](../operations/agent-lifecycle.md#remove-a-node-package).
+
 To revoke a node from any non-revoked state, call
 `POST /api/v1/nodes/{node_id}/revocation` with an authorized session and a
 nonempty reason.

@@ -1,8 +1,18 @@
 <script setup lang="ts">
 import { useIntervalFn, useNow } from "@vueuse/core";
-import { computed, onMounted, ref, useTemplateRef, watch } from "vue";
+import {
+  computed,
+  onBeforeUnmount,
+  onMounted,
+  ref,
+  useTemplateRef,
+  watch,
+} from "vue";
 import { useI18n } from "vue-i18n";
 import { useRoute, useRouter } from "vue-router";
+import { revokeNode } from "@/api/enrollment";
+import { ResponseError } from "@/api/transport";
+import OperationDialog from "../components/common/OperationDialog.vue";
 import type { NodeObservedState } from "@/api/models";
 import type { NodeListQuery } from "@/api/nodes";
 
@@ -107,6 +117,42 @@ const trustBadge: Record<string, string> = {
 const selectionMode = ref(false);
 
 const installDialog = ref(false);
+const revocationNode = ref<NodeObservedState>();
+const revocationError = ref("");
+const revoking = ref(false);
+let revocationRequest: AbortController | undefined;
+
+function closeRevocation() {
+  revocationRequest?.abort();
+  revocationRequest = undefined;
+  revocationNode.value = undefined;
+  revocationError.value = "";
+  revoking.value = false;
+}
+onBeforeUnmount(closeRevocation);
+
+async function confirmRevocation() {
+  const node = revocationNode.value;
+  if (!node || revoking.value) return;
+  const request = new AbortController();
+  revocationRequest = request;
+  revoking.value = true;
+  revocationError.value = "";
+  try {
+    await revokeNode(node.id, "Revoke node from Nodes console", request.signal);
+    if (request.signal.aborted) return;
+    closeRevocation();
+    void fleet.rebuild();
+  } catch (error) {
+    if (request.signal.aborted) return;
+    revocationError.value =
+      error instanceof ResponseError && error.response.status === 503
+        ? "revocationPending"
+        : "revocationFailed";
+  } finally {
+    if (revocationRequest === request) revoking.value = false;
+  }
+}
 const selected = ref(new Map<string, NodeObservedState>());
 const selectedSet = computed(() => new Set(selected.value.keys()));
 const rolloutDialog =
@@ -173,6 +219,22 @@ async function handleRolloutStarted(rolloutId: string): Promise<void> {
       </template>
     </PageHeader>
     <NodeInstallDialog v-if="installDialog" @close="installDialog = false" />
+
+    <OperationDialog
+      v-if="revocationNode"
+      :title="$t('revokeNode')"
+      :subject="revocationNode.name + ' · ' + revocationNode.id"
+      :error="revocationError ? $t(revocationError) : ''"
+      @close="closeRevocation"
+      @submit="confirmRevocation"
+    >
+      <p class="text-sm">{{ $t("revocationConfirm") }}</p>
+      <template #footer>
+        <Button type="submit" variant="destructive" :disabled="revoking">
+          {{ $t("revokeNode") }}
+        </Button>
+      </template>
+    </OperationDialog>
 
     <div v-if="!fleet.initialized && fleet.unavailable && !fleet.loading">
       <DataState kind="error" :message="$t('fleetLoadFailed')" />
@@ -359,6 +421,15 @@ async function handleRolloutStarted(rolloutId: string): Promise<void> {
                     variant="outline"
                     :class="trustBadge[node.trust_status]"
                     >{{ $t(node.trust_status) }}</Badge
+                  >
+                  <Button
+                    v-if="node.trust_status !== 'revoked'"
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    class="block"
+                    @click="revocationNode = node"
+                    >{{ $t("revokeNode") }}</Button
                   >
                 </TableCell>
                 <TableCell

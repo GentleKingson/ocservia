@@ -197,21 +197,46 @@ node_bootstrap_request() {
   node_bootstrap_data request "${JOIN_STATE_DIR}" "$@" || fail 'cannot prepare bootstrap request'
   # Do not follow redirects with credentials. TLS verifies the origin encoded
   # in the token against the host trust store; no insecure fallback exists.
-  curl --fail --silent --show-error --proto '=https' --tlsv1.2 \
+  local status
+  status="$(curl --write-out '%{http_code}' --silent --show-error --proto '=https' --tlsv1.2 \
     --connect-timeout 10 --max-time 30 --max-filesize 65536 \
     --header 'Content-Type: application/json' \
     --data-binary "@${JOIN_STATE_DIR}/request.json" \
     --output "${JOIN_STATE_DIR}/response.json" \
-    "${JOIN_ORIGIN}/api/v1/node-bootstrap/${operation}" ||
+    "${JOIN_ORIGIN}/api/v1/node-bootstrap/${operation}")" ||
     fail 'Controller bootstrap request failed; preserve root bootstrap state and rerun with the same token'
+  if [[ ${operation} == config && ${status} == 409 ]]; then
+    fail 'an unrevoked node already uses this workspace name; ask the administrator to review and revoke the old node before registering a new identity'
+  fi
+  [[ ${status} == 2?? ]] || fail "Controller bootstrap request failed (HTTP ${status}); retain the original identity and token"
 }
 
 # shellcheck disable=SC2034 # Configuration outputs are consumed by the sourcing managed-node installer.
 node_bootstrap_prepare() {
   ((EUID == 0)) || fail 'token installation requires the root lifecycle'
   command -v python3 >/dev/null || fail 'Python 3 is required for bounded bootstrap JSON parsing'
+  # Serialize enrollment with uninstall before either touches identity/state.
+  exec {NODE_LIFECYCLE_FD}>/run/ocservia-agent-lifecycle.lock
+  flock -n "${NODE_LIFECYCLE_FD}" || fail 'another Agent installation or uninstall is running'
+  # A direct native transaction retains its database lock between scriptlets.
+  local rpm_lock=''
+  if command -v rpm >/dev/null; then rpm_lock="$(rpm --eval '%{_rpmlock_path}')"; fi
+  python3 - "${rpm_lock}" <<'PYLOCK' || fail 'native package transaction in progress'
+import fcntl
+import os
+import sys
+for path in ('/var/lib/dpkg/lock', '/var/lib/dpkg/lock-frontend', sys.argv[1]):
+    if os.path.isfile(path):
+        with open(path, 'r+b') as lock:
+            fcntl.lockf(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+PYLOCK
+  node_install_guard 1 || fail 'Agent install preflight failed'
   JOIN_STATE_DIR="/var/lib/ocservia-bootstrap"
   command -v flock >/dev/null || fail 'flock is required to serialize installation recovery'
+  if [[ -f "${AGENT_ENV_FILE}" && ! -s "${JOIN_STATE_DIR}/token" ]] &&
+      is_final_node_id "$(read_env_assignment "${AGENT_ENV_FILE}" NODE_ID)"; then
+    fail 'registered identity retained but original bootstrap credential is missing; restore it for managed enrollment recovery; a new token cannot adopt this node'
+  fi
   node_bootstrap_data state "${JOIN_STATE_DIR}" || fail 'unsafe bootstrap state directory'
   exec {JOIN_LOCK_FD}>"${JOIN_STATE_DIR}/lock"
   flock -n "${JOIN_LOCK_FD}" || fail 'another installation is already using this bootstrap state'

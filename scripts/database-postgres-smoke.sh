@@ -58,6 +58,11 @@ export OCSERV_TEST_OWNER_DATABASE_URL="postgres://ocservia_owner:test-owner-only
 export OCSERV_TEST_DATABASE_URL="postgres://ocservia_app:test-runtime-only@127.0.0.1:${port}/ocservia?sslmode=disable"
 export OCSERV_TEST_INITIALIZATION_DATABASE_URL="postgres://ocservia_owner:test-owner-only@127.0.0.1:${port}/initialization_smoke?sslmode=disable&pool_max_conns=1"
 
+if [[ -n ${OCSERV_TEST_NATIVE_CONTAINER:-} ]]; then
+  (cd "${ROOT}/control-plane" && go test -tags integration -count=1 ./internal/enrollment -run '^TestEnrollmentBackendIntegration$')
+  exit
+fi
+
 (cd "${ROOT}/control-plane" && go test -tags=integration -count=1 -p 1 \
   ./migrations ./internal/database/connection ./internal/platform/app \
   -run '^(TestDatabaseInitializationSmoke|TestControllerLockSessionLoss|TestDatabaseCoreSmoke)$')

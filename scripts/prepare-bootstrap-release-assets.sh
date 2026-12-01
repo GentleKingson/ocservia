@@ -34,6 +34,7 @@ copy_asset() {
 
 copy_asset "${ROOT}/deploy/production/controller-bootstrap.sh" "controller-bootstrap.sh"
 copy_asset "${ROOT}/deploy/managed-node/install.sh" "managed-node-bootstrap.sh"
+copy_asset "${ROOT}/deploy/managed-node/uninstall.py" "uninstall-node"
 
 # Embed shared helpers so each Stage-1 remains a standalone Release asset.
 for asset in controller-bootstrap.sh managed-node-bootstrap.sh; do
@@ -42,7 +43,7 @@ from pathlib import Path
 import sys
 p, root = Path(sys.argv[1]), Path(sys.argv[2])
 s = p.read_text()
-for helper in ('host-platform', 'install-env', 'controller-runtime', 'node-bootstrap'):
+for helper in ('host-platform', 'install-env', 'controller-runtime', 'node-bootstrap', 'node-install-guard'):
     marker = f'source "${{SCRIPT_LIB}}/{helper}.sh" # release-embed'
     s = s.replace(marker, (root / f'deploy/lib/{helper}.sh').read_text())
 if '# release-embed' in s:

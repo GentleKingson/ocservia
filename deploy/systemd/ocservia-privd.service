@@ -15,6 +15,8 @@ Restart=on-failure
 RestartSec=5s
 RuntimeDirectory=ocserv-platform
 RuntimeDirectoryMode=0750
+# Other platform services may own sockets in this directory.
+RuntimeDirectoryPreserve=yes
 StateDirectory=ocservia-privd
 StateDirectoryMode=0700
 NoNewPrivileges=yes

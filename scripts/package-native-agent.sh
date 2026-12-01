@@ -33,9 +33,27 @@ fi
 
 mkdir -p -- "${OUTPUT_DIR}"
 OUTPUT_DIR="$(cd "${OUTPUT_DIR}" && pwd)"
-config="$(mktemp)"
-trap 'rm -f -- "${config}"' EXIT
+work="$(mktemp -d)"
+config="${work}/nfpm.yaml"
+trap 'rm -rf -- "${work}"' EXIT
+{
+  echo '#!/bin/sh'
+  echo 'set -eu'
+  cat "${ROOT}/deploy/lib/node-install-guard.sh"
+  cat <<'PREINSTALL'
+if [ "${OCSERVIA_LIFECYCLE_CHILD:-}" != 1 ]; then
+  umask 077
+  exec 9>>/run/ocservia-agent-lifecycle.lock
+  flock -n 9 || { echo 'Agent lifecycle operation in progress' >&2; exit 1; }
+fi
+node_install_guard "${OCSERVIA_LIFECYCLE_CHILD:-0}"
+PREINSTALL
+} >"${work}/preinstall.sh"
+# dpkg --configure can resume independently of preinst after a failed unpack.
+cat "${work}/preinstall.sh" "${ROOT}/deploy/package/postinstall.sh" >"${work}/postinstall.sh"
+chmod 0755 "${work}/preinstall.sh" "${work}/postinstall.sh"
 sed -e "s/@VERSION@/${VERSION}/g" -e "s/@ARCH@/${PACKAGE_ARCH}/g" \
+  -e "s|@PREINSTALL@|${work}/preinstall.sh|g" -e "s|@POSTINSTALL@|${work}/postinstall.sh|g" \
   "${ROOT}/deploy/package/nfpm.yaml" >"${config}"
 cd "${ROOT}"
 for binary in ocservia-agent ocservia-privd ocservia-upgrader; do
