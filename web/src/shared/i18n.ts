@@ -150,7 +150,11 @@ export const i18n = createI18n({
       telemetryBucketRange: "Rollups are selected by bucket start time.",
       telemetryAuto: "Auto ({resolution})",
       telemetryRecommended:
-        "Recommended: {resolution}, based on the selected range and the 2,000-point limit (raw cadence: 30 s).",
+        "Recommended: {resolution}, based on the range start, duration, retention and the 2,000-point limit (raw cadence: 30 s).",
+      telemetryRetentionExceeded:
+        "The range starts outside the available retention (raw: 14 days, 5m: 90 days, 1h: 13 months). No resolution can cover the full range; only retained data can be returned.",
+      telemetryRangeTooLarge:
+        "Even 1h resolution exceeds 2,000 points. Narrow the range to retrieve full coverage; older points may be truncated.",
       telemetryCoverage:
         "Returned sample / bucket timestamps: {from} – {until} · {count} points.",
       telemetryNotLimited: "Below the point limit; gaps may still exist.",

@@ -27,19 +27,65 @@ const before = ref("");
 const fixed = shallowRef<{ since: string; until: string }>();
 const invalidRange = ref(false);
 const ranges = [10, 60, 360, 1440, 7200, 10080, 43200];
-const recommendedResolution = computed<Resolution>(() => {
-  const span =
-    minutes.value === 0
-      ? fixed.value
-        ? Date.parse(fixed.value.until) - Date.parse(fixed.value.since)
-        : 0
-      : minutes.value * 60_000;
-  // Raw samples arrive every 30 seconds. Count intersecting rollup buckets
-  // conservatively so an unaligned range does not exceed the 2,000-point cap.
-  if (Math.ceil(span / 30_000) <= 2000) return "raw";
-  if (Math.ceil(span / 300_000) + 1 <= 2000) return "5m";
-  return "1h";
+const queryNow = ref(Date.now());
+const queryRange = computed(() =>
+  minutes.value === 0
+    ? fixed.value
+    : {
+        since: new Date(queryNow.value - minutes.value * 60_000).toISOString(),
+        until: new Date(queryNow.value).toISOString(),
+      },
+);
+const recommendation = computed(() => {
+  const range = queryRange.value;
+  if (!range) return { resolution: "raw" as Resolution };
+  const start = Date.parse(range.since);
+  const end = Date.parse(range.until);
+  const span = end - start;
+  // Match calendar-month retention, clamping month-end like PostgreSQL.
+  const oldest = new Date(queryNow.value);
+  const day = oldest.getUTCDate();
+  oldest.setUTCDate(1);
+  oldest.setUTCMonth(oldest.getUTCMonth() - 13);
+  const lastDay = new Date(
+    Date.UTC(oldest.getUTCFullYear(), oldest.getUTCMonth() + 1, 0),
+  ).getUTCDate();
+  oldest.setUTCDate(Math.min(day, lastDay));
+  const candidates: {
+    resolution: Resolution;
+    cutoff: number;
+    interval: number;
+  }[] = [
+    {
+      resolution: "raw",
+      cutoff: queryNow.value - 14 * 86_400_000,
+      interval: 30_000,
+    },
+    {
+      resolution: "5m",
+      cutoff: queryNow.value - 90 * 86_400_000,
+      interval: 300_000,
+    },
+    { resolution: "1h", cutoff: oldest.getTime(), interval: 3_600_000 },
+  ];
+  for (const candidate of candidates) {
+    const points =
+      candidate.resolution === "raw"
+        ? Math.ceil(span / candidate.interval)
+        : Math.ceil(end / candidate.interval) -
+          Math.ceil(start / candidate.interval);
+    if (start >= candidate.cutoff && points <= 2000)
+      return { resolution: candidate.resolution };
+  }
+  return {
+    resolution: "1h" as Resolution,
+    warning:
+      start < oldest.getTime()
+        ? "telemetryRetentionExceeded"
+        : "telemetryRangeTooLarge",
+  };
 });
+const recommendedResolution = computed(() => recommendation.value.resolution);
 const resolution = computed(() =>
   selectedResolution.value === "auto"
     ? recommendedResolution.value
@@ -70,14 +116,8 @@ function setMetric(value: unknown): void {
 
 const reads = createReadRequest();
 async function readHistory() {
-  const now = Date.now();
-  const range =
-    minutes.value === 0
-      ? fixed.value
-      : {
-          since: new Date(now - minutes.value * 60_000).toISOString(),
-          until: new Date(now).toISOString(),
-        };
+  queryNow.value = Date.now();
+  const range = queryRange.value;
   if (!range) return;
   const request = reads.begin();
   try {
@@ -295,8 +335,18 @@ const formatTrend = (value: number) =>
         {{ $t("telemetryInvalidRange") }}
       </p>
     </form>
-    <p class="text-muted-foreground mb-2 text-xs">
+    <p
+      v-if="!recommendation.warning"
+      class="text-muted-foreground mb-2 text-xs"
+    >
       {{ $t("telemetryRecommended", { resolution: recommendedResolution }) }}
+    </p>
+    <p
+      v-if="recommendation.warning"
+      role="status"
+      class="text-destructive mb-2 text-xs"
+    >
+      {{ $t(recommendation.warning) }}
     </p>
     <p
       v-if="samples.length"

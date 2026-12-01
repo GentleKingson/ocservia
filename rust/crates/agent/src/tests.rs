@@ -283,37 +283,30 @@ fn privd_error_receipt_and_unexpected_result_classification() {
 }
 
 #[tokio::test]
-async fn snapshot_rejects_collection_failure_and_preserves_permission_denial() {
+async fn snapshot_distinguishes_optional_failures_and_preserves_fatal_errors() {
     use ocservia_agent::PrivdClient;
-    use ocservia_agent_protocol::{PrivdError, PrivdRequest, read_frame, write_frame};
+    use ocservia_agent_protocol::{PrivdRequest, read_frame, write_frame};
     use std::{io, time::Duration};
     use tokio::net::UnixListener;
 
     let dir = PrivateTempDir::new("snapshot-errors");
     let path = dir.join("privd.sock");
     let listener = UnixListener::bind(&path).expect("listen");
-    let denied = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let server_denied = denied.clone();
+    let mode = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0));
+    let server_mode = mode.clone();
     let server = tokio::spawn(async move {
         let mut calls = tokio::task::JoinSet::new();
         loop {
             let (mut stream, _) = listener.accept().await.expect("accept");
-            let denied = server_denied.load(std::sync::atomic::Ordering::SeqCst);
+            let mode = server_mode.load(std::sync::atomic::Ordering::SeqCst);
             calls.spawn(async move {
                 let Ok(request) = read_frame::<PrivdRequest, _>(&mut stream).await else {
                     return;
                 };
+                let result = snapshot_test_result(request.operation.as_ref(), mode);
                 let response = PrivdResponse {
                     request_id: request.request_id,
-                    result: Some(privd_response::Result::Error(PrivdError {
-                        kind: if denied {
-                            ErrorKind::PermissionDenied
-                        } else {
-                            ErrorKind::Unavailable
-                        }
-                        .into(),
-                        detail: "collection refused".into(),
-                    })),
+                    result: Some(result),
                     ..Default::default()
                 };
                 let _ = write_frame(&mut stream, &response).await;
@@ -321,23 +314,43 @@ async fn snapshot_rejects_collection_failure_and_preserves_permission_denial() {
         }
     });
     let client = PrivdClient::new(path, Duration::from_secs(1)).expect("client");
-    assert_eq!(
-        client
-            .snapshot()
-            .await
-            .expect_err("incomplete snapshot")
-            .kind(),
-        io::ErrorKind::Other
-    );
-    denied.store(true, std::sync::atomic::Ordering::SeqCst);
-    assert_eq!(
-        client
-            .snapshot()
-            .await
-            .expect_err("authorization refusal")
-            .kind(),
-        io::ErrorKind::PermissionDenied
-    );
+    assert_eq!(client.snapshot().await.expect("optional failures").len(), 3);
+    for (value, kind) in [
+        (1, io::ErrorKind::Other),
+        (2, io::ErrorKind::PermissionDenied),
+        (3, io::ErrorKind::InvalidData),
+    ] {
+        mode.store(value, std::sync::atomic::Ordering::SeqCst);
+        let error = client.snapshot().await.unwrap_err();
+        assert_eq!(error.kind(), kind);
+    }
     server.abort();
     let _ = server.await;
+}
+
+fn snapshot_test_result(
+    operation: Option<&ocservia_agent_protocol::privd_request::Operation>,
+    mode: u8,
+) -> privd_response::Result {
+    use ocservia_agent_protocol::privd_request::Operation;
+    use ocservia_agent_protocol::{
+        IpBanList, PrivdError, ServiceStatus, SessionList, UserGroupList,
+    };
+    use privd_response::Result as Response;
+    let error = Response::Error(PrivdError {
+        kind: match mode {
+            2 => ErrorKind::PermissionDenied,
+            _ => ErrorKind::Unavailable,
+        }
+        .into(),
+        detail: "collection refused".into(),
+    });
+    match (mode, operation) {
+        (1, _) => error,
+        (_, Some(Operation::SessionList(_))) => Response::SessionList(SessionList::default()),
+        (_, Some(Operation::IpBanList(_))) => Response::IpBanList(IpBanList::default()),
+        (_, Some(Operation::UserGroupList(_))) => Response::UserGroupList(UserGroupList::default()),
+        (3, _) => Response::ServiceStatus(ServiceStatus::default()),
+        _ => error,
+    }
 }
