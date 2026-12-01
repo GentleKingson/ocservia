@@ -34,6 +34,7 @@ copy_asset() {
 
 copy_asset "${ROOT}/deploy/production/controller-bootstrap.sh" "controller-bootstrap.sh"
 copy_asset "${ROOT}/deploy/managed-node/install.sh" "managed-node-bootstrap.sh"
+copy_asset "${ROOT}/deploy/managed-node/uninstall.py" "uninstall-node"
 
 # Embed shared helpers so each Stage-1 remains a standalone Release asset.
 for asset in controller-bootstrap.sh managed-node-bootstrap.sh; do

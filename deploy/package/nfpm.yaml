@@ -17,6 +17,10 @@ depends:
   - python3
   - util-linux
 contents:
+  - src: deploy/managed-node/uninstall.py
+    dst: /usr/sbin/ocservia-agent-uninstall
+    file_info:
+      mode: 0755
   - src: rust/target/release/ocservia-agent
     dst: /usr/libexec/ocservia/ocservia-agent
     file_info:
@@ -68,4 +72,4 @@ contents:
 scripts:
   postinstall: deploy/package/postinstall.sh
   preremove: deploy/package/preremove.sh
-  postremove: deploy/package/postremove.sh
+  postremove: "@POSTREMOVE@"

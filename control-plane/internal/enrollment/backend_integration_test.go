@@ -107,8 +107,13 @@ func TestEnrollmentBackendIntegration(t *testing.T) {
 	}
 
 	checkSessionAuthorization(t, s, node, endpoint, req)
+	checkRetirementAndReenrollment(t, s, workspace, node, endpoint)
+}
 
-	requester, session := testfixture.InsertWorkspaceAdminSession(t, ctx, runtime, workspace, "revoke")
+func checkRetirementAndReenrollment(t *testing.T, s *Service, workspace, node uuid.UUID, endpoint []byte) {
+	t.Helper()
+	ctx := context.Background()
+	requester, session := testfixture.InsertWorkspaceAdminSession(t, ctx, s.backend.(*postgres.Backend).Pool(), workspace, "revoke")
 	revocation := Revocation{NodeID: node, ActorID: requester.String(), IdentityID: requester, SessionID: session, Reason: "revoke", RequestID: uuid.NewString()}
 	if _, err := s.Revoke(ctx, revocation); err != nil {
 		t.Fatalf("revoke: %v", err)
@@ -120,6 +125,14 @@ func TestEnrollmentBackendIntegration(t *testing.T) {
 	}
 	if permitted, err := s.CheckEndpoint(ctx, &transportv1.CheckEndpointRequest{EndpointId: endpoint, Alpn: "ocserv-platform/agent/1"}); err != nil || permitted {
 		t.Fatalf("revoked endpoint permitted: %v %v", permitted, err)
+	}
+	_, err := s.Revoke(ctx, revocation)
+	testutil.NoError(t, err)
+	_, request := testEndpointAndRequest(t, s, workspace, 102)
+	response, err := s.Enroll(ctx, request)
+	testutil.NoError(t, err)
+	if response.Result != agentv1.HandshakeResult_HANDSHAKE_RESULT_ACCEPTED || bytes.Equal(response.NodeId, node[:]) {
+		t.Fatal("fresh installation must create a new accepted binding after retirement")
 	}
 }
 

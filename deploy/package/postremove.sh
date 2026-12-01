@@ -1,5 +1,6 @@
 #!/bin/sh
 set -eu
-if [ -d /run/systemd/system ]; then
-  systemctl daemon-reload
-fi
+# package-native-agent.sh embeds the same CLI for Remove-then-Purge retries.
+exec python3 - --package-postremove "$@" <<'OCSERVIA_UNINSTALL_PY'
+# Embedded implementation
+OCSERVIA_UNINSTALL_PY

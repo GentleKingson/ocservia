@@ -1,9 +1,8 @@
 #!/bin/sh
 set -eu
+# Upgrades (Debian upgrade / RPM remaining instance count) keep all state.
 case "${1:-}" in
   remove|0)
-    if [ -d /run/systemd/system ]; then
-      systemctl disable --now ocservia-agent.service ocservia-privd.service ocservia-network-audit.service
-    fi
+    /usr/sbin/ocservia-agent-uninstall --package-preremove "$1"
     ;;
 esac

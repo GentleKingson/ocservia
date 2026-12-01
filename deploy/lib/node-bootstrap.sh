@@ -210,6 +210,10 @@ node_bootstrap_request() {
 node_bootstrap_prepare() {
   ((EUID == 0)) || fail 'token installation requires the root lifecycle'
   command -v python3 >/dev/null || fail 'Python 3 is required for bounded bootstrap JSON parsing'
+  # Serialize enrollment with retirement before either touches identity/state.
+  exec {NODE_LIFECYCLE_FD}>/run/ocservia-agent-lifecycle.lock
+  flock -n "${NODE_LIFECYCLE_FD}" || fail 'another Agent installation or uninstall is running'
+  [[ ! -e /var/lib/ocservia-agent-retirement.json ]] || fail 'Agent retirement is pending; finish Purge before enrolling again'
   JOIN_STATE_DIR="/var/lib/ocservia-bootstrap"
   command -v flock >/dev/null || fail 'flock is required to serialize installation recovery'
   node_bootstrap_data state "${JOIN_STATE_DIR}" || fail 'unsafe bootstrap state directory'

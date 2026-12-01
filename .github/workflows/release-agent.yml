@@ -61,6 +61,11 @@ jobs:
         run: |
           bash scripts/build-agent-binaries.sh
           bash scripts/package-native-agent.sh
+      - name: Check native package removal and new enrollment identity
+        run: |
+          for package in "$RUNNER_TEMP/packages/"*.deb "$RUNNER_TEMP/packages/"*.rpm; do
+            scripts/agent-package-lifecycle-smoke.sh "$package"
+          done
       - name: Prune stale Rocky Agent cache directories (main only)
         if: ${{ success() && github.ref == 'refs/heads/main' && steps.agent-target-cache.outputs.cache-hit != 'true' }}
         run: |

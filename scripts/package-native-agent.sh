@@ -33,9 +33,16 @@ fi
 
 mkdir -p -- "${OUTPUT_DIR}"
 OUTPUT_DIR="$(cd "${OUTPUT_DIR}" && pwd)"
-config="$(mktemp)"
-trap 'rm -f -- "${config}"' EXIT
+work="$(mktemp -d)"
+config="${work}/nfpm.yaml"
+trap 'rm -rf -- "${work}"' EXIT
+# postrm must work after Remove has deleted the installed CLI. Embed the same
+# implementation in the package-owned maintainer script, not a second cleaner.
+sed "/^# Embedded implementation$/r ${ROOT}/deploy/managed-node/uninstall.py" \
+  "${ROOT}/deploy/package/postremove.sh" >"${work}/postremove.sh"
+chmod 0755 "${work}/postremove.sh"
 sed -e "s/@VERSION@/${VERSION}/g" -e "s/@ARCH@/${PACKAGE_ARCH}/g" \
+  -e "s|@POSTREMOVE@|${work}/postremove.sh|g" \
   "${ROOT}/deploy/package/nfpm.yaml" >"${config}"
 cd "${ROOT}"
 for binary in ocservia-agent ocservia-privd ocservia-upgrader; do
