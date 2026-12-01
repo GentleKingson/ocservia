@@ -989,7 +989,11 @@ required metric name, a resolution of `raw`, `5m` (default), or `1h`, and RFC
 3339 bounds `since` (inclusive) and `until` (exclusive). The default range is
 the 24 hours ending now, or ending at `until` if specified. Ranges are limited
 to 366 days. Rollups are selected by bucket start. The resource returns the
-latest 2,000 points in the range, ordered from oldest to newest.
+latest 2,000 points in the range, ordered from oldest to newest. The Web console
+selects an automatic resolution from the range and this limit (assuming a
+30-second raw cadence), while retaining manual resolution selection. It shows
+returned sample or bucket timestamps and warns at the cap; exactly 2,000 points
+cannot distinguish a full result from truncation without additional API metadata.
 
 The SSE stream is only an invalidation signal, so clients fetch authoritative
 state via REST after connecting or reconnecting. A reconnecting client may
@@ -1018,7 +1022,7 @@ the old quota path. It does not rewrite VPN session history or usage totals.
 Unknown rows omit `start_estimated` and must not be used to calculate connection
 duration. Audit filtering and pagination still use the stored start timestamp.
 
-Results are newest first. The API defaults to 100 rows. Set `page_size` from 1 to 200 and pass `next_cursor` as `cursor` with the same filters for the next page. The Web console lets operators pick a workspace node and exports JSON by reading all pages for the submitted filters, not only the visible rows. The export follows the live query; it does not lock a point-in-time snapshot. Byte counters are decimal strings to preserve precision. Maintenance removes expired records in bounded batches. Management events use their own hash chain, verification endpoint and compaction policy.
+Results are newest first. The API defaults to 100 rows. Set `page_size` from 1 to 200 and pass `next_cursor` as `cursor` with the same filters for the next page. The Web console searches workspace nodes by name or ID using the paginated Nodes API and retains the selected node across searches. JSON export reads cursor pages for the submitted filters, not only the visible rows, with progress and cancellation. Exports are limited to 10,000 records and 16 MiB of JSON; exceeding either limit produces an explicit error and no file, never a partial download. The export follows the live query; it does not lock a point-in-time snapshot. Byte counters are decimal strings to preserve precision. Maintenance removes expired records in bounded batches. Management events use their own hash chain, verification endpoint and compaction policy.
 
 ### Telemetry upgrade and recovery
 

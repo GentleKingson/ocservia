@@ -254,7 +254,7 @@ impl PrivdClient {
     ///
     /// # Errors
     ///
-    /// Returns the first transport error.
+    /// Returns a transport, validation, or collection error; never a partial snapshot.
     pub async fn snapshot(&self) -> Result<Vec<PrivdResponse>, io::Error> {
         let operations = [
             privd_request::Operation::ServiceStatus(ReadRequest {}),
@@ -279,7 +279,26 @@ impl PrivdClient {
             });
         }
         while let Some(result) = tasks.join_next().await {
-            responses.push(result.map_err(|_| io::Error::other("read task failed"))??);
+            let response = result.map_err(|_| io::Error::other("read task failed"))??;
+            if let Some(privd_response::Result::Error(error)) = &response.result {
+                let kind = match ocservia_agent_protocol::ErrorKind::try_from(error.kind) {
+                    Ok(ocservia_agent_protocol::ErrorKind::PermissionDenied) => {
+                        io::ErrorKind::PermissionDenied
+                    }
+                    Ok(ocservia_agent_protocol::ErrorKind::InvalidRequest) | Err(_) => {
+                        io::ErrorKind::InvalidData
+                    }
+                    _ => io::ErrorKind::Other,
+                };
+                return Err(io::Error::new(kind, error.detail.clone()));
+            }
+            if response.result.is_none() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "privd snapshot response missing",
+                ));
+            }
+            responses.push(response);
         }
         Ok(responses)
     }

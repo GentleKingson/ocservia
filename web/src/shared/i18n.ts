@@ -16,6 +16,10 @@ export const i18n = createI18n({
       vpnAuditBefore: "Before",
       vpnAuditExport: "Export all matching records",
       vpnAuditExporting: "Exporting…",
+      vpnAuditNodeSearch: "Search nodes by name or ID",
+      vpnAuditExportProgress: "Exported {count} records so far…",
+      vpnAuditExportLimit:
+        "Export exceeds 10,000 records or 16 MiB. Narrow the filters and retry. No file was downloaded.",
       vpnAuditExportFailed: "Export failed. No file was downloaded.",
       vpnAuditAllNodes: "All nodes",
       vpnAuditMoreNodes: "Load more nodes",
@@ -35,7 +39,7 @@ export const i18n = createI18n({
       vpnAuditFilter_network: "Filters the flow end event, not flow start.",
       vpnAuditFilter_sessions: "Filters the connect or disconnect event time.",
       vpnAuditExportHelp:
-        "Export uses the last submitted filters, including records not loaded in the table.",
+        "Export uses the last submitted filters, including records not loaded in the table. Limited to 10,000 records and 16 MiB; exceeding either limit cancels the entire export.",
       vpnAuditObserved: "Observed (UTC)",
       vpnAuditAbsent: "First absent (UTC)",
       vpnAuditDestination: "Destination / protocol",
@@ -144,8 +148,14 @@ export const i18n = createI18n({
       telemetryInvalidRange:
         "From must be before Before by no more than 366 days.",
       telemetryBucketRange: "Rollups are selected by bucket start time.",
+      telemetryAuto: "Auto ({resolution})",
+      telemetryRecommended:
+        "Recommended: {resolution}, based on the selected range and the 2,000-point limit (raw cadence: 30 s).",
+      telemetryCoverage:
+        "Returned sample / bucket timestamps: {from} – {until} · {count} points.",
+      telemetryNotLimited: "Below the point limit; gaps may still exist.",
       telemetryPointLimit:
-        "Showing up to the newest 2,000 points in this range.",
+        "Reached the 2,000-point limit; older points may be truncated. Choose a coarser resolution or narrower range.",
       telemetryUpdatedAt: "Last updated: {time}",
       telemetryRefreshFailed:
         "Refresh failed. Showing the last loaded samples.",

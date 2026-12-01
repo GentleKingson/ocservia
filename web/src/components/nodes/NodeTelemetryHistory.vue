@@ -19,21 +19,31 @@ import { createForegroundRefresh } from "@/shared/foreground-refresh";
 import { createReadRequest } from "@/shared/read-request";
 
 const props = defineProps<{ nodeId: string }>();
-const resolution = ref<Schemas["TelemetryPointPage"]["resolution"]>("raw");
+type Resolution = Schemas["TelemetryPointPage"]["resolution"];
+const selectedResolution = ref<Resolution | "auto">("auto");
 const minutes = ref(10);
 const from = ref("");
 const before = ref("");
 const fixed = shallowRef<{ since: string; until: string }>();
 const invalidRange = ref(false);
-const ranges: Record<typeof resolution.value, [number, ...number[]]> = {
-  raw: [10, 60, 360],
-  "5m": [60, 1440, 7200],
-  "1h": [1440, 10080, 43200],
-};
-const windowMinutes = computed(() =>
-  minutes.value === 0 || ranges[resolution.value].includes(minutes.value)
-    ? minutes.value
-    : ranges[resolution.value][0],
+const ranges = [10, 60, 360, 1440, 7200, 10080, 43200];
+const recommendedResolution = computed<Resolution>(() => {
+  const span =
+    minutes.value === 0
+      ? fixed.value
+        ? Date.parse(fixed.value.until) - Date.parse(fixed.value.since)
+        : 0
+      : minutes.value * 60_000;
+  // Raw samples arrive every 30 seconds. Count intersecting rollup buckets
+  // conservatively so an unaligned range does not exceed the 2,000-point cap.
+  if (Math.ceil(span / 30_000) <= 2000) return "raw";
+  if (Math.ceil(span / 300_000) + 1 <= 2000) return "5m";
+  return "1h";
+});
+const resolution = computed(() =>
+  selectedResolution.value === "auto"
+    ? recommendedResolution.value
+    : selectedResolution.value,
 );
 const metrics = [
   "cpu_usage_ratio",
@@ -62,10 +72,10 @@ const reads = createReadRequest();
 async function readHistory() {
   const now = Date.now();
   const range =
-    windowMinutes.value === 0
+    minutes.value === 0
       ? fixed.value
       : {
-          since: new Date(now - windowMinutes.value * 60_000).toISOString(),
+          since: new Date(now - minutes.value * 60_000).toISOString(),
           until: new Date(now).toISOString(),
         };
   if (!range) return;
@@ -90,22 +100,19 @@ async function readHistory() {
   }
 }
 const refresh = createForegroundRefresh(readHistory, 30_000, reads.cancel);
-watch(
-  [open, () => props.nodeId, metric, resolution, windowMinutes, fixed],
-  () => {
-    reads.cancel();
-    samples.value = [];
-    updatedAt.value = undefined;
-    failed.value = false;
-    if (open.value && windowMinutes.value !== 0) {
-      refresh.start(false);
-      refresh.request();
-    } else {
-      refresh.stop();
-      if (open.value && fixed.value) void readHistory();
-    }
-  },
-);
+watch([open, () => props.nodeId, metric, resolution, minutes, fixed], () => {
+  reads.cancel();
+  samples.value = [];
+  updatedAt.value = undefined;
+  failed.value = false;
+  if (open.value && minutes.value !== 0) {
+    refresh.start(false);
+    refresh.request();
+  } else {
+    refresh.stop();
+    if (open.value && fixed.value) void readHistory();
+  }
+});
 onBeforeUnmount(() => {
   refresh.stop();
   reads.cancel();
@@ -239,8 +246,11 @@ const formatTrend = (value: number) =>
       </label>
       <label
         >{{ $t("telemetryResolution")
-        }}<NativeSelect v-model="resolution"
-          ><option v-for="(_, r) in ranges" :key="r" :value="r">
+        }}<NativeSelect v-model="selectedResolution"
+          ><option value="auto">
+            {{ $t("telemetryAuto", { resolution: recommendedResolution }) }}
+          </option>
+          <option v-for="r in ['raw', '5m', '1h']" :key="r" :value="r">
             {{ r === "raw" ? $t("telemetryRaw") : r }}
           </option></NativeSelect
         ></label
@@ -248,9 +258,9 @@ const formatTrend = (value: number) =>
       <label
         >{{ $t("telemetryRange")
         }}<NativeSelect
-          :model-value="windowMinutes"
+          :model-value="minutes"
           @update:model-value="minutes = Number($event)"
-          ><option v-for="m in ranges[resolution]" :key="m" :value="m">
+          ><option v-for="m in ranges" :key="m" :value="m">
             {{
               m < 60
                 ? $t("telemetryRangeMinutes", { n: m })
@@ -266,7 +276,7 @@ const formatTrend = (value: number) =>
       >
     </div>
     <form
-      v-if="windowMinutes === 0"
+      v-if="minutes === 0"
       class="mb-3 flex flex-wrap items-end gap-3"
       @submit.prevent="applyRange"
     >
@@ -285,14 +295,31 @@ const formatTrend = (value: number) =>
         {{ $t("telemetryInvalidRange") }}
       </p>
     </form>
-    <p v-if="resolution !== 'raw'" class="text-muted-foreground mb-2 text-xs">
-      {{ $t("telemetryBucketRange") }}
+    <p class="text-muted-foreground mb-2 text-xs">
+      {{ $t("telemetryRecommended", { resolution: recommendedResolution }) }}
     </p>
     <p
-      v-if="samples.length === 2000"
+      v-if="samples.length"
       class="text-muted-foreground mb-2 text-xs"
+      role="status"
     >
-      {{ $t("telemetryPointLimit") }}
+      {{
+        $t("telemetryCoverage", {
+          from: formatTimestamp(samples[0]?.at),
+          until: formatTimestamp(samples.at(-1)?.at),
+          count: samples.length,
+        })
+      }}
+      {{
+        $t(
+          samples.length === 2000
+            ? "telemetryPointLimit"
+            : "telemetryNotLimited",
+        )
+      }}
+    </p>
+    <p v-if="resolution !== 'raw'" class="text-muted-foreground mb-2 text-xs">
+      {{ $t("telemetryBucketRange") }}
     </p>
     <p
       v-if="updatedAt"
@@ -305,9 +332,7 @@ const formatTrend = (value: number) =>
       {{ $t(updatedAt ? "telemetryRefreshFailed" : "unavailable") }}
     </p>
     <p
-      v-else-if="
-        (windowMinutes !== 0 || fixed) && (!updatedAt || !samples.length)
-      "
+      v-else-if="(minutes !== 0 || fixed) && (!updatedAt || !samples.length)"
       role="status"
     >
       {{ $t(updatedAt ? "telemetryEmpty" : "loading") }}

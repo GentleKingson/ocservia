@@ -281,3 +281,63 @@ fn privd_error_receipt_and_unexpected_result_classification() {
     };
     assert!(response_proof(&response).is_none());
 }
+
+#[tokio::test]
+async fn snapshot_rejects_collection_failure_and_preserves_permission_denial() {
+    use ocservia_agent::PrivdClient;
+    use ocservia_agent_protocol::{PrivdError, PrivdRequest, read_frame, write_frame};
+    use std::{io, time::Duration};
+    use tokio::net::UnixListener;
+
+    let dir = PrivateTempDir::new("snapshot-errors");
+    let path = dir.join("privd.sock");
+    let listener = UnixListener::bind(&path).expect("listen");
+    let denied = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let server_denied = denied.clone();
+    let server = tokio::spawn(async move {
+        let mut calls = tokio::task::JoinSet::new();
+        loop {
+            let (mut stream, _) = listener.accept().await.expect("accept");
+            let denied = server_denied.load(std::sync::atomic::Ordering::SeqCst);
+            calls.spawn(async move {
+                let Ok(request) = read_frame::<PrivdRequest, _>(&mut stream).await else {
+                    return;
+                };
+                let response = PrivdResponse {
+                    request_id: request.request_id,
+                    result: Some(privd_response::Result::Error(PrivdError {
+                        kind: if denied {
+                            ErrorKind::PermissionDenied
+                        } else {
+                            ErrorKind::Unavailable
+                        }
+                        .into(),
+                        detail: "collection refused".into(),
+                    })),
+                    ..Default::default()
+                };
+                let _ = write_frame(&mut stream, &response).await;
+            });
+        }
+    });
+    let client = PrivdClient::new(path, Duration::from_secs(1)).expect("client");
+    assert_eq!(
+        client
+            .snapshot()
+            .await
+            .expect_err("incomplete snapshot")
+            .kind(),
+        io::ErrorKind::Other
+    );
+    denied.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(
+        client
+            .snapshot()
+            .await
+            .expect_err("authorization refusal")
+            .kind(),
+        io::ErrorKind::PermissionDenied
+    );
+    server.abort();
+    let _ = server.await;
+}

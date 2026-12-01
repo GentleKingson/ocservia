@@ -268,6 +268,12 @@ and checks readiness with the Controller. Missing or substituted enrolled
 material fails closed. After an upgrade or rollback, do not run an older
 release installer; a package-version mismatch stops before enrollment.
 
+Recoverable telemetry collection or snapshot-construction failures skip that
+cycle and are logged. Collection runs alongside command reception; subsequent
+cycles retry without replacing the control connection or publishing an incomplete
+snapshot. Privd authorization/protocol validation and journal failures still fail
+the session. Failed snapshots do not advance the session observation cache.
+
 ### VPN audit collection
 
 The Agent reports occtl session observations on its normal heartbeat. For login and logout events, the managed complete configuration sets the two ocserv hooks when applied with the packaged wrapper installed. A package upgrade leaves an existing ocserv configuration in place. For an externally maintained configuration, add these directives or call the wrapper from your existing scripts. Keep their admission logic intact. Apply the change through your usual ocserv configuration procedure.

@@ -183,6 +183,7 @@ async fn connect_once(
     tokio::pin!(session_expiry);
     let mut sequence = 0_u64;
     let mut delivery = None;
+    let mut collection = None;
     loop {
         tokio::select! {
             _ = connection.closed() => return Ok(()),
@@ -193,6 +194,8 @@ async fn connect_once(
             () = &mut audit_upload => return Err(invalid("audit transport closed").into()),
             stream = connection.accept_bi() => {
                 let (send, recv) = stream?;
+                // Do not pair pre-command observations with post-command revisions.
+                collection = None;
                 handle_command_stream(send, recv, session, &session_authority).await?;
             },
             Some((delivered, result)) = async {
@@ -204,19 +207,49 @@ async fn connect_once(
                 result?;
                 tracing::info!(node_id = %session.node_id, sequence, "agent telemetry delivered");
             },
-            _ = heartbeat.tick(), if delivery.is_none() => {
-                let sampled=SystemTime::now();
-                let observations=session.privd.snapshot().await?;
-                let upgrade_outcomes = match session.privd.upgrade_results().await {
-                    Ok(outcomes) => outcomes,
-                    Err(error) => {
-                        tracing::warn!(error = %error, "failed to read privd upgrade results");
+            _ = heartbeat.tick(), if delivery.is_none() && collection.is_none() => {
+                let privd = session.privd.clone();
+                collection = Some(Box::pin(async move {
+                    let sampled = SystemTime::now();
+                    let observations = privd.snapshot().await;
+                    let upgrade_outcomes = if observations.is_ok() {
+                        match privd.upgrade_results().await {
+                            Ok(outcomes) => outcomes,
+                            Err(error) => {
+                                tracing::warn!(error = %error, "failed to read privd upgrade results");
+                                Vec::new()
+                            }
+                        }
+                    } else {
                         Vec::new()
+                    };
+                    (sampled, observations, upgrade_outcomes)
+                }));
+            },
+            Some((sampled, observations, upgrade_outcomes)) = async {
+                Some(collection.as_mut()?.await)
+            }, if collection.is_some() => {
+                collection = None;
+                let observations = match observations {
+                    Ok(observations) => observations,
+                    Err(error) if !matches!(error.kind(), std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::InvalidData) => {
+                        tracing::warn!(error = %error, "skipping failed telemetry collection");
+                        continue;
                     }
+                    Err(error) => return Err(error.into()),
                 };
                 sequence=sequence.saturating_add(1);
                 let drops = session.command_executor.journal().telemetry_drop_counters()?;
-                let batch = build_telemetry(session, sequence, &observations, upgrade_outcomes, &connection, drops)?;
+                // Journal failures remain fatal; snapshot construction is recoverable.
+                let applied_users = session.command_executor.journal().applied_revisions("user")?.into_iter().collect();
+                let applied_groups = session.command_executor.journal().applied_revisions("group")?.into_iter().collect();
+                let batch = match build_telemetry(session, sequence, &observations, upgrade_outcomes, &connection, drops, &applied_users, applied_groups) {
+                    Ok(batch) => batch,
+                    Err(error) => {
+                        tracing::warn!(error = %error, "skipping incomplete telemetry snapshot");
+                        continue;
+                    }
+                };
                 crate::vpn_audit::reconcile(session.boot_id.to_owned(), sampled, batch.sessions.clone()).await;
                 let payload = batch.encode_to_vec();
                 let batch_id: [u8; 16] = batch.batch_id.as_slice().try_into().map_err(|_| invalid("telemetry batch ID invalid"))?;

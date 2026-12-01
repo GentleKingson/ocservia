@@ -12,7 +12,7 @@ use std::io;
 use std::time::SystemTime;
 use uuid::Uuid;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct SessionCache {
     previous: HashMap<(String, String, String), SessionObservation>,
 }
@@ -86,7 +86,7 @@ pub(super) async fn send_telemetry(
     Ok(())
 }
 
-#[allow(clippy::too_many_lines)]
+#[allow(clippy::too_many_lines, clippy::too_many_arguments)]
 pub(super) fn build_telemetry(
     session: &mut SessionContext<'_>,
     sequence: u64,
@@ -94,8 +94,11 @@ pub(super) fn build_telemetry(
     upgrade_outcomes: Vec<AgentUpgradeResultReport>,
     connection: &iroh::endpoint::Connection,
     drops: [u64; 4],
+    applied_users: &HashMap<String, u64>,
+    mut applied_groups: HashMap<String, u64>,
 ) -> Result<TelemetryBatch, io::Error> {
     let now = SystemTime::now();
+    let mut session_cache = session.session_cache.clone();
     let mut service = serde_json::json!({"active_state":"unknown","sub_state":"unknown"});
     let mut version = "unknown".to_owned();
     let mut sessions = None;
@@ -116,7 +119,7 @@ pub(super) fn build_telemetry(
                 fingerprint = serde_json::json!({"config_sha256":hex::encode(&value.sha256),"config_size_bytes":value.size_bytes});
             }
             Some(privd_response::Result::SessionList(value)) => {
-                sessions = Some(session.session_cache.observe(value, now));
+                sessions = Some(session_cache.observe(value, now));
             }
             Some(privd_response::Result::IpBanList(value)) => {
                 ip_bans = Some(
@@ -132,13 +135,6 @@ pub(super) fn build_telemetry(
             }
             Some(privd_response::Result::UserGroupList(value)) => {
                 user_group_snapshot_complete = true;
-                let applied_users: std::collections::HashMap<String, u64> = session
-                    .command_executor
-                    .journal()
-                    .applied_revisions("user")
-                    .map_err(io::Error::other)?
-                    .into_iter()
-                    .collect();
                 users = value
                     .users
                     .iter()
@@ -154,13 +150,6 @@ pub(super) fn build_telemetry(
                         }
                     })
                     .collect();
-                let mut applied_groups: std::collections::HashMap<String, u64> = session
-                    .command_executor
-                    .journal()
-                    .applied_revisions("group")
-                    .map_err(io::Error::other)?
-                    .into_iter()
-                    .collect();
                 groups = value
                     .groups
                     .iter()
@@ -172,7 +161,7 @@ pub(super) fn build_telemetry(
                     })
                     .collect();
                 if !applied_groups.is_empty() {
-                    groups.extend(applied_groups.into_iter().map(|(group_name, revision)| {
+                    groups.extend(applied_groups.drain().map(|(group_name, revision)| {
                         group_observation(group_name, Vec::new(), revision)
                     }));
                 }
@@ -259,6 +248,7 @@ pub(super) fn build_telemetry(
     if batch.encoded_len() > 512 * 1024 {
         return Err(invalid("telemetry payload size invalid"));
     }
+    session.session_cache = session_cache;
     Ok(batch)
 }
 
