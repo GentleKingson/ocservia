@@ -18,6 +18,7 @@ RUN apt-get -o APT::Update::Error-Mode=any update \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' apt)" ge 2.6.2 \
     && apt-get install -y --no-install-recommends ca-certificates curl \
     && apt-get install -y --no-install-recommends --only-upgrade perl-base libpcre2-8-0 \
+        zlib1g libpam-modules libpam-modules-bin libpam-runtime libpam0g \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --system --gid 65532 relay \
     && useradd --system --uid 65532 --gid relay --home-dir /nonexistent --shell /usr/sbin/nologin relay \

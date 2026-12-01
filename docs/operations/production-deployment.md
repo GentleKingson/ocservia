@@ -1096,6 +1096,21 @@ Do not source `install.env` as a shell script.
 
 The launcher validates the target runtime and architecture and pulls the selected images. Compose applies the target graph and its forward migration. A passing public smoke check commits the new current release and retains the former current release as the rollback target. Reapplying an identical target preserves the previous release.
 
+#### PostgreSQL runtime distribution changes
+
+The bundled PostgreSQL server and backup client use PostgreSQL 18.7 on Debian 13
+(Trixie), replacing the Debian 12 (Bookworm) images. This changes libc and ICU
+even though the PostgreSQL version remains the same. Before reusing an existing
+database volume, verify the upgrade and an isolated restore against the target
+images with application writes stopped. Check database and explicit collation
+versions; rebuild affected indexes and other collation-dependent objects before
+refreshing their recorded versions. Refreshing the version alone does not repair
+indexes. See PostgreSQL's [collation upgrade guidance](https://www.postgresql.org/docs/18/sql-altercollation.html#SQL-ALTERCOLLATION-NOTES).
+
+Controller migrations and lifecycle commands do not perform this maintenance.
+An image-only rollback also changes the collation libraries back and must not be
+treated as a safe database rollback; retain the verified pre-upgrade backup.
+
 #### Runtime database grants
 
 Before starting the Controller, the upgrade workflow runs the target release's

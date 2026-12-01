@@ -10,7 +10,15 @@ if [[ ${1:-} != --node ]]; then
     *.rpm) image="${AGENT_LIFECYCLE_IMAGE:-rockylinux:9}" ;;
     *) exit 2 ;;
   esac
-  OCSERV_TEST_NATIVE_CONTAINER="$(docker run -d --rm -v "$package:/package:ro" \
+  # Retry only the download, never package installation or enrollment side effects.
+  if ! docker image inspect "$image" >/dev/null 2>&1; then
+    for attempt in 1 2 3; do
+      if docker pull "$image"; then break; fi
+      if ((attempt == 3)); then exit 1; fi
+      sleep "$((attempt * 2))"
+    done
+  fi
+  OCSERV_TEST_NATIVE_CONTAINER="$(docker run --pull=never -d --rm -v "$package:/package:ro" \
     -v "$root/scripts/agent-package-lifecycle-smoke.sh:/lifecycle:ro" \
     -v "$root/deploy/managed-node/uninstall.py:/uninstall-node:ro" \
     -e "FAMILY=${package##*.}" "$image" sleep infinity)"

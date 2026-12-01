@@ -38,3 +38,8 @@ Controller build-cache refresh selects affected image inputs on pushes to `main`
 
 - **Qualification (`release-check.yml`)**: Runs on `main` for a target version (`X.Y.Z` or `X.Y.Z-rc.N`). It verifies same-commit `Basic CI Result`, calls `security.yml` for Go, Rust, and production Web dependency advisories, builds native `amd64`/`arm64` Agent packages and Controller images (with `amd64` OS vulnerability scanning via `scripts/scan-release-images.sh`, dual-arch native image smoke via `scripts/release-controller-image-smoke.sh`, and asset verification via `scripts/validate-release-packages.sh`), and writes the `release-check.json` receipt.
 - **Publication (`release.yml`)**: Triggered on signed/approved `v*.*.*` tag pushes after `Release Check` passes, publishing immutable GitHub Release assets and container images.
+
+Agent package lifecycle checks reuse a locally available test image; otherwise they
+pull it with at most three attempts, waiting two and four seconds between retries.
+Container startup, package installation, and enrollment are not retried. A failed
+download still fails qualification.
