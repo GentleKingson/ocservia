@@ -7,12 +7,9 @@ mode="${1:-basic}"
 case "${mode}" in basic|full) ;; *) echo 'usage: web-check.sh [basic|full]' >&2; exit 2 ;; esac
 (cd "${ROOT}/web" && npm run format:check)
 (cd "${ROOT}/web" && npm --ignore-scripts run lint)
-root_javascript=(
-  scripts/redact-release-upgrade-log.mjs
-  .github/actions/build-cache-credentials/index.js
-)
-(cd "${ROOT}" && web/node_modules/.bin/prettier --check "${root_javascript[@]}")
-(cd "${ROOT}" && web/node_modules/.bin/eslint --config web/eslint.config.ts "${root_javascript[@]}")
+cache_action=.github/actions/build-cache-credentials/index.js
+(cd "${ROOT}" && web/node_modules/.bin/prettier --check "${cache_action}")
+(cd "${ROOT}" && web/node_modules/.bin/eslint --config web/eslint.config.ts "${cache_action}")
 (cd "${ROOT}/web" && npx --no-install vue-tsc --noEmit)
 (cd "${ROOT}/web" && npm test)
 (cd "${ROOT}/web" && npm run build)

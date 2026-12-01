@@ -1089,6 +1089,11 @@ deploy/production/controller.sh --config /protected/install.env upgrade \
   --release-file /protected/release/controller-release-<arch>.json
 ```
 
+If the retained launcher does not support `--config`, export the validated
+installation values in the invoking root shell and omit `--config` from the
+command. The option is parsed by the launcher you run, not by the target release.
+Do not source `install.env` as a shell script.
+
 The launcher validates the target runtime and architecture and pulls the selected images. Compose applies the target graph and its forward migration. A passing public smoke check commits the new current release and retains the former current release as the rollback target. Reapplying an identical target preserves the previous release.
 
 #### Runtime database grants

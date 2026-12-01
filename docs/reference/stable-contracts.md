@@ -703,8 +703,9 @@ Controller signs that negotiated subset, the `EndpointID`, node ID,
 authorization revision, `session_epoch`, and expiration time into
 `SessionGrantV1` after opening the connection owner term. Both password sealing
 descriptors must match enrollment; there is no read-only fallback for missing
-descriptors. Protocol `1.0` and grantless sessions are retired and rejected
-(`INCOMPATIBLE_PROTOCOL`).
+descriptors. `transportd` rejects protocol `1.0` before calling the Controller;
+the Controller independently returns `INCOMPATIBLE_PROTOCOL` if it receives
+that protocol version. Grantless sessions are not accepted.
 
 Configuring `OCSERV_CONTROLLER_ENDPOINT_ID` enables the HTTP enrollment routes
 (which otherwise return `404`) and starts the trust service on
@@ -878,6 +879,8 @@ command results.
 
 In local development, `ocservia-transportd-stub` supplies bounded simulation
 probes, not a managed transport, and must never be used for production recovery.
+The stub authenticates the Controller peer with `--control-plane-uid`; it has
+no trust socket and does not take the production-only `--control-plane-gid` flag.
 During incident recovery, preserve bootstrap tokens, endpoint bindings, node
 capabilities, and the Controller identity key (see
 [database recovery](../operations/incident-recovery.md#database-recovery)).
@@ -1047,7 +1050,7 @@ To apply a password change, the root adapter decrypts the ciphertext with fixed 
 
 Each child process runs under a five-second timeout within an overall 20-second RPC budget. Cancellation-safe cleanup deletes the invocation's uniquely named staging file, and privd purges only recognized stale staging filenames at startup before accepting RPCs. Any conflict, timeout, cancellation, or child-process error leaves `/etc/ocserv/ocpasswd` untouched. Password material or hashes never appear in API responses, telemetry observations, audit events, logs, or traces.
 
-Under plain authentication, `/etc/ocserv/ocpasswd` stores group memberships in the second colon-delimited field of each user line. Applying a group updates that field across every affected user record while preserving password hashes and lock markers, and commits through an fsynced same-directory atomic rename. The Agent derives observed groups directly from `/etc/ocserv/ocpasswd` without maintaining a separate sidecar file. Usernames, group names, and member identifiers must match the ASCII regular expression `^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`. This prevents callers from injecting file paths or executable arguments.
+Under plain authentication, `/etc/ocserv/ocpasswd` stores group memberships in the second colon-delimited field of each user line. Applying a group updates that field across every affected user record while preserving password hashes and lock markers, and commits through an fsynced same-directory atomic rename. `privd` reads that file once per user/group snapshot and returns both lists to the Agent over local IPC; there is no sidecar file. Usernames, group names, and member identifiers must match the ASCII regular expression `^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`. This prevents callers from injecting file paths or executable arguments.
 
 Per-node capacity is capped at 384 managed users, 384 managed groups, 384 authoritative users, 384 authoritative groups, 384 members per group, and 384 total non-sentinel user-to-group memberships. During convergence, telemetry may report up to 768 groups when empty managed-group tombstones coexist with a disjoint set of authoritative groups. The state API can return up to 1,536 unioned desired and observed records when managed and authoritative names are completely disjoint. These bounds keep a full authoritative snapshot, its tombstones, and a maximum-size group replacement inside the fixed 384 KiB local RPC frame and 512 KiB telemetry batch.
 
@@ -1097,7 +1100,7 @@ Before intervening manually, stop the scheduler and pause affected API writes, t
 
 ## Current application acceptance
 
-Candidate builds are gated by [Release Check](../development/release-checks.md), which covers native packages, business workflows, integration suites, security scans, and single-instance resilience checks. The project does not maintain a cross-version native upgrade or migration matrix; target-version regression fixtures test the upgrade mechanism itself without promising compatibility with historical releases.
+Candidate builds are gated by [Release Check](../development/release-checks.md#release-policy), which checks Basic CI, security scans, native packages and image smoke. It does not exercise a live production Compose deployment, VPN traffic, node upgrades, or backup and restore. The project does not maintain a cross-version native upgrade or migration matrix; target-version regression fixtures test the upgrade mechanism itself without promising compatibility with historical releases.
 
 Nodes that advertise `ocserv.config.complete.plan` and `ocserv.config.complete.apply` follow the [complete node-local TLS profile](#node-local-tls-provisioning). `Apply` performs a daemon reload only, so startup-only settings (authentication mode, listeners, worker privilege settings, socket paths, and TLS file paths) must match the active protected configuration. Acceptance requires end-to-end VPN client authentication, verified rollback, and durable state recovery beyond simple config-parser or `occtl` status checks.
 
@@ -1324,15 +1327,14 @@ UUIDs and logical timestamps cross the store boundary as typed Go values and are
 
 ### Database and recovery matrix
 
-Authoritative database requirements live in [Database support](../operations/production-deployment.md#database-support). All rows below are validated with `linux/amd64` and `linux/arm64` Controller artifacts, and each acceptance record captures the exact server, client, and backup image digests used:
+Authoritative database requirements live in [Database support](../operations/production-deployment.md#database-support). The database smoke job uses the same pinned server image as the Controller release manifest. It checks empty database initialization, Controller lock/session loss, and the core operation path with separate owner and runtime roles. It does not run production Compose or qualify backups and restores.
 
-| Version and deployment | Existing verification entry | Recovery and uncovered scope |
-| --- | --- | --- |
-| PostgreSQL 18.x bundled | `PG_MAJOR=18 scripts/database-postgres-smoke.sh` | Base backup, isolated restore verification, and single-instance restart recovery. Does not cover clustered HA, automatic failover, or PITR. |
-| PostgreSQL 18.x external | Same smoke checks plus external TLS validation | TLS-verified owner/runtime/backup connections and isolated base restore. Does not manage external HA or PITR. |
-| Retired backends (PostgreSQL 17, MySQL, MariaDB) | Rejected fail-closed by startup, Compose, and lifecycle entrypoints | Unsupported; no silent backend switching, data purge, or cross-engine automatic migration. |
+| Deployment | Checks outside the automated database smoke |
+| --- | --- |
+| PostgreSQL 18.x bundled | Verify a base backup, an isolated restore, and single-instance restart recovery. Clustered HA, automatic failover, and PITR are outside the support scope. |
+| PostgreSQL 18.x external | Also verify TLS for owner, runtime, and backup connections. External HA and PITR remain operator-managed. |
 
-Adopting a new database patch release requires reviewing migrations, role permissions, SQL artifacts, and backup/restore behavior before updating the pinned digests, with runtime evidence captured in Business Smoke. Never wipe node SQLite journals to work around a database or package upgrade check.
+When adopting a database patch release, review migrations and role permissions and record the exact server, client, and backup image digests with the manual recovery evidence before publishing. Retired backends (PostgreSQL 17, MySQL, MariaDB) are unsupported. Never wipe node SQLite journals to work around a database or package upgrade check.
 
 Additive schema changes do not guarantee cross-version compatibility, and operators must never edit published migration SQL or discard data to force a binary to start. Goose version rows are not backups, and an untested backup file is not a verified restore. The repository provides no down-migration SQL, so rolling back the Controller binary never reverses schema changes or guarantees that an older binary can read current database state. Recover through a forward fix or a planned isolated restore by following the [PostgreSQL recovery](../operations/incident-recovery.md#database-recovery) procedure (verified base backup with isolated restore), which does not claim HA or PITR equivalence, and review [schema provenance after restore](../operations/incident-recovery.md#schema-provenance-after-restore).
 

@@ -3,8 +3,6 @@ import type { AuditVerification, Schemas } from "./models";
 import { client, read } from "./transport";
 import { getWorkspace } from "./workspace";
 
-export const platformEventsEvent = "ocservia:platform-events";
-
 export async function eventStreamPath(after?: string): Promise<string> {
   const query = new URLSearchParams();
   if (after) query.set("after", after);

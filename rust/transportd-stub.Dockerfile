@@ -12,4 +12,4 @@ COPY --chmod=0555 deploy/prepare-transport-runtime.sh /usr/local/libexec/ocservi
 COPY --from=build /src/target/release/ocservia-transportd-stub /usr/local/bin/ocservia-transportd-stub
 USER transportd-stub:ocservia
 ENTRYPOINT ["/usr/local/bin/ocservia-transportd-stub"]
-CMD ["--socket", "/run/ocserv-platform/transportd.sock", "--queue-capacity", "256", "--control-plane-uid", "65534", "--control-plane-gid", "65532"]
+CMD ["--control-plane-uid", "65534"]

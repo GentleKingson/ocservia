@@ -27,11 +27,7 @@ import {
   type NodeListQuery,
   type SessionListQuery,
 } from "../api/nodes";
-import {
-  eventStreamPath,
-  listEvents,
-  platformEventsEvent,
-} from "../api/events";
+import { eventStreamPath, listEvents } from "../api/events";
 import { probeAuthentication } from "../api/platform";
 import { upgradeNodeAgent } from "../api/agents";
 import {
@@ -534,8 +530,6 @@ export const useFleetStore = defineStore("fleet", () => {
             : connectionChanged || (mode === "overview" && commandFinished)
         )
           foregroundRefresh.request(fleetEventRefreshDelay);
-        if (commandFinished && typeof window !== "undefined")
-          window.dispatchEvent(new Event(platformEventsEvent));
       });
       stream.onerror = () => {
         if (source !== stream) {
@@ -661,9 +655,7 @@ export const useFleetStore = defineStore("fleet", () => {
     },
     clearSelection,
     stop,
-    streamConnected,
     select,
-    connect,
     disconnect,
     disconnectSession: (sessionId: string, reason: string) =>
       runSectionOperation(sessionSection, (node, signal) =>

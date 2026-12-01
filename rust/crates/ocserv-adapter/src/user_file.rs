@@ -479,6 +479,7 @@ impl Adapter {
     }
 }
 fn parse_user_group_file(bytes: &[u8]) -> Result<UserGroupList, AdapterError> {
+    // The parser returns username order, which also orders each group's members.
     let records = parse_secret_user_records(bytes)?;
     let mut users = Vec::with_capacity(records.len());
     let mut grouped: HashMap<String, Vec<String>> = HashMap::new();
@@ -498,15 +499,11 @@ fn parse_user_group_file(bytes: &[u8]) -> Result<UserGroupList, AdapterError> {
             enabled: !record.hash.starts_with('!'),
         });
     }
-    users.sort_by(|left, right| left.username.cmp(&right.username));
     let mut groups: Vec<_> = grouped
         .into_iter()
-        .map(|(group_name, mut members)| {
-            members.sort();
-            ObservedGroup {
-                group_name,
-                members,
-            }
+        .map(|(group_name, members)| ObservedGroup {
+            group_name,
+            members,
         })
         .collect();
     groups.sort_by(|left, right| left.group_name.cmp(&right.group_name));

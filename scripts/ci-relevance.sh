@@ -54,6 +54,8 @@ classify_path() {
       run_go=true; run_web=true; contracts=true ;;
     control-plane/migrations/*|control-plane/internal/database/*|control-plane/internal/platform/app/*|control-plane/cmd/ocserv-control/*|control-plane/go.*|go.work*|scripts/database-postgres-smoke.sh|scripts/go-test-environment.sh|scripts/ci-go-cache-key.sh)
       run_go=true; run_database=true ;;
+    deploy/production/compose.yaml|deploy/production/backup.Dockerfile|scripts/release-common.sh)
+      run_database=true ;;
     control-plane/gen/*)
       run_go=true; run_database=true; contracts=true ;;
     rust/crates/contracts/src/generated/*)
@@ -65,7 +67,7 @@ classify_path() {
     rust/*.Dockerfile|rust/deny.toml|web/*.Dockerfile|web/Dockerfile) ;;
     rust/*|scripts/rust-check.sh|scripts/agent-boundary-check.sh)
       run_rust=true ;;
-    web/*|scripts/web-check.sh|scripts/redact-release-upgrade-log.mjs|.github/actions/build-cache-credentials/index.js|.nvmrc|.node-version)
+    web/*|scripts/web-check.sh|.github/actions/build-cache-credentials/index.js|.nvmrc|.node-version)
       run_web=true ;;
     scripts/transport-boundary-check.sh)
       run_go=true; run_rust=true ;;

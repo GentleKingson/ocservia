@@ -60,10 +60,6 @@ func (s ConnectionOwnerStore) Release(ctx context.Context, nodeID, connectionID 
 	return err
 }
 
-func (s ConnectionOwnerStore) Assert(ctx context.Context, nodeID, connectionID [16]byte, epoch int64) error {
-	return assertConnectionOwner(ctx, s.store, nodeID[:], connectionID[:], epoch)
-}
-
 func (s ConnectionOwnerStore) Read(ctx context.Context, nodeID [16]byte) (v OwnerState, err error) {
 	var connection []byte
 	err = s.QueryRow(ctx, `SELECT connection_id,session_epoch,active FROM connection_owner_fencing WHERE node_id=$1`, nodeID[:]).

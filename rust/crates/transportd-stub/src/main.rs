@@ -42,7 +42,6 @@ struct Config {
     socket: PathBuf,
     queue_capacity: usize,
     control_plane_uid: u32,
-    control_plane_gid: u32,
 }
 
 fn parse_args() -> Result<Config, io::Error> {
@@ -50,7 +49,6 @@ fn parse_args() -> Result<Config, io::Error> {
         socket: PathBuf::from("/run/ocserv-platform/transportd.sock"),
         queue_capacity: 256,
         control_plane_uid: u32::MAX,
-        control_plane_gid: u32::MAX,
     };
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -85,17 +83,6 @@ fn parse_args() -> Result<Config, io::Error> {
                     "control-plane UID",
                 )?;
             }
-            "--control-plane-gid" => {
-                config.control_plane_gid = parse_u32(
-                    &args.next().ok_or_else(|| {
-                        io::Error::new(
-                            io::ErrorKind::InvalidInput,
-                            "--control-plane-gid requires a value",
-                        )
-                    })?,
-                    "control-plane GID",
-                )?;
-            }
             _ => {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
@@ -108,7 +95,6 @@ fn parse_args() -> Result<Config, io::Error> {
         || config.queue_capacity == 0
         || config.queue_capacity > 4096
         || config.control_plane_uid == u32::MAX
-        || config.control_plane_gid == u32::MAX
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,

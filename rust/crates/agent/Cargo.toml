@@ -27,7 +27,6 @@ uuid = { workspace = true, features = ["v7"] }
 zeroize.workspace = true
 
 [dev-dependencies]
-sha2.workspace = true
 ed25519-dalek.workspace = true
 ocservia-test-support = { version = "=0.1.0", path = "../test-support" }
 

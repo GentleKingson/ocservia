@@ -49,7 +49,6 @@ type DropCounters = telemetrystore.DropCounters
 
 type Session = telemetrystore.Session
 type IPBan = telemetrystore.IPBan
-type ReadSession = telemetrystore.ReadSession
 type User = telemetrystore.User
 
 type Group = telemetrystore.Group
@@ -58,17 +57,17 @@ type Sample = telemetrystore.Sample
 type SecurityEvent = telemetrystore.SecurityEvent
 
 type Batch struct {
-	ID       uuid.UUID       `json:"id"`
-	NodeID   uuid.UUID       `json:"node_id"`
-	Sequence uint64          `json:"sequence"`
-	Kind     string          `json:"kind"`
-	Snapshot Snapshot        `json:"snapshot"`
-	Sessions []Session       `json:"sessions"`
-	IPBans   []IPBan         `json:"ip_bans"`
-	Samples  []Sample        `json:"samples"`
-	Security []SecurityEvent `json:"security_events"`
-	Users    []User          `json:"users"`
-	Groups   []Group         `json:"groups"`
+	ID       uuid.UUID
+	NodeID   uuid.UUID
+	Sequence uint64
+	Kind     string
+	Snapshot Snapshot
+	Sessions []Session
+	IPBans   []IPBan
+	Samples  []Sample
+	Security []SecurityEvent
+	Users    []User
+	Groups   []Group
 }
 
 type Node struct {
@@ -178,6 +177,9 @@ func (s *Service) ListNodesInWorkspace(ctx context.Context, workspaceID uuid.UUI
 				if slices.Contains(agentStates, ClassifyAgentVersion(version, s.recommendedAgentVersion)) {
 					q.AgentVersions = append(q.AgentVersions, version)
 				}
+			}
+			if len(q.AgentVersions) == 0 {
+				return nil
 			}
 		}
 		stored, err = store.Nodes(ctx, workspaceID, q, now.Add(-OfflineAfter))

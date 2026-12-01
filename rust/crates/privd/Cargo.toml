@@ -28,7 +28,6 @@ uuid = { workspace = true, features = ["v7"] }
 
 [dev-dependencies]
 ocservia-test-support = { version = "=0.1.0", path = "../test-support" }
-rusqlite.workspace = true
 
 [lints]
 workspace = true
