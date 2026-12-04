@@ -160,7 +160,7 @@ pub enum OperationState {
     Succeeded,
     /// The runner refused or the package lifecycle failed.
     Failed,
-    /// An operator rollback superseded the operation.
+    /// The target failed and the cached baseline was restored and probed.
     RolledBack,
 }
 

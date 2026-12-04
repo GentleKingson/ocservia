@@ -11,7 +11,7 @@ use crate::fs::{
     open_operations_root, open_spool_file, parse_canonical_operation, sha256_reader,
     sync_directory, validate_directory_strict, write_atomic,
 };
-use crate::scheduler::{load_intent, load_state, optional_text_record};
+use crate::scheduler::{load_intent, load_state, optional_text_record, read_operation_result};
 use crate::{
     DEFAULT_PRIVD_SOCKET_PATH, DEFAULT_SPOOL_DIR, DEFAULT_UPGRADE_BASE_URL, MAX_DETAIL_BYTES,
     MAX_DOWNLOAD_ATTEMPTS, MAX_SPOOL_PACKAGE_BYTES, OperationState, RECORD_SCHEMA_VERSION,
@@ -67,23 +67,9 @@ impl UpgradeRunner {
 
     #[cfg(test)]
     #[must_use]
-    pub fn with_base_url_override(mut self, base_url: Option<String>) -> Self {
-        self.base_url_override = base_url;
-        self
-    }
-
-    #[cfg(test)]
-    #[must_use]
     pub fn with_probe_schedule(mut self, checks: usize, interval: Duration) -> Self {
         self.probe_checks = checks.max(1);
         self.probe_interval = interval;
-        self
-    }
-
-    #[cfg(test)]
-    #[must_use]
-    pub fn with_privd_socket(mut self, socket: Option<PathBuf>) -> Self {
-        self.privd_socket = socket;
         self
     }
 
@@ -116,18 +102,25 @@ impl UpgradeRunner {
                 "durable intent operation identity does not match its directory",
             ));
         }
-        let state = load_state(&operation_dir)?;
-        if state.is_terminal() {
-            tracing::info!(operation = %operation_id, state = state.as_str(), "durable upgrade already terminal");
-            return Ok(state);
-        }
         let _execution = UpgradeLock::acquire_execution(&operations_root)?;
         cleanup_stale_temporaries(&operation_dir, TempOwner::Run)?;
-        cleanup_stale_downloads(&self.spool_dir())?;
         let state = load_state(&operation_dir)?;
-        if state.is_terminal() {
-            return Ok(state);
+        // The result is committed before state. A crash in between must only
+        // repair the state marker, never reinstall or replace terminal evidence.
+        if let Some(result) = read_operation_result(&operation_dir, operation_id)? {
+            if state != result.state {
+                write_atomic(
+                    &operation_dir.join("state"),
+                    format!("{}\n", result.state.as_str()).as_bytes(),
+                    TempOwner::Run,
+                )?;
+            }
+            return Ok(result.state);
         }
+        if state.is_terminal() {
+            return Err(UpgradeStoreError::Unsafe("terminal upgrade has no result"));
+        }
+        cleanup_stale_downloads(&self.spool_dir())?;
         self.execute(&operation_dir, &intent)
     }
 
@@ -215,12 +208,19 @@ impl UpgradeRunner {
         }
         let previous = spool.join(manager.filename(&previous_version, &intent.architecture));
         open_spool_file(&previous)?;
+        self.verify_package(manager, &previous, &previous_version, &intent.architecture)?;
         let rollback_file = operation_dir.join("rollback-reason");
         let failure = if let Some(reason) = optional_text_record(&rollback_file, MAX_DETAIL_BYTES)?
         {
             reason
         } else {
             let target = self.authorized_package(manager, intent)?;
+            self.verify_package(
+                manager,
+                &target,
+                &intent.target_version,
+                &intent.architecture,
+            )?;
             write_atomic(&operation_dir.join("state"), b"running\n", TempOwner::Run)?;
             // Native package replacement is replayable. Preserve the original baseline
             // even if dpkg or RPM was interrupted halfway through the transaction.
@@ -306,6 +306,38 @@ impl UpgradeRunner {
             verify_and_rename?;
         }
         Ok(target)
+    }
+
+    fn verify_package(
+        &self,
+        manager: NativePackage,
+        package: &Path,
+        version: &str,
+        architecture: &str,
+    ) -> Result<(), UpgradeStoreError> {
+        let record = match manager {
+            NativePackage::Deb => checked(
+                Command::new(self.root.join("usr/bin/dpkg-deb"))
+                    .args([
+                        "--show",
+                        "--showformat=${Package}\n${Version}\n${Architecture}",
+                    ])
+                    .arg(package),
+            )?,
+            NativePackage::Rpm => checked(
+                Command::new(self.root.join("usr/bin/rpm"))
+                    .args(["-qp", "--qf", "%{NAME}\n%{VERSION}-%{RELEASE}\n%{ARCH}"])
+                    .arg(package),
+            )?,
+        };
+        let native_architecture = manager.architecture(architecture);
+        let native_version = version.replace("-rc.", "~rc.");
+        if record != format!("ocservia-agent\n{native_version}-1\n{native_architecture}") {
+            return Err(UpgradeStoreError::Package(
+                "native package name, version or architecture mismatches release identity".into(),
+            ));
+        }
+        Ok(())
     }
 
     fn installed_version(&self, manager: NativePackage) -> Result<String, UpgradeStoreError> {
@@ -467,13 +499,18 @@ pub(crate) enum NativePackage {
 }
 
 impl NativePackage {
+    fn architecture(self, arch: &str) -> &str {
+        match (self, arch) {
+            (Self::Rpm, "amd64") => "x86_64",
+            (Self::Rpm, _) => "aarch64",
+            (Self::Deb, _) => arch,
+        }
+    }
+
     pub(crate) fn filename(self, version: &str, arch: &str) -> String {
         match self {
             Self::Deb => format!("ocservia-agent_{version}-1_{arch}.deb"),
-            Self::Rpm => {
-                let rpm_arch = if arch == "amd64" { "x86_64" } else { "aarch64" };
-                format!("ocservia-agent-{version}-1.{rpm_arch}.rpm")
-            }
+            Self::Rpm => format!("ocservia-agent-{version}-1.{}.rpm", self.architecture(arch)),
         }
     }
 }

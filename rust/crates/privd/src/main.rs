@@ -18,10 +18,6 @@ use uuid::Uuid;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    if env::args().nth(1).as_deref() == Some("--binding-version") {
-        println!("1");
-        return Ok(());
-    }
     let mut args = env::args().skip(1);
     if args.next().as_deref() == Some("attestation-registration") {
         println!("{}", attestation_registration(args)?);

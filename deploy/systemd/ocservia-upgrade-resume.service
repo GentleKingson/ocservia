@@ -1,0 +1,23 @@
+[Unit]
+Description=Resume the committed Ocservia package upgrade
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=10min
+StartLimitBurst=6
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+ExecStart=/usr/libexec/ocservia/ocservia-upgrader --resume
+Restart=on-failure
+RestartSec=10s
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/ocservia-upgrade
+RestrictAddressFamilies=AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

@@ -18,10 +18,6 @@ use std::time::SystemTime;
 use uuid::Uuid;
 
 pub(super) fn print_version_query() -> bool {
-    if std::env::args().nth(1).as_deref() == Some("--binding-version") {
-        println!("1");
-        return true;
-    }
     // The packaging pipeline verifies the binary's embedded release
     // identity before it is shipped, so --version stays a read-only
     // query that works for any caller.

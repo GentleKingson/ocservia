@@ -16,9 +16,10 @@ if [ ! -e "$env_file" ] && [ ! -L "$env_file" ]; then
   chmod 0640 "$staged"
   ln -T -- "$staged" "$env_file"
 fi
-# Remove the two unowned helpers left by the v1 tar installer.
-rm -f /usr/libexec/ocservia/ocservia-agent-verify /usr/libexec/ocservia/ocservia-agent-rollback
 if [ -d /run/systemd/system ]; then
   systemctl daemon-reload
+  systemctl enable ocservia-upgrade-resume.service
+  # Native package replacement must also restart services when invoked by the
+  # previously installed runner. Only upgrader decides success or rollback.
   systemctl try-restart ocservia-privd.service ocservia-agent.service ocservia-network-audit.service
 fi

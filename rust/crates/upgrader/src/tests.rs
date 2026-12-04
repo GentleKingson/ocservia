@@ -10,6 +10,9 @@ use crate::runner::write_terminal;
 use crate::scheduler::load_state;
 use ocservia_test_support::PrivateTempDir;
 
+#[path = "runner_tests.rs"]
+mod runner_tests;
+
 static RUNNER_PROCESS_LOCK: Mutex<()> = Mutex::new(());
 
 fn lock_runner_tests() -> std::sync::MutexGuard<'static, ()> {
@@ -163,12 +166,23 @@ fn runner_input_validation_terminal_replay_and_spool_failure_recovery() {
     let root = TempRoot::new("term-spool");
     let t_intent = new_intent([9; 32]);
     root.scheduler().schedule_and_trigger(&t_intent).expect("s");
-    root.force_state(&t_intent.operation_id, OperationState::Succeeded);
+    let terminal = root.ops().join(t_intent.operation_id.to_string());
+    write_terminal(&terminal, &t_intent, OperationState::Succeeded, "installed").expect("result");
+    let evidence = fs::read(terminal.join("result")).expect("evidence");
+    root.force_state(&t_intent.operation_id, OperationState::Running);
     assert_eq!(
         root.runner()
             .run(&t_intent.operation_id.to_string())
             .expect("rep"),
         OperationState::Succeeded
+    );
+    assert_eq!(
+        load_state(&terminal).expect("repaired"),
+        OperationState::Succeeded
+    );
+    assert_eq!(
+        fs::read(terminal.join("result")).expect("replay evidence"),
+        evidence
     );
 
     let f_intent = new_intent([0x0b; 32]);
@@ -184,6 +198,34 @@ fn runner_input_validation_terminal_replay_and_spool_failure_recovery() {
     ));
     assert!(!stale.exists() && sched_tmp.exists());
     assert_eq!(load_state(&op_dir).expect("st"), OperationState::Failed);
+}
+
+#[test]
+fn boot_resume_completes_only_committed_intents() {
+    let root = TempRoot::new("resume");
+    root.scheduler().resume().expect("no history");
+    let intent = new_intent([0x72; 32]);
+    root.scheduler()
+        .schedule_and_trigger(&intent)
+        .expect("schedule");
+    let directory = root.ops().join(intent.operation_id.to_string());
+    fs::remove_file(directory.join("state")).expect("interrupt commit");
+    root.scheduler().resume().expect("recover intent");
+    assert_eq!(
+        load_state(&directory).expect("state"),
+        OperationState::Accepted
+    );
+    fs::remove_file(directory.join("state")).expect("remove state");
+    fs::remove_file(directory.join("intent")).expect("no authorization committed");
+    root.scheduler().resume().expect("empty slot");
+    assert!(!directory.join("state").exists());
+    write_atomic(
+        &root.ops().join(".active-operation"),
+        b"../outside\n",
+        TempOwner::Schedule,
+    )
+    .expect("bad pointer");
+    assert!(root.scheduler().resume().is_err());
 }
 
 #[test]

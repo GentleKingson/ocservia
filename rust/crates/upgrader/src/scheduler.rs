@@ -10,8 +10,9 @@ use uuid::Uuid;
 
 use crate::fs::{
     TempOwner, UpgradeLock, cleanup_stale_temporaries, create_operation_dir, decode_record_lines,
-    ensure_operations_root, expect_line, open_operations_root, parse_line_digest, parse_line_uuid,
-    parse_line_value, validate_directory_strict, validate_record_metadata, write_atomic,
+    ensure_operations_root, expect_line, open_operations_root, parse_canonical_operation,
+    parse_line_digest, parse_line_uuid, parse_line_value, validate_directory_strict,
+    validate_record_metadata, write_atomic,
 };
 use crate::{
     OperationState, RECORD_SCHEMA_VERSION, ScheduleOutcome, UPGRADE_UNIT_TEMPLATE, UpgradeIntent,
@@ -48,6 +49,55 @@ impl UpgradeScheduler {
         &self.operations_dir
     }
 
+    /// Resumes the last scheduled non-terminal operation after a host restart.
+    /// Only the fixed active-operation pointer is read, never the history.
+    ///
+    /// # Errors
+    /// Refuses unsafe recovery records or a failed systemd handoff.
+    pub fn resume(&self) -> Result<(), UpgradeStoreError> {
+        match open_operations_root(&self.operations_dir, false) {
+            Ok(()) => {}
+            Err(UpgradeStoreError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+        }
+        let operation = {
+            let _schedule = UpgradeLock::acquire_schedule(&self.operations_dir)?;
+            let Some(raw) =
+                optional_text_record(&self.operations_dir.join(".active-operation"), 64)?
+            else {
+                return Ok(());
+            };
+            let operation = parse_canonical_operation(raw.trim_end_matches('\n'))?;
+            let directory = self.operations_dir.join(operation.to_string());
+            let (intent, state) = match read_operation_pieces(&directory)? {
+                OperationPieces::Complete { intent, state } => (intent, Some(state)),
+                OperationPieces::Partial {
+                    intent: Some(intent),
+                } => (intent, None),
+                // No immutable intent was committed, so nothing is authorized
+                // to run. The original command can still finish scheduling.
+                OperationPieces::Absent | OperationPieces::Partial { intent: None } => {
+                    return Ok(());
+                }
+            };
+            if intent.operation_id != operation {
+                return Err(UpgradeStoreError::Unsafe(
+                    "active upgrade identity mismatch",
+                ));
+            }
+            if state.is_some_and(OperationState::is_terminal) {
+                return Ok(());
+            }
+            if state.is_none() {
+                self.commit_intent(&intent)?;
+            }
+            operation
+        };
+        self.trigger(operation)
+    }
+
     /// Commits the immutable intent (or replays an identical one) and starts
     /// the fixed upgrader unit.
     ///
@@ -61,7 +111,6 @@ impl UpgradeScheduler {
     ) -> Result<ScheduleOutcome, UpgradeStoreError> {
         ensure_operations_root(&self.operations_dir)?;
         let operation_dir = self.operations_dir.join(intent.operation_id.to_string());
-        let intent_bytes = intent.render().into_bytes();
         let outcome = {
             let _schedule = UpgradeLock::acquire_schedule(&self.operations_dir)?;
             cleanup_stale_temporaries(&operation_dir, TempOwner::Schedule)?;
@@ -71,14 +120,14 @@ impl UpgradeScheduler {
                         return Err(UpgradeStoreError::ActiveConflict);
                     }
                     create_operation_dir(&operation_dir)?;
-                    commit_intent(&operation_dir, &intent_bytes)?;
+                    self.commit_intent(intent)?;
                     ScheduleOutcome::Scheduled
                 }
                 OperationPieces::Partial { intent: None } => {
                     if self.active_sibling(Some(intent.operation_id))?.is_some() {
                         return Err(UpgradeStoreError::ActiveConflict);
                     }
-                    commit_intent(&operation_dir, &intent_bytes)?;
+                    self.commit_intent(intent)?;
                     ScheduleOutcome::Scheduled
                 }
                 OperationPieces::Partial {
@@ -90,18 +139,18 @@ impl UpgradeScheduler {
                     if self.active_sibling(Some(intent.operation_id))?.is_some() {
                         return Err(UpgradeStoreError::ActiveConflict);
                     }
-                    write_atomic(
-                        &operation_dir.join("state"),
-                        format!("{}\n", OperationState::Accepted.as_str()).as_bytes(),
-                        TempOwner::Schedule,
-                    )?;
+                    self.commit_intent(intent)?;
                     ScheduleOutcome::Scheduled
                 }
                 OperationPieces::Complete {
-                    intent: existing, ..
+                    intent: existing,
+                    state,
                 } => {
                     if existing != *intent {
                         return Err(UpgradeStoreError::IdentityConflict);
+                    }
+                    if !state.is_terminal() {
+                        self.record_active_operation(intent.operation_id)?;
                     }
                     ScheduleOutcome::AlreadyScheduled
                 }
@@ -109,6 +158,27 @@ impl UpgradeScheduler {
         };
         self.trigger(intent.operation_id)?;
         Ok(outcome)
+    }
+
+    fn commit_intent(&self, intent: &UpgradeIntent) -> Result<(), UpgradeStoreError> {
+        // Publish recovery before authorization so no committed intent can be
+        // invisible at boot. An empty slot still authorizes no execution.
+        self.record_active_operation(intent.operation_id)?;
+        let directory = self.operations_dir.join(intent.operation_id.to_string());
+        write_atomic(
+            &directory.join("intent"),
+            intent.render().as_bytes(),
+            TempOwner::Schedule,
+        )?;
+        write_atomic(&directory.join("state"), b"accepted\n", TempOwner::Schedule)
+    }
+
+    fn record_active_operation(&self, operation: Uuid) -> Result<(), UpgradeStoreError> {
+        write_atomic(
+            &self.operations_dir.join(".active-operation"),
+            format!("{operation}\n").as_bytes(),
+            TempOwner::Schedule,
+        )
     }
 
     fn trigger(&self, operation_id: Uuid) -> Result<(), UpgradeStoreError> {
@@ -173,23 +243,6 @@ pub(crate) enum OperationPieces {
         intent: UpgradeIntent,
         state: OperationState,
     },
-}
-
-pub(crate) fn commit_intent(
-    operation_dir: &Path,
-    intent_bytes: &[u8],
-) -> Result<(), UpgradeStoreError> {
-    write_atomic(
-        &operation_dir.join("intent"),
-        intent_bytes,
-        TempOwner::Schedule,
-    )?;
-    write_atomic(
-        &operation_dir.join("state"),
-        format!("{}\n", OperationState::Accepted.as_str()).as_bytes(),
-        TempOwner::Schedule,
-    )?;
-    Ok(())
 }
 
 pub(crate) fn read_operation_pieces(
@@ -385,7 +438,7 @@ fn read_recent_results_inner(
     Ok((results, skipped))
 }
 
-fn read_operation_result(
+pub(crate) fn read_operation_result(
     record_dir: &Path,
     candidate: Uuid,
 ) -> Result<Option<DurableUpgradeResult>, UpgradeStoreError> {
