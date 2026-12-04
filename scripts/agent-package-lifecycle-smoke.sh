@@ -117,12 +117,22 @@ with sqlite3.connect("/var/lib/ocservia-agent/agent.db") as db:
   purge)
     ln -s /etc/ocservia-agent/controller-command-verification-key.pem /etc/ocserv/ca.pem
     if python3 /uninstall-node --purge --yes; then exit 1; fi
+    if [[ $FAMILY == deb ]]; then
+      # prerm only removes the program; retained postrm must protect VPN data.
+      if dpkg --purge ocservia-agent; then exit 1; fi
+      test -f /etc/ocservia-agent/controller-command-verification-key.pem
+      test ! -e /usr/sbin/ocservia-agent-uninstall
+    fi
     rm /etc/ocserv/ca.pem
     runuser -u ocserv-agent -- python3 -c '
 import sqlite3
 with sqlite3.connect("/var/lib/ocservia-vpn-audit/events.sqlite") as db:
     db.execute("CREATE TABLE pending(event_id TEXT PRIMARY KEY, body TEXT NOT NULL)")
     db.execute("INSERT INTO pending VALUES(?,?)", ("pending-event", "{}"))'
+    if [[ $FAMILY == deb ]]; then
+      if dpkg --purge ocservia-agent; then exit 1; fi
+      test -f /var/lib/ocservia-vpn-audit/events.sqlite
+    fi
     if python3 /uninstall-node --purge --yes; then exit 1; fi
     test -f /var/lib/ocservia-vpn-audit/events.sqlite
     gpasswd -a nobody ocserv-agent
@@ -139,6 +149,33 @@ with sqlite3.connect("/var/lib/ocservia-vpn-audit/events.sqlite") as db:
     test "$(cat /etc/ocserv/sentinel)" = preserved
     test "$(cat /run/ocserv-platform/foreign-socket-owner)" = shared
     install_package
+    if [[ $FAMILY == deb ]]; then
+      # Exercise both installed -> purge and remove -> purge with no uploader.
+      lock_inode="$(stat -c %i /run/ocservia-agent-lifecycle.lock)"
+      mkdir -p /var/log/journal
+      echo shared >/var/log/journal/lifecycle-sentinel
+      for mode in --purge --remove; do
+        dpkg "$mode" ocservia-agent
+        if [[ $mode == --remove ]]; then
+          test -d /etc/ocservia-agent
+          test ! -e /usr/sbin/ocservia-agent-uninstall
+          dpkg --purge ocservia-agent
+        fi
+        for path in /etc/ocservia-agent /var/lib/ocservia-agent /var/lib/ocservia-privd \
+          /var/lib/ocservia-upgrade /var/lib/ocservia-bootstrap /var/lib/ocservia-vpn-audit \
+          /var/cache/ocservia-agent /var/cache/ocservia-upgrade; do
+          test ! -e "$path"
+        done
+        if getent passwd ocserv-agent; then exit 1; fi
+        if getent group ocserv-agent; then exit 1; fi
+        test "$(stat -c %i /run/ocservia-agent-lifecycle.lock)" = "$lock_inode"
+        test "$(cat /var/log/journal/lifecycle-sentinel)" = shared
+        test "$(cat /etc/ocserv/sentinel)" = preserved
+        test "$(cat /run/ocserv-platform/foreign-socket-owner)" = shared
+        install_package
+      done
+      rm /var/log/journal/lifecycle-sentinel
+    fi
     ;;
   *) exit 2 ;;
 esac

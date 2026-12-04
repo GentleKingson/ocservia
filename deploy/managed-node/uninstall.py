@@ -387,6 +387,15 @@ def main():
                 quiesce()
                 remember_runtime()
         return
+    if sys.argv[1:2] == ['--package-postremove']:
+        # dpkg already owns the package transaction. Never recurse into the
+        # package manager or treat its purge request as consent to audit loss.
+        require(sys.argv[2:] == ['purge'], 'expected package purge')
+        args = argparse.Namespace(yes=True, accept_audit_loss=False)
+        with lifecycle_lock(), prepare(args):
+            quiesce()
+            purge()
+        return
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--remove', action='store_true', help='retain identity, data and system account')

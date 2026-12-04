@@ -655,7 +655,11 @@ reinstallation. Local Purge is independent of Controller revocation: it stops
 audit production, bounds the existing uploader's final drain to 60 seconds, and
 requires separate authorization to discard any records without Controller
 commit acknowledgment. Controller unavailability does not prevent an explicitly
-authorized offline Purge. See [Agent lifecycle](../operations/agent-lifecycle.md#remove-a-node-package).
+authorized offline Purge. Debian native purge also cleans retained local data
+after package removal, but refuses pending or unreadable audit queues rather
+than implicitly accepting loss. Shared systemd journal logs and the lifecycle
+lock remain; ocserv and Controller history are never removed by Agent cleanup.
+See [Agent lifecycle](../operations/agent-lifecycle.md#remove-a-node-package).
 
 To revoke a node from any non-revoked state, call
 `POST /api/v1/nodes/{node_id}/revocation` with an authorized session and a
