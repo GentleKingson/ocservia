@@ -85,3 +85,9 @@ if grep -q '^\[Install\]' "${ROOT}/deploy/systemd/ocservia-upgrader@.service"; t
   echo "the durable upgrade runner must stay an on-demand unit without an [Install] section" >&2
   exit 1
 fi
+
+# Boot recovery only hands an already committed operation to the same runner.
+grep -Fxq 'ExecStart=/usr/libexec/ocservia/ocservia-upgrader --resume' "${ROOT}/deploy/systemd/ocservia-upgrade-resume.service"
+grep -Fxq 'User=root' "${ROOT}/deploy/systemd/ocservia-upgrade-resume.service"
+grep -Fxq 'RestrictAddressFamilies=AF_UNIX' "${ROOT}/deploy/systemd/ocservia-upgrade-resume.service"
+grep -Fxq 'WantedBy=multi-user.target' "${ROOT}/deploy/systemd/ocservia-upgrade-resume.service"

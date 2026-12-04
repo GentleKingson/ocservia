@@ -3,13 +3,9 @@ use std::io;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use ocservia_upgrader::UpgradeRunner;
+use ocservia_upgrader::{DEFAULT_OPERATIONS_DIR, UpgradeRunner, UpgradeScheduler, UpgradeTrigger};
 
 fn main() -> ExitCode {
-    if env::args().nth(1).as_deref() == Some("--binding-version") {
-        println!("1");
-        return ExitCode::SUCCESS;
-    }
     // The packaging pipeline verifies the binary's embedded release
     // identity before it is shipped; --version stays read-only.
     if env::args().nth(1).as_deref() == Some("--version") {
@@ -18,6 +14,20 @@ fn main() -> ExitCode {
             ocservia_contracts::agent_upgrade::release_version()
         );
         return ExitCode::SUCCESS;
+    }
+    if env::args().nth(1).as_deref() == Some("--resume") && env::args().len() == 2 {
+        return match UpgradeScheduler::new(
+            PathBuf::from(DEFAULT_OPERATIONS_DIR),
+            UpgradeTrigger::Systemd,
+        )
+        .resume()
+        {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(failure) => {
+                eprintln!("ocservia-upgrader: recovery failed: {failure}");
+                ExitCode::FAILURE
+            }
+        };
     }
     let mut args = env::args().skip(1);
     let (operation, root) = match parse_args(&mut args) {

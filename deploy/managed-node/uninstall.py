@@ -16,7 +16,8 @@ import time
 import tempfile
 
 PACKAGE = 'ocservia-agent'
-UNITS = ['ocservia-agent.service', 'ocservia-privd.service', 'ocservia-network-audit.service']
+UNITS = ['ocservia-upgrade-resume.service', 'ocservia-agent.service',
+         'ocservia-privd.service', 'ocservia-network-audit.service']
 DATA = [Path(p) for p in (
     '/etc/ocservia-agent', '/var/lib/ocservia-agent', '/var/lib/ocservia-privd',
     '/var/lib/ocservia-upgrade', '/var/lib/ocservia-bootstrap', '/var/lib/ocservia-vpn-audit',
