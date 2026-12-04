@@ -74,6 +74,17 @@ original binding. Expiration blocks a new enrollment or first key registration;
 inspect the existing node before issuing a new token. An expired token never
 permits a different node or replacement privd key.
 
+Every mode follows the same phases: authenticated configuration, native package,
+protected keys and identity, Agent enrollment (including exact replay), local
+configuration commit, privd registration, then Controller-confirmed readiness.
+The installer retains the public sealing key IDs before enrollment, so an
+interruption before `agent.env` is written does not lose custom IDs. Conflicting
+IDs stop recovery. After configuration commit, retries validate the installed
+identity and keys and ask the Controller to confirm the same node; they do not
+rewrite the binding. Local registration/online receipts never skip remote checks.
+Partial identity files require restoration of the original identity rather than
+automatic key regeneration. Keep the same release pin when resuming.
+
 The no-argument installer and `--interactive` use the same hidden token prompt
 as `--join-token`. `--non-interactive` requires `--join-token-file` or
 `--resume-install`; it never falls back to configuration-driven enrollment.

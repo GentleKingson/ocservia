@@ -136,20 +136,25 @@ async fn enroll_agent(
     };
     identity.authorize_enrollment(&mut request)?;
     let response: EnrollResponse = exchange_message(&connection, &request, "enrollment").await?;
-    let node_id = Uuid::from_slice(&response.node_id)
-        .map_err(|_| invalid("Controller returned an invalid enrollment node ID"))?;
-    if node_id.get_version_num() != 7
-        || !matches!(
-            HandshakeResult::try_from(response.result),
-            Ok(HandshakeResult::PendingApproval | HandshakeResult::Accepted)
-        )
-    {
-        return Err(invalid("Controller rejected enrollment").into());
-    }
+    let node_id = enrolled_node_id(&response, controller)?;
     println!("{node_id}");
     connection.close(VarInt::from_u32(0), b"enrollment complete");
     endpoint.close().await;
     Ok(())
+}
+
+fn enrolled_node_id(response: &EnrollResponse, controller: EndpointId) -> Result<Uuid, io::Error> {
+    let node_id = Uuid::from_slice(&response.node_id)
+        .map_err(|_| invalid("Controller returned an invalid enrollment node ID"))?;
+    if node_id.get_version_num() != 7
+        || response.result != HandshakeResult::Accepted as i32
+        || response.controller_endpoint_id != controller.to_string()
+    {
+        return Err(invalid(
+            "Controller rejected enrollment or returned a different identity",
+        ));
+    }
+    Ok(node_id)
 }
 
 #[derive(Debug)]
@@ -470,4 +475,29 @@ fn required(args: &mut impl Iterator<Item = String>, name: &str) -> Result<Strin
 
 pub(super) fn invalid(detail: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, detail)
+}
+
+#[cfg(test)]
+mod enrollment_tests {
+    use super::*;
+
+    #[test]
+    fn only_pinned_controller_activation_completes_enrollment() {
+        let controller = iroh::SecretKey::from_bytes(&[7; 32]).public();
+        let node = Uuid::now_v7();
+        let mut response = EnrollResponse {
+            result: HandshakeResult::Accepted as i32,
+            node_id: node.as_bytes().to_vec(),
+            controller_endpoint_id: controller.to_string(),
+        };
+        assert_eq!(enrolled_node_id(&response, controller).unwrap(), node);
+        response.result = HandshakeResult::PendingApproval as i32;
+        assert!(enrolled_node_id(&response, controller).is_err());
+        response.result = HandshakeResult::Accepted as i32;
+        response.controller_endpoint_id = "00".repeat(32);
+        assert!(enrolled_node_id(&response, controller).is_err());
+        response.controller_endpoint_id = controller.to_string();
+        response.node_id = Uuid::nil().as_bytes().to_vec();
+        assert!(enrolled_node_id(&response, controller).is_err());
+    }
 }

@@ -126,6 +126,8 @@ func TestEnrollmentBackendIntegration(t *testing.T) {
 		}
 	}
 
+	checkExpiredEnrollmentReplay(t, s, req, node)
+
 	exported, err := ExportSealingBinding(ctx, b, workspace, node, hex.EncodeToString(endpoint))
 	testutil.NoError(t, err)
 	var binding struct {
@@ -139,6 +141,20 @@ func TestEnrollmentBackendIntegration(t *testing.T) {
 	checkRevocationAndReenrollment(t, s, workspace, node, endpoint, batch)
 	if _, err := s.Enroll(ctx, req); !errors.Is(err, ErrInvalidToken) {
 		t.Fatalf("revoked identity recovered through its consumed token: %v", err)
+	}
+}
+
+// A consumed token is recovery authority for its original binding after expiry.
+func checkExpiredEnrollmentReplay(t *testing.T, s *Service, req *agentv1.EnrollRequest, node uuid.UUID) {
+	t.Helper()
+	clock := s.now
+	s.now = func() time.Time { return clock().Add(24 * time.Hour) }
+	defer func() { s.now = clock }()
+	testutil.NoError(t, s.ValidateEnrollment(t.Context(), req))
+	response, err := s.Enroll(t.Context(), req)
+	testutil.NoError(t, err)
+	if !bytes.Equal(response.NodeId, node[:]) || response.Result != agentv1.HandshakeResult_HANDSHAKE_RESULT_ACCEPTED {
+		t.Fatal("expired consumed token did not recover the original active binding")
 	}
 }
 

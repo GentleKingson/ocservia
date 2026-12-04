@@ -125,6 +125,24 @@ try:
         if (state / 'token').exists() and read_file(state / 'token').decode() != token:
             reject()
         save('token', token)
+    elif action == 'sealing-ids':
+        # Persist operator-selected public IDs before any Agent enrollment.
+        # A crash before agent.env is committed must not lose custom IDs.
+        supplied = dict(zip(('user', 'p12'), args))
+        defaults = {'user': 'user-password-v1', 'p12': 'p12-password-v1'}
+        if (state / 'sealing-ids.json').exists():
+            ids = load('sealing-ids.json')
+            if any(value and value != ids.get(key) for key, value in supplied.items()):
+                reject()
+        else:
+            ids = {key: supplied.get(key) or value for key, value in defaults.items()}
+        for key in defaults:
+            string(ids, key, '[A-Za-z0-9._-]{1,128}')
+        if ids['user'] == ids['p12']:
+            reject()
+        save('sealing-ids.json', json.dumps(ids))
+        print(ids['user'])
+        print(ids['p12'])
     elif action == 'origin':
         print(token_origin(read_file(state / 'token').decode()))
     elif action == 'request':
@@ -215,6 +233,7 @@ node_bootstrap_request() {
 node_bootstrap_prepare() {
   ((EUID == 0)) || fail 'token installation requires the root lifecycle'
   command -v python3 >/dev/null || fail 'Python 3 is required for bounded bootstrap JSON parsing'
+  command -v flock >/dev/null || fail 'flock is required to serialize installation recovery'
   # Serialize enrollment with uninstall before either touches identity/state.
   exec {NODE_LIFECYCLE_FD}>/run/ocservia-agent-lifecycle.lock
   flock -n "${NODE_LIFECYCLE_FD}" || fail 'another Agent installation or uninstall is running'
@@ -232,7 +251,6 @@ for path in ('/var/lib/dpkg/lock', '/var/lib/dpkg/lock-frontend', sys.argv[1]):
 PYLOCK
   node_install_guard 1 || fail 'Agent install preflight failed'
   JOIN_STATE_DIR="/var/lib/ocservia-bootstrap"
-  command -v flock >/dev/null || fail 'flock is required to serialize installation recovery'
   if [[ -f "${AGENT_ENV_FILE}" && ! -s "${JOIN_STATE_DIR}/token" ]] &&
       is_final_node_id "$(read_env_assignment "${AGENT_ENV_FILE}" NODE_ID)"; then
     fail 'registered identity retained but original bootstrap credential is missing; restore it for managed enrollment recovery; a new token cannot adopt this node'
@@ -251,6 +269,14 @@ PYLOCK
     node_bootstrap_request config
     node_bootstrap_data config "${JOIN_STATE_DIR}" || fail 'invalid bootstrap configuration'
   fi
+  local ids
+  if [[ -f "${AGENT_ENV_FILE}" ]] && is_final_node_id "$(read_env_assignment "${AGENT_ENV_FILE}" NODE_ID)"; then
+    USER_PASSWORD_SEAL_KEY_ID="$(read_env_assignment "${AGENT_ENV_FILE}" USER_PASSWORD_SEAL_KEY_ID)"
+    P12_PASSWORD_SEAL_KEY_ID="$(read_env_assignment "${AGENT_ENV_FILE}" P12_PASSWORD_SEAL_KEY_ID)"
+  fi
+  ids="$(node_bootstrap_data sealing-ids "${JOIN_STATE_DIR}" "${USER_PASSWORD_SEAL_KEY_ID}" "${P12_PASSWORD_SEAL_KEY_ID}")" || fail 'sealing key identifiers conflict with retained installation state'
+  USER_PASSWORD_SEAL_KEY_ID="${ids%%$'\n'*}"
+  P12_PASSWORD_SEAL_KEY_ID="${ids#*$'\n'}"
   CONTROLLER_ENDPOINT_ID="$(node_bootstrap_data field "${JOIN_STATE_DIR}" config.json controller_endpoint_id)"
   ENROLLMENT_ENVIRONMENT="$(node_bootstrap_data field "${JOIN_STATE_DIR}" config.json environment)"
   RELAY_URL_A="$(node_bootstrap_data field "${JOIN_STATE_DIR}" config.json relay_url)"

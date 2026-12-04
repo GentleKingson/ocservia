@@ -149,7 +149,11 @@ stat_string() {
 }
 
 read_env_assignment() {
-  sed -n "s/^$2=//p" "$1" | tail -n 1
+  local value
+  [[ "$(grep -c "^$2=" "$1")" == 1 ]] || fail "expected exactly one $2 binding in $1"
+  value="$(sed -n "s/^$2=//p" "$1")"
+  [[ -n "${value}" ]] || fail "empty $2 binding in $1"
+  printf '%s\n' "${value}"
 }
 
 require_regular_file_metadata() {
@@ -247,29 +251,6 @@ require_commands() {
     command -v "${tool}" >/dev/null 2>&1 ||
       fail "${tool} is required by the managed-node installer"
   done
-}
-
-validate_sealing_key_ids() {
-  local variable
-  USER_PASSWORD_SEAL_KEY_ID="${USER_PASSWORD_SEAL_KEY_ID:-user-password-v1}"
-  P12_PASSWORD_SEAL_KEY_ID="${P12_PASSWORD_SEAL_KEY_ID:-p12-password-v1}"
-  for variable in USER_PASSWORD_SEAL_KEY_ID P12_PASSWORD_SEAL_KEY_ID; do
-    [[ "${!variable}" =~ ^[A-Za-z0-9._-]{1,128}$ ]] ||
-      fail "${variable} must match the Agent sealing key ID charset [A-Za-z0-9._-]"
-  done
-  [[ "${USER_PASSWORD_SEAL_KEY_ID}" != "${P12_PASSWORD_SEAL_KEY_ID}" ]] ||
-    fail "the two password sealing key IDs must be distinct"
-}
-
-validate_bootstrap_token_source() {
-  local bootstrap_mode
-  [[ -n "${BOOTSTRAP_TOKEN_SOURCE}" ]] || return 0
-  [[ -f "${BOOTSTRAP_TOKEN_SOURCE}" && ! -L "${BOOTSTRAP_TOKEN_SOURCE}" && -s "${BOOTSTRAP_TOKEN_SOURCE}" ]] ||
-    fail "BOOTSTRAP_TOKEN_SOURCE must be a non-empty regular file (not a symlink) provisioned through a protected channel"
-  bootstrap_mode="$(stat -c '%a' -- "${BOOTSTRAP_TOKEN_SOURCE}")" ||
-    fail "cannot inspect BOOTSTRAP_TOKEN_SOURCE permissions"
-  (( (8#${bootstrap_mode} & 8#077) == 0 )) ||
-    fail "BOOTSTRAP_TOKEN_SOURCE must not be accessible by group or other users (found mode ${bootstrap_mode})"
 }
 
 installed_package_version() {
@@ -389,8 +370,6 @@ ensure_protected_install() {
 }
 
 prepare_bootstrap_token() {
-  [[ -z "${ENROLLED_NODE_ID}" ]] || return 0
-  [[ -n "${BOOTSTRAP_TOKEN_SOURCE}" ]] || return 0
   if path_exists "${ENROLLMENT_TOKEN_FILE}"; then
     require_regular_file_metadata "${ENROLLMENT_TOKEN_FILE}" "the existing bootstrap token" \
       "root:ocserv-agent mode 0640" "0:${AGENT_GID}:640:1"
@@ -416,6 +395,7 @@ detect_enrolled_node() {
   [[ -n "${node_id}" ]] ||
     fail "the existing ${AGENT_ENV_FILE} has no NODE_ID line; resolve it deliberately instead of overwriting node configuration"
   if is_final_node_id "${node_id}"; then
+    [[ "$(read_env_assignment "${AGENT_ENV_FILE}" CONTROLLER_ENDPOINT_ID)" == "${CONTROLLER_ENDPOINT_ID}" ]] || fail 'installed Controller binding differs from bootstrap configuration'
     ENROLLED_NODE_ID="${node_id}"
   fi
 }
@@ -440,53 +420,27 @@ validate_enrolled_sealing_keys() {
       "root:root mode 0600 with a single link — resolve it deliberately, the installer never overwrites sealing material" \
       "0:0:600:1"
   done
-  USER_SEAL_DESCRIPTOR="$(sealing_descriptor "${USER_SEAL_KEY_FILE}")"
-  P12_SEAL_DESCRIPTOR="$(sealing_descriptor "${P12_SEAL_KEY_FILE}")"
-  [[ "${USER_SEAL_DESCRIPTOR}" =~ ^[0-9a-f]{64}$ && "${P12_SEAL_DESCRIPTOR}" =~ ^[0-9a-f]{64}$ ]] ||
-    fail "an enrolled sealing key is not a usable RSA private key; resolve it deliberately instead of regenerating it"
+  derive_sealing_descriptors
   verify_enrolled_sealing_fingerprint USER_PASSWORD_SEAL_PUBLIC_KEY_SHA256 "${USER_SEAL_DESCRIPTOR}" user-password
   verify_enrolled_sealing_fingerprint P12_PASSWORD_SEAL_PUBLIC_KEY_SHA256 "${P12_SEAL_DESCRIPTOR}" p12-password
-  # Replays use the identifiers bound with these keys, even when the launcher
-  # no longer exports the first attempt's optional public key names.
-  USER_PASSWORD_SEAL_KEY_ID="$(read_env_assignment "${AGENT_ENV_FILE}" USER_PASSWORD_SEAL_KEY_ID)"
-  P12_PASSWORD_SEAL_KEY_ID="$(read_env_assignment "${AGENT_ENV_FILE}" P12_PASSWORD_SEAL_KEY_ID)"
-  [[ "${USER_PASSWORD_SEAL_KEY_ID}" =~ ^[A-Za-z0-9._-]{1,128}$ &&
-     "${P12_PASSWORD_SEAL_KEY_ID}" =~ ^[A-Za-z0-9._-]{1,128}$ &&
-     "${USER_PASSWORD_SEAL_KEY_ID}" != "${P12_PASSWORD_SEAL_KEY_ID}" ]] ||
-    fail "the enrolled sealing key identifiers are missing or invalid; restore the original configuration"
 
 }
 
-validate_enrolled_identity() {
-  # The persistent identity is the Controller enrollment binding. On an
-  # enrolled node missing identity files are a fail-closed integrity failure,
-  # never something to provision again. With both files present, the Agent's
-  # own identity loader validates the material instead: Identity::provision
-  # regenerates nothing when the files exist — it loads and enforces the
-  # exact startup rules (agent-owned owner-only directory and files, the
-  # 32-byte endpoint secret key, the 64-hex controller pin, and that the pin
-  # still matches the configured Controller EndpointID), rejecting partial
-  # or substituted identity material. Structural validity alone cannot
-  # detect a replaced-but-valid endpoint key, so the enrollment also
-  # persists the enrolled Agent EndpointID in agent.env and the rerun fails
-  # closed unless the loaded identity derives exactly that EndpointID — the
-  # same key the Controller bound at enrollment.
-  local file endpoint_id enrolled_endpoint_id
-  for file in "${IDENTITY_DIR}/endpoint.key" "${IDENTITY_DIR}/controller.endpoint"; do
-    if ! path_exists "${file}" || ! test -f "${file}" || test -L "${file}"; then
-      fail "the enrolled node is missing its persistent identity file ${file}; regenerating the identity would break the Controller enrollment binding — restore ${IDENTITY_DIR} from protected backups or re-enroll as a new node deliberately (docs/operations/agent-lifecycle.md#enroll-the-node)"
-    fi
-  done
-  enrolled_endpoint_id="$(read_env_assignment "${AGENT_ENV_FILE}" AGENT_ENDPOINT_ID)"
-  [[ "${enrolled_endpoint_id}" =~ ^[0-9a-f]{64}$ ]] ||
-    fail "the enrolled ${AGENT_ENV_FILE} has no valid AGENT_ENDPOINT_ID enrollment binding; resolve it deliberately instead of trusting an unbound enrolled identity (docs/operations/agent-lifecycle.md#enroll-the-node)"
-  endpoint_id="$(run_agent_prepare_enrollment \
-    "the enrolled persistent identity in ${IDENTITY_DIR} did not pass the Agent identity validation; the bootstrap never regenerates an enrolled identity — restore the identity material or re-enroll deliberately (docs/operations/agent-lifecycle.md#enroll-the-node)" \
-    "the Agent did not print a valid EndpointID while validating the enrolled identity")"
-  [[ "${endpoint_id}" == "${enrolled_endpoint_id}" ]] ||
-    fail "the enrolled identity now presents EndpointID ${endpoint_id} but the enrolled ${AGENT_ENV_FILE} pins ${enrolled_endpoint_id}; a replaced endpoint secret key cannot silently take the Controller enrollment binding — restore the identity material or re-enroll as a new node deliberately (docs/operations/agent-lifecycle.md#enroll-the-node)"
-  ENDPOINT_ID="${endpoint_id}"
-  echo "enrolled persistent identity validated; EndpointID: ${endpoint_id}"
+prepare_identity() {
+  local file expected=""
+  if [[ -n "${ENROLLED_NODE_ID}" ]]; then
+    for file in "${IDENTITY_DIR}/endpoint.key" "${IDENTITY_DIR}/controller.endpoint"; do
+      [[ -f "${file}" && ! -L "${file}" ]] || fail 'enrolled identity is incomplete; restore the original identity before resuming'
+    done
+    expected="$(read_env_assignment "${AGENT_ENV_FILE}" AGENT_ENDPOINT_ID)"
+    [[ "${expected}" =~ ^[0-9a-f]{64}$ ]] || fail 'invalid enrolled EndpointID; restore the original configuration'
+  fi
+  # Agent owns identity parsing and controller pin validation in both modes.
+  ENDPOINT_ID="$(run_agent_prepare_enrollment \
+    'Agent identity preparation failed; retain the original identity and Controller pin' \
+    'Agent did not return a valid EndpointID')"
+  [[ -z "${expected}" || "${ENDPOINT_ID}" == "${expected}" ]] || fail 'Agent identity differs from the enrolled EndpointID; restore the original identity'
+  echo "persistent identity validated; EndpointID: ${ENDPOINT_ID}"
 }
 
 validate_enrolled_relays() {
@@ -546,10 +500,7 @@ validate_enrolled_command_key() {
   # SubjectPublicKeyInfo public key. A validation-only rerun never installs
   # or replaces it — rotating the command trust anchor is a deliberate
   # operation with old/new key overlap (docs/operations/agent-lifecycle.md).
-  local configured matches metadata uid gid mode links size description
-  matches="$(grep -c '^CONTROLLER_COMMAND_VERIFICATION_KEY_FILE=' "${AGENT_ENV_FILE}" || true)"
-  [[ "${matches}" == 1 ]] ||
-    fail "the enrolled ${AGENT_ENV_FILE} must contain exactly one CONTROLLER_COMMAND_VERIFICATION_KEY_FILE assignment"
+  local configured metadata uid gid mode links size description
   configured="$(read_env_assignment "${AGENT_ENV_FILE}" CONTROLLER_COMMAND_VERIFICATION_KEY_FILE)"
   [[ "${configured}" == "${COMMAND_KEY_FILE}" ]] ||
     fail "the enrolled agent.env pins the command verification key ${configured:-<none>}, not the installed ${COMMAND_KEY_FILE}; resolve the mismatch deliberately"
@@ -573,6 +524,17 @@ validate_enrolled_command_key() {
     fail "the enrolled Controller command verification key must contain an Ed25519 SubjectPublicKeyInfo public key"
 }
 
+derive_sealing_descriptors() {
+  USER_SEAL_DESCRIPTOR="$(sealing_descriptor "${USER_SEAL_KEY_FILE}")" ||
+    fail "cannot derive the user-password sealing key descriptor; the key is not a usable RSA private key"
+  P12_SEAL_DESCRIPTOR="$(sealing_descriptor "${P12_SEAL_KEY_FILE}")" ||
+    fail "cannot derive the p12-password sealing key descriptor; the key is not a usable RSA private key"
+  [[ "${USER_SEAL_DESCRIPTOR}" =~ ^[0-9a-f]{64}$ && "${P12_SEAL_DESCRIPTOR}" =~ ^[0-9a-f]{64}$ ]] ||
+    fail "a sealing key descriptor is malformed"
+  [[ "${USER_SEAL_DESCRIPTOR}" != "${P12_SEAL_DESCRIPTOR}" ]] ||
+    fail "the two sealing private keys are not distinct; provision two different keys and rerun"
+}
+
 prepare_production_node() {
   if [[ -n "${ENROLLED_NODE_ID}" ]]; then
     # Enrolled reruns are validation-only for everything the running services
@@ -587,24 +549,10 @@ prepare_production_node() {
   fi
   ensure_sealing_key "${USER_SEAL_KEY_FILE}" user-password
   ensure_sealing_key "${P12_SEAL_KEY_FILE}" p12-password
-  USER_SEAL_DESCRIPTOR="$(sealing_descriptor "${USER_SEAL_KEY_FILE}")" ||
-    fail "cannot derive the user-password sealing key descriptor; the key is not a usable RSA private key"
-  P12_SEAL_DESCRIPTOR="$(sealing_descriptor "${P12_SEAL_KEY_FILE}")" ||
-    fail "cannot derive the p12-password sealing key descriptor; the key is not a usable RSA private key"
-  [[ "${USER_SEAL_DESCRIPTOR}" =~ ^[0-9a-f]{64}$ && "${P12_SEAL_DESCRIPTOR}" =~ ^[0-9a-f]{64}$ ]] ||
-    fail "a sealing key descriptor is malformed"
-  [[ "${USER_SEAL_DESCRIPTOR}" != "${P12_SEAL_DESCRIPTOR}" ]] ||
-    fail "the two sealing private keys are not distinct; provision two different keys and rerun"
+  derive_sealing_descriptors
   ensure_relays_env
   ensure_protected_install "${RELAY_ACCESS_TOKEN_SOURCE}" "${RELAY_TOKEN_FILE}" "relay access token"
   ensure_protected_install "${CONTROLLER_COMMAND_VERIFICATION_KEY_SOURCE}" "${COMMAND_KEY_FILE}" "Controller command verification key"
-}
-
-prepare_identity() {
-  ENDPOINT_ID="$(run_agent_prepare_enrollment \
-    "the Agent could not prepare the persistent identity; a changed controller pin or replaced identity directory is a new trust decision (see docs/operations/agent-lifecycle.md#enroll-the-node)" \
-    "the Agent did not print a valid EndpointID")"
-  echo "persistent identity prepared; EndpointID: ${ENDPOINT_ID}"
 }
 
 is_final_node_id() {
@@ -636,11 +584,6 @@ converge_enrollment() {
     relay_args+=(--relay-ca-file "${RELAY_CA_FILE}")
   fi
   local node_id staging
-  if [[ -n "${ENROLLED_NODE_ID}" ]]; then
-    cleanup_enrollment_copy
-    node_bootstrap_complete "${ENROLLED_NODE_ID}"
-    return
-  fi
   path_exists "${ENROLLMENT_TOKEN_FILE}" ||
     fail "derived enrollment credential is missing; preserve identity and rerun --resume-install"
   require_regular_file_metadata "${ENROLLMENT_TOKEN_FILE}" "the enrollment token" \
@@ -662,55 +605,53 @@ converge_enrollment() {
   node_id="$(printf '%s\n' "${node_id}" | awk 'NF {last=$0} END {print last}')"
   is_final_node_id "${node_id}" ||
     fail "enrollment did not return a valid UUIDv7 node ID"
-  staging="$(mktemp "${STAGING_DIR}/agent-env.XXXXXX")"
-  printf 'CONTROLLER_ENDPOINT_ID=%s\nNODE_ID=%s\nAGENT_ENDPOINT_ID=%s\nCONTROLLER_COMMAND_VERIFICATION_KEY_FILE=%s\nUSER_PASSWORD_SEAL_KEY_ID=%s\nUSER_PASSWORD_SEAL_PUBLIC_KEY_SHA256=%s\nP12_PASSWORD_SEAL_KEY_ID=%s\nP12_PASSWORD_SEAL_PUBLIC_KEY_SHA256=%s\n' \
-    "${CONTROLLER_ENDPOINT_ID}" "${node_id}" "${ENDPOINT_ID}" "${COMMAND_KEY_FILE}" \
-    "${USER_PASSWORD_SEAL_KEY_ID}" "${USER_SEAL_DESCRIPTOR}" \
-    "${P12_PASSWORD_SEAL_KEY_ID}" "${P12_SEAL_DESCRIPTOR}" >"${staging}"
-  write_config_atomic "${staging}" "${AGENT_ENV_FILE}" 0640
-  cleanup_enrollment_copy
-  if [[ -n "${BOOTSTRAP_TOKEN_SOURCE}" ]]; then
-    rm -f -- "${BOOTSTRAP_TOKEN_SOURCE}"
+  if [[ -n "${ENROLLED_NODE_ID}" ]]; then
+    [[ "${node_id}" == "${ENROLLED_NODE_ID}" ]] || fail 'Controller replay returned a different node; original configuration retained'
+  else
+    staging="$(mktemp "${STAGING_DIR}/agent-env.XXXXXX")"
+    printf 'CONTROLLER_ENDPOINT_ID=%s\nNODE_ID=%s\nAGENT_ENDPOINT_ID=%s\nCONTROLLER_COMMAND_VERIFICATION_KEY_FILE=%s\nUSER_PASSWORD_SEAL_KEY_ID=%s\nUSER_PASSWORD_SEAL_PUBLIC_KEY_SHA256=%s\nP12_PASSWORD_SEAL_KEY_ID=%s\nP12_PASSWORD_SEAL_PUBLIC_KEY_SHA256=%s\n' \
+      "${CONTROLLER_ENDPOINT_ID}" "${node_id}" "${ENDPOINT_ID}" "${COMMAND_KEY_FILE}" \
+      "${USER_PASSWORD_SEAL_KEY_ID}" "${USER_SEAL_DESCRIPTOR}" \
+      "${P12_PASSWORD_SEAL_KEY_ID}" "${P12_SEAL_DESCRIPTOR}" >"${staging}"
+    write_config_atomic "${staging}" "${AGENT_ENV_FILE}" 0640
   fi
-  echo "enrollment complete; final ${AGENT_ENV_FILE} written and the one-time token file consumed"
+  cleanup_enrollment_copy
+  rm -f -- "${BOOTSTRAP_TOKEN_SOURCE}"
+  echo "enrollment confirmed; ${AGENT_ENV_FILE} bound and the one-time token copy removed"
   node_bootstrap_complete "${node_id}"
 }
 
-# Every source enters the same root lifecycle before reading token state.
-((EUID == 0)) || forward_root_lifecycle
-unset SUDO_USER
-echo "release identity: ${RELEASE_TAG}"
-detect_platform
-require_commands
-validate_sealing_key_ids
-node_bootstrap_prepare
+main() {
+  # Every source enters the same root lifecycle before reading token state.
+  ((EUID == 0)) || forward_root_lifecycle
+  unset SUDO_USER
+  echo "release identity: ${RELEASE_TAG}"
+  detect_platform
+  require_commands
+  node_bootstrap_prepare
 
-STAGING_DIR="$(mktemp -d /var/tmp/ocservia-managed-node.XXXXXX)"
-trap 'rm -rf -- "${STAGING_DIR}"; if [[ -n "${PACKAGE_DOWNLOAD}" ]]; then rm -f -- "${PACKAGE_DOWNLOAD}"; fi' EXIT
-trap 'exit 1' HUP INT TERM
-if native_package_satisfied; then
-  echo "native package ocservia-agent $(expected_installed_version) already installed; skipping the release download and package installation"
-else
-  install_native_package
-fi
-# The verified native payload owns host validation. Run as root, before any
-# registration identity, sealing material, final configuration or token use.
-[[ -x "${PRIVD_BINARY}" ]] || fail "the native package did not install ${PRIVD_BINARY}"
-"${PRIVD_BINARY}" --host-preflight ||
-  fail "host preflight failed before enrollment; follow the resource diagnostic, correct the host deliberately, and rerun"
-AGENT_GID="$(id -g ocserv-agent 2>/dev/null)" ||
-  fail "the ocserv-agent group does not exist; the native package lifecycle must create it"
-[[ "${AGENT_GID}" =~ ^[0-9]+$ ]] ||
-  fail "cannot resolve the ocserv-agent group id"
-detect_enrolled_node
-if [[ -z "${ENROLLED_NODE_ID}" ]]; then
-  validate_bootstrap_token_source
-fi
-prepare_production_node
-if [[ -n "${ENROLLED_NODE_ID}" ]]; then
-  validate_enrolled_identity
-else
+  STAGING_DIR="$(mktemp -d /var/tmp/ocservia-managed-node.XXXXXX)"
+  trap 'rm -rf -- "${STAGING_DIR}"; if [[ -n "${PACKAGE_DOWNLOAD}" ]]; then rm -f -- "${PACKAGE_DOWNLOAD}"; fi' EXIT
+  trap 'exit 1' HUP INT TERM
+  if native_package_satisfied; then
+    echo "native package ocservia-agent $(expected_installed_version) already installed; skipping the release download and package installation"
+  else
+    install_native_package
+  fi
+  # The verified native payload owns host validation. Run as root, before any
+  # registration identity, sealing material, final configuration or token use.
+  [[ -x "${PRIVD_BINARY}" ]] || fail "the native package did not install ${PRIVD_BINARY}"
+  "${PRIVD_BINARY}" --host-preflight ||
+    fail "host preflight failed before enrollment; follow the resource diagnostic, correct the host deliberately, and rerun"
+  AGENT_GID="$(id -g ocserv-agent 2>/dev/null)" ||
+    fail "the ocserv-agent group does not exist; the native package lifecycle must create it"
+  [[ "${AGENT_GID}" =~ ^[0-9]+$ ]] ||
+    fail "cannot resolve the ocserv-agent group id"
+  detect_enrolled_node
+  prepare_production_node
   prepare_identity
-fi
-prepare_bootstrap_token
-converge_enrollment
+  prepare_bootstrap_token
+  converge_enrollment
+}
+
+main

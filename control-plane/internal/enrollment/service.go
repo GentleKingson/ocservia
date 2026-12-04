@@ -158,40 +158,13 @@ func (s *Service) ValidateEnrollment(ctx context.Context, request *agentv1.Enrol
 	if err := verifyEnrollmentProof(request); err != nil {
 		return err
 	}
-	digest, ok := bootstrapTokenDigest(request.GetToken())
-	if !ok {
-		return ErrInvalidToken
-	}
 	tx, err := postgres.Begin(ctx, s.backend, database.ReadCommitted)
 	if err != nil {
 		return err
 	}
 	defer tx.Cleanup()
-	store := tx.EnrollmentStore()
-	token, err := store.TokenByHash(ctx, digest[:], false)
-	if errors.Is(err, database.ErrNotFound) {
-		return ErrInvalidToken
-	}
-	if err != nil {
-		return fmt.Errorf("validate enrollment token: %w", err)
-	}
-	if token.Environment != request.GetEnvironment() || (len(token.ExpectedEndpoint) != 0 && !slices.Equal(token.ExpectedEndpoint, request.GetEndpointId())) {
-		return ErrInvalidToken
-	}
-	if token.ConsumedAt != nil {
-		if token.ConsumedNode == nil || !slices.Equal(token.Endpoint, request.GetEndpointId()) {
-			return ErrInvalidToken
-		}
-		node, err := store.NodeByID(ctx, *token.ConsumedNode, enrollmentstore.ForShare)
-		if err != nil || node.WorkspaceID != token.WorkspaceID || !bootstrapNodeState(node) || !slices.Equal(node.Endpoint, token.Endpoint) {
-			return ErrInvalidToken
-		}
-		return nil
-	}
-	if !tokenUnexpired(token.ExpiresAt, s.now()) {
-		return ErrInvalidToken
-	}
-	return nil
+	_, err = s.enrollmentToken(ctx, tx.EnrollmentStore(), request, false)
+	return err
 }
 
 // Recheck expiry after all admission and node/key lock waits. Returning false
@@ -215,6 +188,45 @@ func bootstrapTokenDigest(value string) ([sha256.Size]byte, bool) {
 	return sha256.Sum256([]byte(value)), true
 }
 
+// enrollmentToken is the shared admission/replay policy. The actual enrollment
+// repeats it under the token lock; preflight never grants mutation authority.
+func (s *Service) enrollmentToken(ctx context.Context, store postgres.EnrollmentStore, request *agentv1.EnrollRequest, lock bool) (enrollmentstore.Token, error) {
+	digest, ok := bootstrapTokenDigest(request.GetToken())
+	if !ok {
+		return enrollmentstore.Token{}, ErrInvalidToken
+	}
+	token, err := store.TokenByHash(ctx, digest[:], lock)
+	if errors.Is(err, database.ErrNotFound) {
+		return token, ErrInvalidToken
+	}
+	if err != nil {
+		return token, err
+	}
+	if token.Environment != request.GetEnvironment() || (len(token.ExpectedEndpoint) != 0 && !slices.Equal(token.ExpectedEndpoint, request.GetEndpointId())) {
+		return token, ErrInvalidToken
+	}
+	if token.ConsumedAt == nil {
+		if !tokenUnexpired(token.ExpiresAt, s.now()) || len(token.Endpoint) != 0 || token.ConsumedNode != nil {
+			return token, ErrInvalidToken
+		}
+		return token, nil
+	}
+	if token.ConsumedNode == nil || !slices.Equal(token.Endpoint, request.GetEndpointId()) {
+		return token, ErrEndpointMismatch
+	}
+	node, err := store.NodeByID(ctx, *token.ConsumedNode, enrollmentstore.ForShare)
+	if err != nil || node.WorkspaceID != token.WorkspaceID || !bootstrapNodeState(node) || !slices.Equal(node.Endpoint, token.Endpoint) {
+		return token, ErrInvalidToken
+	}
+	if match, err := sealingKeysMatch(ctx, store, node.ID, request.GetSealingKeys()); err != nil || !match {
+		return token, ErrEndpointMismatch
+	}
+	if match, err := supportedCapabilitiesMatch(ctx, store, node.ID, request.GetCapabilities()); err != nil || !match {
+		return token, ErrEndpointMismatch
+	}
+	return token, nil
+}
+
 func bootstrapNodeState(node enrollmentstore.Node) bool {
 	return (node.Status == "active" || node.Status == "offline") && node.EndpointState == "active"
 }
@@ -226,45 +238,19 @@ func (s *Service) Enroll(ctx context.Context, request *agentv1.EnrollRequest) (*
 	if err := verifyEnrollmentProof(request); err != nil {
 		return nil, err
 	}
-	digest, ok := bootstrapTokenDigest(request.GetToken())
-	if !ok {
-		return nil, ErrInvalidToken
-	}
 	tx, err := postgres.Begin(ctx, s.backend, database.ReadCommitted)
 	if err != nil {
 		return nil, fmt.Errorf("begin node bootstrap enrollment: %w", err)
 	}
 	defer tx.Cleanup()
 	store := tx.EnrollmentStore()
-	token, err := store.TokenByHash(ctx, digest[:], true)
-	if errors.Is(err, database.ErrNotFound) {
-		return nil, ErrInvalidToken
-	}
+	token, err := s.enrollmentToken(ctx, store, request, true)
 	if err != nil {
-		return nil, fmt.Errorf("lock node bootstrap token: %w", err)
+		return nil, err
 	}
 	workspaceID, expectedName := token.WorkspaceID, token.ExpectedName
-	if token.Environment != request.GetEnvironment() || (len(token.ExpectedEndpoint) != 0 && !slices.Equal(token.ExpectedEndpoint, request.GetEndpointId())) {
-		return nil, ErrInvalidToken
-	}
 	if token.ConsumedAt != nil {
-		if token.ConsumedNode == nil || len(token.Endpoint) != 32 || subtle.ConstantTimeCompare(token.Endpoint, request.GetEndpointId()) != 1 {
-			return nil, ErrEndpointMismatch
-		}
-		node, err := store.NodeByID(ctx, *token.ConsumedNode, enrollmentstore.ForShare)
-		if err != nil || node.WorkspaceID != workspaceID || !bootstrapNodeState(node) || subtle.ConstantTimeCompare(node.Endpoint, request.GetEndpointId()) != 1 {
-			return nil, ErrInvalidToken
-		}
-		if match, err := sealingKeysMatch(ctx, store, node.ID, request.GetSealingKeys()); err != nil || !match {
-			return nil, ErrEndpointMismatch
-		}
-		if match, err := supportedCapabilitiesMatch(ctx, store, node.ID, request.GetCapabilities()); err != nil || !match {
-			return nil, ErrEndpointMismatch
-		}
 		return &agentv1.EnrollResponse{Result: agentv1.HandshakeResult_HANDSHAKE_RESULT_ACCEPTED, NodeId: (*token.ConsumedNode)[:], ControllerEndpointId: s.controllerEndpointID}, nil
-	}
-	if !tokenUnexpired(token.ExpiresAt, s.now()) || len(token.Endpoint) != 0 || token.ConsumedNode != nil {
-		return nil, ErrInvalidToken
 	}
 	if err := audit.LockChainTx(ctx, tx, workspaceID); err != nil {
 		return nil, err
