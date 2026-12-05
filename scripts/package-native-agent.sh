@@ -51,9 +51,13 @@ PREINSTALL
 } >"${work}/preinstall.sh"
 # dpkg --configure can resume independently of preinst after a failed unpack.
 cat "${work}/preinstall.sh" "${ROOT}/deploy/package/postinstall.sh" >"${work}/postinstall.sh"
-chmod 0755 "${work}/preinstall.sh" "${work}/postinstall.sh"
+# Keep cleanup in dpkg's retained postrm, not in a package-owned executable.
+sed -e "/^@UNINSTALL@\$/r ${ROOT}/deploy/managed-node/uninstall.py" \
+  -e '/^@UNINSTALL@$/d' "${ROOT}/deploy/package/postremove.sh" >"${work}/postremove.sh"
+chmod 0755 "${work}/preinstall.sh" "${work}/postinstall.sh" "${work}/postremove.sh"
 sed -e "s/@VERSION@/${VERSION}/g" -e "s/@ARCH@/${PACKAGE_ARCH}/g" \
   -e "s|@PREINSTALL@|${work}/preinstall.sh|g" -e "s|@POSTINSTALL@|${work}/postinstall.sh|g" \
+  -e "s|@POSTREMOVE@|${work}/postremove.sh|g" \
   "${ROOT}/deploy/package/nfpm.yaml" >"${config}"
 cd "${ROOT}"
 for binary in ocservia-agent ocservia-privd ocservia-upgrader; do

@@ -3,13 +3,10 @@ set -eu
 if [ -d /run/systemd/system ]; then
   systemctl daemon-reload
 fi
-if [ "${1:-}" = purge ]; then
-  for path in /etc/ocservia-agent /var/lib/ocservia-agent /var/lib/ocservia-privd \
-      /var/lib/ocservia-upgrade /var/lib/ocservia-bootstrap /var/lib/ocservia-vpn-audit \
-      /var/cache/ocservia-agent /var/cache/ocservia-upgrade; do
-    if [ -e "$path" ]; then
-      echo 'Agent data retained. Run the pinned uninstall-node --purge to clean up local data.' >&2
-      exit 1
-    fi
-  done
+# Embed the shared implementation when packaging: postrm must work after dpkg
+# has removed the binaries, including a later purge of a removed package.
+if [ "${1:-}" = purge ] && [ "${OCSERVIA_LIFECYCLE_CHILD:-}" != 1 ]; then
+  exec python3 - --package-postremove "$@" <<'OCSERVIA_UNINSTALL'
+@UNINSTALL@
+OCSERVIA_UNINSTALL
 fi
