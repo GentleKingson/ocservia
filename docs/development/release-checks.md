@@ -2,6 +2,13 @@
 
 Pick the smallest validation target that covers what you changed. Direct `go`, `cargo`, or `npm` commands require `source scripts/env.sh` from the repository root first, and Go checks require a private `0700` `TMPDIR` (handled automatically by `scripts/go-check.sh`).
 
+## Development and delivery
+
+- **Default: Commit / Push `main`**. Complete the smallest local checks covering a routine change, commit directly to `main`, then push directly to `main` with explicit user authorization. The existing Basic CI automatically checks the pushed change set; creating a PR, waiting for PR CI, and merging a PR are not required delivery steps.
+- **Optional PR review**. Large refactors, security-sensitive changes, and multi-contributor work may use a PR for review. Creating or merging a PR still requires explicit authorization.
+- **CI failure recovery**. Restore `main` with a fix commit or `git revert`; subsequent pushes remain subject to the existing user-authorization boundary. Force push is prohibited.
+- **Release boundary**. Direct pushes do not authorize tagging, publication, or deployment. Formal releases retain the same-SHA qualification and human confirmation described in [Release policy](#release-policy).
+
 ## Choose the validation scope
 
 | Scope | Primary entrypoint | Notes |
@@ -30,14 +37,14 @@ When intentionally updating wire fixtures, run the Go test with `UPDATE_STRICT_W
 
 ### Basic CI
 
-[`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) runs on every pull request and every push to `main` so the required `Basic CI Result` is always reported. The routing job runs documentation, public-repository policy, test hygiene, and source/systemd Agent boundary checks once. `scripts/ci-relevance.sh` selects the remaining jobs (`ci-tools`, `go`, `rust`, `web`, `database-smoke`) from the changed inputs. For example, Protobuf changes select contract, Go, and Rust checks; OpenAPI changes select contract, Go, and Web checks because the Controller checks route conformance against the spec. Shared tooling and unknown paths select all suites. Automatic runs use `quick` (`go-check.sh standard`); manual `workflow_dispatch` runs all suites with either `quick` or `full` (`go-check.sh full`).
+[`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) runs on every push to `main` and on optional pull requests, reporting `Basic CI Result` for the checked candidate SHA. The routing job runs documentation, public-repository policy, test hygiene, and source/systemd Agent boundary checks once. `scripts/ci-relevance.sh` selects the remaining jobs (`ci-tools`, `go`, `rust`, `web`, `database-smoke`) from the changed inputs. For example, Protobuf changes select contract, Go, and Rust checks; OpenAPI changes select contract, Go, and Web checks because the Controller checks route conformance against the spec. Shared tooling and unknown paths select all suites. Automatic runs use `quick` (`go-check.sh standard`); manual `workflow_dispatch` runs all suites with either `quick` or `full` (`go-check.sh full`).
 
 Controller build-cache refresh selects affected image inputs on pushes to `main`. It is not part of `Basic CI Result` and does not replace the release builds or smoke checks.
 
 ## Release policy
 
 - **Qualification (`release-check.yml`)**: Runs on `main` for a target version (`X.Y.Z` or `X.Y.Z-rc.N`). It verifies same-commit `Basic CI Result`, calls `security.yml` for Go, Rust, and production Web dependency advisories, builds native `amd64`/`arm64` Agent packages and Controller images (with `amd64` OS vulnerability scanning via `scripts/scan-release-images.sh`, dual-arch native image smoke via `scripts/release-controller-image-smoke.sh`, and asset verification via `scripts/validate-release-packages.sh`), and writes the `release-check.json` receipt.
-- **Publication (`release.yml`)**: Triggered on signed/approved `v*.*.*` tag pushes after `Release Check` passes, publishing immutable GitHub Release assets and container images.
+- **Publication (`release.yml`)**: After `Release Check` passes for the exact candidate SHA and a human confirms tagging, signed/approved `v*.*.*` tag pushes for that SHA trigger publication of immutable GitHub Release assets and container images.
 
 Agent package lifecycle checks reuse a locally available test image; otherwise they
 pull it with at most three attempts, waiting two and four seconds between retries.
