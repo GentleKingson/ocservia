@@ -9,6 +9,13 @@ Pick the smallest validation target that covers what you changed. Direct `go`, `
 - **CI failure recovery**. Restore `main` with a fix commit or `git revert`; subsequent pushes remain subject to the existing user-authorization boundary. Force push is prohibited.
 - **Release boundary**. Direct pushes do not authorize tagging, publication, or deployment. Formal releases retain the same-SHA qualification and human confirmation described in [Release policy](#release-policy).
 
+### Dependency maintenance
+
+- [Dependabot](../../.github/dependabot.yml) checks five independent entries monthly: Go Controller (`/control-plane`), Go Signer (`/signer`), Rust (`/rust`), npm (`/web`), and GitHub Actions (`/`). Ordinary version updates allow only Patch releases within the current Minor version, grouped as `patch-updates` within each entry, with at most one open version-update PR per entry. Ordinary Minor and Major upgrades are not automated.
+- GitHub-native Dependabot Security Updates remain independent of the monthly version-update schedule, Patch allowlist, and one-PR limit; security fixes may cross Minor or Major versions, subject to GitHub's separate security-update limits. Do not add blanket dependency ignores or hard-coded version ceilings that block security fixes.
+- Manually review Minor upgrades together each quarter. Evaluate Major upgrades and cross-Minor upgrades of `0.x` dependencies explicitly for compatibility and business need. Resolution failures, incompatibilities, and vulnerabilities that cannot be fixed automatically retain the existing failure feedback for manual handling; never automatically relax version constraints to bypass them.
+- Preserve npm exact versions and `package-lock.json`, Rust `=x.y.z` requirements and `Cargo.lock`, Go Modules MVS with `go.mod`/`go.sum`, existing GitHub Actions version references and SHA pins, toolchain locks, dependency-integrity checks, and Release Dependency Audit.
+
 ## Choose the validation scope
 
 | Scope | Primary entrypoint | Notes |
