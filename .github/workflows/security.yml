@@ -1,9 +1,6 @@
-name: Security Checks
+name: Release Dependency Audit
 
 on:
-  schedule:
-    - cron: '23 3 * * 1'
-  workflow_dispatch:
   workflow_call:
 
 permissions:

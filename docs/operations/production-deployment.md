@@ -196,12 +196,15 @@ application URL and CA certificate.
 
 ### Security review posture
 
+- Routine security monitoring uses GitHub-native **Security and quality**:
+  Dependabot, CodeQL, and Secret scanning with Push Protection.
 - Source dependency advisories (`govulncheck` for Go, `cargo audit` for the
   relay lockfile plus `cargo deny check advisories` for Rust, and
   `npm audit --omit=dev --audit-level=high` for production Web dependencies) run
-  both on schedule and directly inside `Release Check` via
-  [`security.yml`](../../.github/workflows/security.yml). Repository secrets are
-  guarded by GitHub Secret Scanning with Push Protection.
+  only during `Release Check` via
+  [`Release Dependency Audit`](../../.github/workflows/security.yml), a reusable
+  workflow with no schedule or standalone manual trigger. Audit failures block
+  release qualification; dependency security scans are not part of Basic CI.
   [SECURITY.md](../../SECURITY.md) covers vulnerability reporting and supported
   versions.
 - In Release Check, `build-controller-images` scans all 9 manifest images (the
