@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Prepare the console using the same pinned toolchain and lockfile as CI.
-exec "$(dirname -- "$0")/../scripts/bootstrap.sh" web
+# Prepare Go, Rust, and Web using the same pinned toolchains and lockfiles as CI.
+for profile in go-test rust-basic web; do
+  echo "Bootstrap ${profile}"
+  time "$(dirname -- "$0")/../scripts/bootstrap.sh" "${profile}"
+done
