@@ -47,6 +47,7 @@ const route = useRoute();
 const router = useRouter();
 const operations = useNodeOperations();
 const workspaceId = cachedWorkspaceId();
+const operationSessionRevision = operations.sessionRevision;
 const section = computed(() =>
   ["#node-sessions", "#node-users-groups", "#node-management"].includes(
     route.hash,
@@ -136,10 +137,12 @@ const dialogContext: Pick<
   currentNode,
   readReady,
   async trackOperation(context, operation) {
+    // The mutation can acknowledge after navigation, but not into a new login.
     if (
       !workspaceId ||
       context.workspaceId !== workspaceId ||
-      cachedWorkspaceId() !== workspaceId
+      cachedWorkspaceId() !== workspaceId ||
+      operations.sessionRevision !== operationSessionRevision
     )
       return;
     await operations.track(context.nodeId, () => Promise.resolve(operation));
@@ -175,15 +178,19 @@ function closeNodeDialogs(): void {
 
 watch(
   routeNodeId,
-  () => {
+  (nodeId) => {
+    operations.setDisplayedNode(nodeId || undefined);
     closeNodeDialogs();
     sessionSearch.value = "";
     sessionSort.value = "id";
     ipBanSearch.value = "";
   },
-  { flush: "sync" },
+  { immediate: true, flush: "sync" },
 );
-onBeforeUnmount(closeNodeDialogs);
+onBeforeUnmount(() => {
+  operations.setDisplayedNode();
+  closeNodeDialogs();
+});
 
 const upgradeEligible = computed(
   () =>
