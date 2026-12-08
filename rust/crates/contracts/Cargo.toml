@@ -19,6 +19,7 @@ prost-types.workspace = true
 rustix.workspace = true
 rustls-pki-types = { workspace = true, optional = true }
 serde.workspace = true
+thiserror.workspace = true
 tokio = { workspace = true, features = ["net"], optional = true }
 tonic = { workspace = true, optional = true }
 tonic-prost = { workspace = true, optional = true }

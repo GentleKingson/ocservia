@@ -27,6 +27,7 @@ license = "Apache-2.0"
 rust-version = "1.97.1"
 
 [workspace.dependencies]
+clap = { version = "=4.6.7", default-features = false, features = ["derive", "std"] }
 prost = "=0.14.6"
 prost-types = "=0.14.6"
 tonic = "=0.14.9"
@@ -40,6 +41,7 @@ iroh-relay = { version = "=1.4.2", default-features = false, features = ["server
 hex = "=0.4.3"
 tracing = "=0.1.44"
 tracing-subscriber = "=0.3.23"
+thiserror = "=2.0.21"
 zeroize = "=1.9.2"
 rustix = { version = "=1.1.6", features = ["fs", "process"] }
 tower = "=0.5.3"

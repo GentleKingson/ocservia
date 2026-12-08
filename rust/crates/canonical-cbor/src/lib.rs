@@ -3,8 +3,6 @@
 
 #![forbid(unsafe_code)]
 
-use std::fmt;
-
 use ciborium::Value;
 use serde::{Serialize, Serializer};
 use sha2::{Digest, Sha256};
@@ -44,30 +42,21 @@ impl Serialize for OptBytes<'_> {
 }
 
 /// Errors returned while producing deterministic CBOR transcripts.
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// Serde conversion into a CBOR value failed.
+    #[error("canonical CBOR serialize error: {0}")]
     Serialize(String),
     /// Floating-point values are disallowed in canonical transcripts.
+    #[error("floats are not permitted in canonical CBOR")]
     UnsupportedFloat,
     /// CBOR tags are disallowed in canonical transcripts.
+    #[error("CBOR tags are not permitted in canonical CBOR")]
     UnsupportedTag,
     /// A map contained duplicate keys after canonicalization.
+    #[error("duplicate map key in canonical CBOR")]
     DuplicateMapKey,
 }
-
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Serialize(msg) => write!(f, "canonical CBOR serialize error: {msg}"),
-            Self::UnsupportedFloat => f.write_str("floats are not permitted in canonical CBOR"),
-            Self::UnsupportedTag => f.write_str("CBOR tags are not permitted in canonical CBOR"),
-            Self::DuplicateMapKey => f.write_str("duplicate map key in canonical CBOR"),
-        }
-    }
-}
-
-impl std::error::Error for Error {}
 
 /// Encodes `value` using RFC 8949 Section 4.2.1 Core Deterministic CBOR
 /// prefixed with `domain`.

@@ -9,8 +9,6 @@ mod semantic_hash;
 #[allow(clippy::too_many_lines)]
 mod tests;
 
-use std::fmt;
-
 use ed25519_dalek::VerifyingKey;
 use ocservia_canonical_cbor::{marshal, serialize_bytes};
 use ocservia_contracts::generated::ocserv::platform::agent::v1::{
@@ -127,7 +125,8 @@ pub struct VerifiedSessionGrant {
 }
 
 /// A fail-closed authorization validation error.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
+#[error("Controller command authorization rejected: {}", self.code())]
 pub enum AuthorizationError {
     Missing,
     UnsupportedVersion,
@@ -153,18 +152,6 @@ impl AuthorizationError {
         }
     }
 }
-
-impl fmt::Display for AuthorizationError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            formatter,
-            "Controller command authorization rejected: {}",
-            self.code()
-        )
-    }
-}
-
-impl std::error::Error for AuthorizationError {}
 
 /// Projects a Protobuf artifact grant into its independent claims model.
 ///

@@ -2,7 +2,6 @@
 
 #![forbid(unsafe_code)]
 
-use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write as _};
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
@@ -237,7 +236,8 @@ fn invalid_key(detail: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, detail)
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+#[error("{}", self.code())]
 pub enum ReceiptError {
     Missing,
     UnsupportedVersion,
@@ -256,14 +256,6 @@ impl ReceiptError {
         }
     }
 }
-
-impl fmt::Display for ReceiptError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(self.code())
-    }
-}
-
-impl std::error::Error for ReceiptError {}
 
 #[must_use]
 pub fn key_id(key: &VerifyingKey) -> String {

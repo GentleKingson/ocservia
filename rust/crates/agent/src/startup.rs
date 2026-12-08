@@ -1,5 +1,6 @@
 use crate::ENROLL_ALPN;
 use crate::session::{controller_dial_target, exchange_message, supported_capabilities};
+use clap::{CommandFactory as _, Parser, builder::TypedValueParser as _};
 use iroh::endpoint::{RelayMode, VarInt, presets};
 use iroh::{Endpoint, EndpointId};
 use ocservia_agent_protocol::{PrivdResponse, privd_response};
@@ -12,6 +13,8 @@ use ocservia_contracts::relay::{
     validate_owner_or_root_group_token_file, with_relay_tls_roots,
 };
 use std::env;
+use std::error::Error as _;
+use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -190,124 +193,147 @@ pub(super) fn load_controller_command_keys(
     Ok(Some(ControllerCommandKeyring::new(keys)?))
 }
 
-#[allow(clippy::too_many_lines)]
-pub(super) fn parse_args() -> Result<Config, io::Error> {
-    let mut config = Config {
-        identity_dir: PathBuf::from("/var/lib/ocservia-agent/identity"),
-        journal: PathBuf::from("/var/lib/ocservia-agent/agent.db"),
-        privd_socket: PathBuf::from("/run/ocserv-platform/privd.sock"),
-        controller: None,
-        node_id: None,
-        probe_only: false,
-        relay_mode: RelayMode::Disabled,
-        command_verification_key_files: Vec::new(),
-        prepare_enrollment: false,
-        enrollment_token_file: None,
-        enrollment_environment: None,
-        sealing_keys: Vec::new(),
-        stats_file: None,
-        relay_ca_file: None,
-    };
-    let mut relay_mode = String::from("disabled");
-    let mut relay_url = None;
-    let mut relay_token_file = None;
-    let mut user_seal_key_id = None;
-    let mut user_seal_key_sha256 = None;
-    let mut p12_seal_key_id = None;
-    let mut p12_seal_key_sha256 = None;
-    let mut args = env::args().skip(1);
-    while let Some(argument) = args.next() {
-        match argument.as_str() {
-            "--identity-dir" => {
-                config.identity_dir = PathBuf::from(required(&mut args, "--identity-dir")?);
-            }
-            "--journal" => config.journal = PathBuf::from(required(&mut args, "--journal")?),
-            "--privd-socket" => {
-                config.privd_socket = PathBuf::from(required(&mut args, "--privd-socket")?);
-            }
-            "--controller" => {
-                config.controller = Some(
-                    required(&mut args, "--controller")?
-                        .parse()
-                        .map_err(|_| invalid("controller EndpointID invalid"))?,
-                );
-            }
-            "--node-id" => {
-                config.node_id = Some(
-                    required(&mut args, "--node-id")?
-                        .parse()
-                        .map_err(|_| invalid("node ID invalid"))?,
-                );
-            }
-            "--probe-privd-only" => config.probe_only = true,
-            "--controller-command-key-file" => {
-                if config.command_verification_key_files.len() == 8 {
-                    return Err(invalid(
-                        "at most eight Controller command verification keys are allowed",
-                    ));
-                }
-                config
-                    .command_verification_key_files
-                    .push(PathBuf::from(required(
-                        &mut args,
-                        "--controller-command-key-file",
-                    )?));
-            }
-            "--prepare-enrollment" => config.prepare_enrollment = true,
-            "--enrollment-token-file" => {
-                config.enrollment_token_file = Some(PathBuf::from(required(
-                    &mut args,
-                    "--enrollment-token-file",
-                )?));
-            }
-            "--enrollment-environment" => {
-                config.enrollment_environment =
-                    Some(required(&mut args, "--enrollment-environment")?);
-            }
-            "--user-password-seal-key-id" => {
-                user_seal_key_id = Some(required(&mut args, "--user-password-seal-key-id")?);
-            }
-            "--user-password-seal-public-key-sha256" => {
-                user_seal_key_sha256 = Some(required(
-                    &mut args,
-                    "--user-password-seal-public-key-sha256",
-                )?);
-            }
-            "--p12-password-seal-key-id" => {
-                p12_seal_key_id = Some(required(&mut args, "--p12-password-seal-key-id")?);
-            }
-            "--p12-password-seal-public-key-sha256" => {
-                p12_seal_key_sha256 = Some(required(
-                    &mut args,
-                    "--p12-password-seal-public-key-sha256",
-                )?);
-            }
-            "--relay-mode" => relay_mode = required(&mut args, "--relay-mode")?,
-            "--relay-url" => {
-                if relay_url.is_some() {
-                    return Err(invalid("at most one --relay-url is allowed"));
-                }
-                relay_url = Some(required(&mut args, "--relay-url")?);
-            }
-            "--relay-token-file" => {
-                relay_token_file = Some(PathBuf::from(required(&mut args, "--relay-token-file")?));
-            }
-            "--stats-file" => {
-                config.stats_file = Some(PathBuf::from(required(&mut args, "--stats-file")?));
-            }
-            "--relay-ca-file" => {
-                let path = PathBuf::from(required(&mut args, "--relay-ca-file")?);
-                if !path.is_absolute() {
-                    return Err(invalid("--relay-ca-file must be an absolute path"));
-                }
-                config.relay_ca_file = Some(path);
-            }
-            _ => return Err(invalid("unknown agent argument")),
-        }
+#[derive(Parser)]
+#[command(
+    no_binary_name = true,
+    disable_help_flag = true,
+    args_override_self = true
+)]
+struct Args {
+    #[arg(long, default_value = "/var/lib/ocservia-agent/identity", value_parser = path_arg())]
+    identity_dir: PathBuf,
+    #[arg(long, default_value = "/var/lib/ocservia-agent/agent.db", value_parser = path_arg())]
+    journal: PathBuf,
+    #[arg(long, default_value = "/run/ocserv-platform/privd.sock", value_parser = path_arg())]
+    privd_socket: PathBuf,
+    #[arg(long, value_parser = |value: &str| value.parse::<EndpointId>().map_err(|_| invalid("controller EndpointID invalid")))]
+    controller: Option<EndpointId>,
+    #[arg(long, value_parser = |value: &str| value.parse::<Uuid>().map_err(|_| invalid("node ID invalid")))]
+    node_id: Option<Uuid>,
+    #[arg(long = "probe-privd-only")]
+    probe_only: bool,
+    #[arg(long = "controller-command-key-file", value_parser = path_arg())]
+    command_verification_key_files: Vec<PathBuf>,
+    #[arg(long)]
+    prepare_enrollment: bool,
+    #[arg(long, value_parser = path_arg())]
+    enrollment_token_file: Option<PathBuf>,
+    #[arg(long)]
+    enrollment_environment: Option<String>,
+    #[arg(long)]
+    user_password_seal_key_id: Option<String>,
+    #[arg(long)]
+    user_password_seal_public_key_sha256: Option<String>,
+    #[arg(long)]
+    p12_password_seal_key_id: Option<String>,
+    #[arg(long)]
+    p12_password_seal_public_key_sha256: Option<String>,
+    #[arg(long, default_value = "disabled")]
+    relay_mode: String,
+    #[arg(long)]
+    relay_url: Option<String>,
+    #[arg(long, value_parser = path_arg())]
+    relay_token_file: Option<PathBuf>,
+    #[arg(long, value_parser = path_arg())]
+    stats_file: Option<PathBuf>,
+    #[arg(long, value_parser = parse_relay_ca)]
+    relay_ca_file: Option<PathBuf>,
+}
+
+fn path_arg() -> impl clap::builder::TypedValueParser<Value = PathBuf> {
+    clap::builder::StringValueParser::new().map(PathBuf::from)
+}
+
+fn parse_relay_ca(value: &str) -> io::Result<PathBuf> {
+    let path = PathBuf::from(value);
+    if !path.is_absolute() {
+        return Err(invalid("--relay-ca-file must be an absolute path"));
     }
-    validate_absolute_paths(&config, relay_token_file.as_deref())?;
+    Ok(path)
+}
+
+pub(super) fn parse_args() -> Result<Config, io::Error> {
+    parse_args_from(env::args_os().skip(1))
+}
+
+fn parse_args_from(raw: impl Iterator<Item = impl Into<OsString>>) -> Result<Config, io::Error> {
+    let mut invalid_utf8 = None;
+    let mut raw = raw.map_while(|arg| {
+        arg.into()
+            .into_string()
+            .map_err(|arg| invalid_utf8 = Some(arg))
+            .ok()
+    });
+    let command = Args::command();
+    let mut tokens = Vec::new();
+    let mut key_count = 0;
+    let mut has_relay_url = false;
+    // Parse the complete prefix first so an earlier invalid value wins over a later syntax error.
+    let syntax_error = loop {
+        let Some(option) = raw.next() else { break None };
+        let arg = option.strip_prefix("--").and_then(|name| {
+            command
+                .get_arguments()
+                .find(|arg| arg.get_long() == Some(name))
+        });
+        let Some(arg) = arg else {
+            break Some(invalid("unknown agent argument"));
+        };
+        if !arg.get_action().takes_values() {
+            tokens.push(option);
+            continue;
+        }
+        if option == "--controller-command-key-file" {
+            if key_count == 8 {
+                break Some(invalid(
+                    "at most eight Controller command verification keys are allowed",
+                ));
+            }
+            key_count += 1;
+        } else if option == "--relay-url" && std::mem::replace(&mut has_relay_url, true) {
+            break Some(invalid("at most one --relay-url is allowed"));
+        }
+        let Some(value) = raw.next() else {
+            break Some(invalid(&format!("{option} requires a value")));
+        };
+        tokens.push(format!("{option}={value}"));
+    };
+    let args = Args::try_parse_from(tokens).map_err(|error| {
+        invalid(
+            &error
+                .source()
+                .expect("only value parsers can fail")
+                .to_string(),
+        )
+    })?;
+    // `env::args` panicked on invalid UTF-8 only if parsing reached that token.
+    if let Some(arg) = invalid_utf8 {
+        panic!("called `Result::unwrap()` on an `Err` value: {arg:?}");
+    }
+    if let Some(error) = syntax_error {
+        return Err(error);
+    }
+    let mut config = Config {
+        identity_dir: args.identity_dir,
+        journal: args.journal,
+        privd_socket: args.privd_socket,
+        controller: args.controller,
+        node_id: args.node_id,
+        probe_only: args.probe_only,
+        relay_mode: RelayMode::Disabled,
+        command_verification_key_files: args.command_verification_key_files,
+        prepare_enrollment: args.prepare_enrollment,
+        enrollment_token_file: args.enrollment_token_file,
+        enrollment_environment: args.enrollment_environment,
+        sealing_keys: Vec::new(),
+        stats_file: args.stats_file,
+        relay_ca_file: args.relay_ca_file,
+    };
+    let relay_url = args.relay_url.as_deref();
+    let relay_token_file = args.relay_token_file.as_deref();
+    validate_absolute_paths(&config, relay_token_file)?;
     if config.prepare_enrollment
-        && (relay_mode != "disabled" || relay_url.is_some() || relay_token_file.is_some())
+        && (args.relay_mode != "disabled" || relay_url.is_some() || relay_token_file.is_some())
     {
         return Err(invalid(
             "enrollment preparation does not accept relay configuration",
@@ -316,16 +342,12 @@ pub(super) fn parse_args() -> Result<Config, io::Error> {
     validate_enrollment_mode(&config)?;
     config.sealing_keys = build_sealing_keys(
         &config,
-        user_seal_key_id,
-        user_seal_key_sha256,
-        p12_seal_key_id,
-        p12_seal_key_sha256,
+        args.user_password_seal_key_id,
+        args.user_password_seal_public_key_sha256,
+        args.p12_password_seal_key_id,
+        args.p12_password_seal_public_key_sha256,
     )?;
-    config.relay_mode = build_relay_mode(
-        &relay_mode,
-        relay_url.as_deref(),
-        relay_token_file.as_deref(),
-    )?;
+    config.relay_mode = build_relay_mode(&args.relay_mode, relay_url, relay_token_file)?;
     Ok(config)
 }
 
@@ -462,11 +484,6 @@ pub(super) fn build_relay_mode(
     ocservia_contracts::relay::build_relay_mode(mode, raw_url, token_file, |file| {
         validate_owner_or_root_group_token_file(file, expected_owner, expected_group, "relay token")
     })
-}
-
-fn required(args: &mut impl Iterator<Item = String>, name: &str) -> Result<String, io::Error> {
-    args.next()
-        .ok_or_else(|| invalid(&format!("{name} requires a value")))
 }
 
 pub(super) fn invalid(detail: &str) -> io::Error {

@@ -5,6 +5,8 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -128,8 +130,8 @@ func decodeStrictJSON(w http.ResponseWriter, r *http.Request, target any) bool {
 		writeProblem(w, r, http.StatusUnsupportedMediaType, "https://ocservia.dev/problems/unsupported-media-type", "Unsupported media type", "Content-Type must be application/json")
 		return false
 	}
-	// limitBody has already bounded the request. Check before encoding/json
-	// can silently replace malformed UTF-8 in strings with U+FFFD.
+	// limitBody has already bounded the request. Reject malformed input bytes,
+	// while keeping the legacy replacement of unpaired escaped surrogates.
 	body, err := io.ReadAll(r.Body)
 	var tooLarge *http.MaxBytesError
 	if errors.As(err, &tooLarge) {
@@ -140,68 +142,39 @@ func decodeStrictJSON(w http.ResponseWriter, r *http.Request, target any) bool {
 		writeProblem(w, r, http.StatusBadRequest, "https://ocservia.dev/problems/invalid-request", "Invalid request", "request body must be valid UTF-8 JSON")
 		return false
 	}
-	if hasDuplicateKey(body) {
+	// Check member names before case folding: distinct spellings of a known
+	// field are allowed, but an exact repeated name in any object is not.
+	decoder := jsontext.NewDecoder(bytes.NewReader(body), jsontext.AllowInvalidUTF8(true))
+	var end int64
+	for {
+		var token jsontext.Token
+		token, err = decoder.ReadToken()
+		if err != nil {
+			break
+		}
+		if token.Kind() == '0' {
+			// The legacy Token scan stopped at a number outside float64 range.
+			if _, err = token.Float(); err != nil {
+				break
+			}
+		}
+		if end == 0 && decoder.StackDepth() == 0 {
+			end = decoder.InputOffset()
+		}
+	}
+	if errors.Is(err, jsontext.ErrDuplicateName) {
 		writeProblem(w, r, http.StatusBadRequest, "https://ocservia.dev/problems/invalid-request", "Invalid request", "request body must not repeat an object member")
 		return false
 	}
-	decoder := json.NewDecoder(bytes.NewReader(body))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(target); err != nil {
+	if end == 0 || jsonv2.Unmarshal(body[:end], target, json.DefaultOptionsV1(), jsonv2.RejectUnknownMembers(true)) != nil {
 		writeProblem(w, r, http.StatusBadRequest, "https://ocservia.dev/problems/invalid-request", "Invalid request", "request body is invalid")
 		return false
 	}
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+	if !errors.Is(err, io.EOF) || decoder.InputOffset() != end {
 		writeProblem(w, r, http.StatusBadRequest, "https://ocservia.dev/problems/invalid-request", "Invalid request", "request body must contain one JSON value")
 		return false
 	}
 	return true
-}
-
-// hasDuplicateKey reports whether any object in the bounded body repeats a
-// member name, which encoding/json would otherwise resolve as last-wins.
-func hasDuplicateKey(body []byte) bool {
-	decoder := json.NewDecoder(bytes.NewReader(body))
-	type frame struct {
-		object bool
-		keys   map[string]bool
-		key    bool
-	}
-	var stack []*frame
-	for {
-		token, err := decoder.Token()
-		if err != nil {
-			return false
-		}
-		var top *frame
-		if len(stack) > 0 {
-			top = stack[len(stack)-1]
-		}
-		switch value := token.(type) {
-		case json.Delim:
-			switch value {
-			case '{', '[':
-				if top != nil && top.object {
-					top.key = true
-				}
-				stack = append(stack, &frame{object: value == '{', keys: map[string]bool{}, key: true})
-			default:
-				stack = stack[:len(stack)-1]
-			}
-			continue
-		case string:
-			if top != nil && top.object && top.key {
-				if top.keys[value] {
-					return true
-				}
-				top.keys[value] = true
-				top.key = false
-				continue
-			}
-		}
-		if top != nil && top.object {
-			top.key = true
-		}
-	}
 }
 
 func parseUUIDv7(value string) (uuid.UUID, error) {

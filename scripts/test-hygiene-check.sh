@@ -17,15 +17,6 @@ import sys
 root = Path(sys.argv[1])
 
 DB_ENV_RE = re.compile(r"OCSERV_TEST_(?:OWNER_|INITIALIZATION_)?DATABASE_URL")
-SMOKE_SCRIPTS = {
-    "deploy/production/controller-release-smoke.sh",
-    "scripts/agent-package-lifecycle-smoke.sh", "scripts/database-postgres-smoke.sh",
-    "scripts/e2e.sh", "scripts/release-controller-image-smoke.sh", "scripts/validate-release-packages.sh",
-}
-OPERATOR_SCRIPTS = {
-    "scripts/check-agent-storage.sh", "scripts/export-node-sealing-keys.py",
-    "scripts/postgres-backup.sh", "scripts/verify-bootstrap-endpoint.sh",
-}
 # Use rustfmt indentation for inline modules rather than counting braces inside Rust code and strings.
 RUST_TEST_MODULE_RE = re.compile(
     r"^(?P<indent>[ \t]*)#\[cfg\(test\)\][ \t]*\n"
@@ -42,6 +33,8 @@ generated = {path for path, value in zip(attrs[::3], attrs[2::3]) if value == b"
 production = ("go", "rust", "web", "python_shell")
 counts = dict.fromkeys((*production, "engineering", "schema_sql", "generated", "test"), 0)
 violations = []
+web_sources = {".ts", ".vue", ".js", ".mjs", ".css", ".html"}
+config_suffixes = {".yaml", ".yml", ".toml", ".json", ".lock", ".mod", ".work", ".jq"}
 
 
 def check_rust_sleep(rel, lines, start=1):
@@ -55,43 +48,33 @@ for entry in sorted(set(files.split(b"\0")) - {b""}):
     path = root / rel
     name = path.name
     suffix = path.suffix
-    if (suffix in {".lock", ".sum", ".md"} or name in {"package-lock.json", "checksums.txt", "CODEOWNERS"}
-            or {"testdata", "fixture", "fixtures"}.intersection(Path(rel).parts)):
-        continue
-
+    parts = Path(rel).parts
     if entry in generated:
         category = "generated"
-    elif rel in SMOKE_SCRIPTS:
-        category = "test"
+    elif (suffix in {".sum", ".md"} or name.endswith(("Cargo.lock", "-lock.json"))
+          or {"testdata", "fixture", "fixtures"}.intersection(parts)):
+        continue
     elif suffix == ".go":
         category = "test" if name.endswith("_test.go") else "go"
     elif suffix == ".rs":
-        if ("/tests/" in f"/{rel}" or rel.startswith("rust/crates/test-support/")
-                or rel.endswith(("_test.rs", "_tests.rs", "/tests.rs"))):
+        category = "rust"
+        if "tests" in parts or "test-support" in parts or name.endswith(("_test.rs", "_tests.rs")) or name == "tests.rs":
             category = "test"
-        else:
-            category = "engineering" if name == "build.rs" else "rust"
-    elif rel.startswith("web/") and suffix in {".ts", ".vue", ".js", ".mjs", ".css", ".html"}:
-        if rel.startswith(("web/test/", "web/e2e/")) or ".test." in name or ".spec." in name:
-            category = "test"
-        else:
-            category = "web" if rel.startswith("web/src/") or rel == "web/index.html" else "engineering"
-    elif ((rel.startswith("deploy/") and suffix in {".sh", ".py"})
-          or rel == "deploy/managed-node/vpn-session-hook" or rel in OPERATOR_SCRIPTS):
-        category = "python_shell"
-    elif (rel == "openapi/openapi.yaml" or (rel.startswith("proto/") and suffix == ".proto")
-          or (rel.startswith(("control-plane/migrations/", "deploy/")) and suffix == ".sql")):
-        category = "schema_sql"
+        elif name == "build.rs":
+            category = "engineering"
     elif rel.startswith(("web/test/", "web/e2e/")):
-        continue  # Non-source test data is not engineering configuration.
-    elif (name == "Dockerfile" or suffix == ".Dockerfile"
-          or (rel.startswith(("scripts/", "deploy/", ".github/", "proto/", "openapi/", "rust/", "web/"))
-              and suffix in {".sh", ".py", ".jq", ".js", ".mjs", ".yaml", ".yml", ".toml",
-                             ".service", ".conf", ".example", ".caddy", ".acme", ".template", ".sysusers", ".tmpfiles"})
-          or name in {"Caddyfile", "go.mod"}
-          or rel in {".agents/setup", ".gitattributes", ".gitignore", ".dockerignore", ".tool-versions", ".nvmrc",
-                     ".node-version", "Makefile", "go.work", "install.env.example", "openapi/approved-retirements.txt",
-                     "web/.prettierignore", "web/components.json", "web/package.json", "web/tsconfig.json"}):
+        if suffix not in web_sources:
+            continue
+        category = "test"
+    elif rel.startswith("web/") and suffix in web_sources:
+        category = "test" if ".test." in name or ".spec." in name else "web"
+    elif suffix in {".proto", ".sql"} or rel == "openapi/openapi.yaml":
+        category = "schema_sql"
+    elif parts[0] in {"scripts", "deploy"} and (suffix in {".sh", ".py"} or name.endswith("-hook")):
+        category = "test" if name.endswith("-smoke.sh") else "python_shell" if parts[0] == "deploy" else "engineering"
+    elif (parts[0] in {"deploy", ".github", ".agents"} or suffix in config_suffixes | {".Dockerfile", ".example"}
+          or name in {"Makefile", "Dockerfile", ".nvmrc", ".tool-versions", ".node-version"}
+          or name.endswith("ignore") or name == ".gitattributes"):
         category = "engineering"
     else:
         continue

@@ -131,45 +131,22 @@ fn write_runtime_stats_with_alive(
 }
 
 /// Failures of the runtime statistics writer.
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum StatsWriteError {
     /// No tokio runtime is available on this thread.
-    NoRuntime(tokio::runtime::TryCurrentError),
+    #[error("no tokio runtime is running")]
+    NoRuntime(#[source] tokio::runtime::TryCurrentError),
     /// The system clock is before the UNIX epoch.
-    Clock(std::time::SystemTimeError),
+    #[error("system clock is before the UNIX epoch")]
+    Clock(#[source] std::time::SystemTimeError),
     /// The statistics file could not be written or renamed.
+    #[error("runtime stats file {} is not writable", .path.display())]
     Write {
         /// The intended statistics file path.
         path: std::path::PathBuf,
         /// The underlying filesystem error.
         source: std::io::Error,
     },
-}
-
-impl std::fmt::Display for StatsWriteError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::NoRuntime(_) => write!(formatter, "no tokio runtime is running"),
-            Self::Clock(_) => write!(formatter, "system clock is before the UNIX epoch"),
-            Self::Write { path, .. } => {
-                write!(
-                    formatter,
-                    "runtime stats file {} is not writable",
-                    path.display()
-                )
-            }
-        }
-    }
-}
-
-impl std::error::Error for StatsWriteError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::NoRuntime(error) => Some(error),
-            Self::Clock(error) => Some(error),
-            Self::Write { source, .. } => Some(source),
-        }
-    }
 }
 
 #[cfg(test)]

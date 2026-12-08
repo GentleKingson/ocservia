@@ -12,6 +12,7 @@ ocservia-contracts = { version = "=0.1.0", path = "../contracts", default-featur
 ocservia-observability = { version = "=0.1.0", path = "../observability" }
 rustix.workspace = true
 sha2.workspace = true
+thiserror.workspace = true
 tracing.workspace = true
 uuid = { workspace = true, features = ["v7"] }
 

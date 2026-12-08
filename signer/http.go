@@ -1,10 +1,10 @@
 package main
 
 import (
-	"bytes"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"io"
 	"math/big"
@@ -22,9 +22,8 @@ type statusError int
 func (e statusError) Error() string { return http.StatusText(int(e)) }
 
 func decodeStrictJSON(body []byte, dst any) bool {
-	decoder := json.NewDecoder(bytes.NewReader(body))
-	decoder.DisallowUnknownFields()
-	return decoder.Decode(dst) == nil && decoder.Decode(new(any)) == io.EOF
+	// Request fields retain legacy case folding, duplicate and null handling.
+	return jsonv2.Unmarshal(body, dst, json.DefaultOptionsV1(), jsonv2.RejectUnknownMembers(true)) == nil
 }
 
 func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {

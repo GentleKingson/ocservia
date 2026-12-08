@@ -7,7 +7,7 @@ use ocservia_agent_protocol::{
 };
 
 /// Stable adapter failures.
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum AdapterError {
     /// Trusted resources must be absolute paths.
     InvalidResource,
@@ -50,7 +50,7 @@ pub enum AdapterError {
     /// Output did not match a supported version fixture.
     MalformedOutput,
     /// Local I/O failure.
-    Io(io::Error),
+    Io(#[source] io::Error),
 }
 
 impl std::fmt::Display for AdapterError {
@@ -107,15 +107,6 @@ impl std::fmt::Display for AdapterError {
             }
             Self::MalformedOutput => write!(formatter, "ocserv output format unsupported"),
             Self::Io(error) => write!(formatter, "fixed local resource failed: {error}"),
-        }
-    }
-}
-
-impl std::error::Error for AdapterError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Io(error) | Self::ResourceIo { source: error, .. } => Some(error),
-            _ => None,
         }
     }
 }

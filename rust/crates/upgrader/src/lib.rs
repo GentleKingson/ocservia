@@ -196,55 +196,37 @@ impl OperationState {
 }
 
 /// Failures of the durable upgrade boundary.
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum UpgradeStoreError {
     /// The typed intent or operation identity is malformed.
+    #[error("upgrade intent invalid: {0}")]
     Invalid(&'static str),
     /// An existing durable operation conflicts with this identity.
+    #[error("operation identity conflicts with a durable intent")]
     IdentityConflict,
     /// Another durable upgrade operation is active on this node.
+    #[error("another upgrade operation is active on this node")]
     ActiveConflict,
     /// The durable hierarchy failed a filesystem safety check.
+    #[error("durable upgrade state unsafe: {0}")]
     Unsafe(&'static str),
     /// The authorized package could not be resolved or verified.
+    #[error("trusted package refused: {0}")]
     Package(String),
     /// The package lifecycle failed after the intent was committed.
+    #[error("package lifecycle failed: {0}")]
     Lifecycle(String),
     /// Local I/O failure.
+    #[error("durable upgrade state I/O failed: {0}")]
     Io(io::Error),
 }
 
+// #[from] would also expose the I/O error through Error::source.
 impl From<io::Error> for UpgradeStoreError {
     fn from(error: io::Error) -> Self {
         Self::Io(error)
     }
 }
-
-impl std::fmt::Display for UpgradeStoreError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Invalid(detail) => write!(formatter, "upgrade intent invalid: {detail}"),
-            Self::IdentityConflict => {
-                write!(
-                    formatter,
-                    "operation identity conflicts with a durable intent"
-                )
-            }
-            Self::ActiveConflict => {
-                write!(
-                    formatter,
-                    "another upgrade operation is active on this node"
-                )
-            }
-            Self::Unsafe(detail) => write!(formatter, "durable upgrade state unsafe: {detail}"),
-            Self::Package(detail) => write!(formatter, "trusted package refused: {detail}"),
-            Self::Lifecycle(detail) => write!(formatter, "package lifecycle failed: {detail}"),
-            Self::Io(error) => write!(formatter, "durable upgrade state I/O failed: {error}"),
-        }
-    }
-}
-
-impl std::error::Error for UpgradeStoreError {}
 
 /// How privd starts the fixed upgrader unit for a committed intent.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

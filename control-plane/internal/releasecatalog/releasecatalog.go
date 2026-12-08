@@ -8,6 +8,8 @@ import (
 	"bytes"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"os"
@@ -50,12 +52,13 @@ func Load(path string) (*Catalog, error) {
 		return nil, fmt.Errorf("%w: read %s: %w", ErrInvalidManifest, path, err)
 	}
 	var file manifestFile
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&file); err != nil {
+	decoder := jsontext.NewDecoder(bytes.NewReader(raw), json.DefaultOptionsV1())
+	if err := jsonv2.UnmarshalDecode(decoder, &file, jsonv2.RejectUnknownMembers(true)); err != nil {
 		return nil, fmt.Errorf("%w: parse %s: %w", ErrInvalidManifest, path, err)
 	}
-	if decoder.More() {
+	// Preserve the original Decoder.More boundary: a closing delimiter at
+	// the start of the suffix was treated as the end of the input.
+	if rest := bytes.TrimLeft(raw[decoder.InputOffset():], " \t\r\n"); len(rest) != 0 && rest[0] != ']' && rest[0] != '}' {
 		return nil, fmt.Errorf("%w: parse %s: trailing content", ErrInvalidManifest, path)
 	}
 	if len(file.Releases) == 0 || len(file.Releases) > 512 {

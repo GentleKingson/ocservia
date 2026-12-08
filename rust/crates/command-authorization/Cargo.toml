@@ -14,6 +14,7 @@ ocservia-contracts = { version = "=0.1.0", path = "../contracts", default-featur
 rustix.workspace = true
 serde.workspace = true
 sha2.workspace = true
+thiserror.workspace = true
 
 [dev-dependencies]
 prost-types.workspace = true

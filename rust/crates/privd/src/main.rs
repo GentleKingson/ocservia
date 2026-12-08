@@ -1,4 +1,6 @@
 use std::env;
+use std::error::Error as _;
+use std::ffi::OsString;
 use std::io;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
@@ -7,6 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use clap::{CommandFactory as _, Parser, builder::TypedValueParser as _};
 use ocservia_command_authorization::{ControllerCommandKeyring, load_verification_key};
 use ocservia_contracts::generated::ocserv::platform::agent::v1::PrivdAttestationRegistrationV1;
 use ocservia_ocserv_adapter::{Adapter, FixedResources, Limits};
@@ -56,7 +59,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         "ocservia-privd",
         ocservia_contracts::agent_upgrade::release_version(),
     )?;
-    let (config, resources, limits) = parse_args_from(env::args().skip(1))?;
+    let (config, resources, limits) = parse_args_from(env::args_os().skip(1))?;
     let adapter = Adapter::new(resources, limits);
     adapter.cleanup_stale_user_staging().await?;
     adapter.cleanup_stale_config_plans().await?;
@@ -94,11 +97,7 @@ fn attestation_registration(
     mut args: impl Iterator<Item = String>,
 ) -> Result<serde_json::Value, io::Error> {
     let key_path = PathBuf::from(required(&mut args, "attestation key path")?);
-    let node_id = Uuid::parse_str(&required(&mut args, "node UUIDv7")?)
-        .map_err(|_| invalid("node ID invalid"))?;
-    if node_id.get_version_num() != 7 {
-        return Err(invalid("node ID must be UUIDv7"));
-    }
+    let node_id = parse_node_id(&required(&mut args, "node UUIDv7")?)?;
     let nonce = decode_registration_digest(&required(&mut args, "Controller nonce hex")?)?;
     let context =
         decode_registration_digest(&required(&mut args, "credential context SHA-256 hex")?)?;
@@ -110,7 +109,7 @@ fn attestation_registration(
     let registration = sign_registration(
         PrivdAttestationRegistrationV1 {
             version: 1,
-            node_id: node_id.as_bytes().to_vec(),
+            node_id: node_id.to_vec(),
             privd_attestation_key_id: key_id(&key.verifying_key()),
             public_key: key.verifying_key().as_bytes().to_vec(),
             controller_nonce: nonce.to_vec(),
@@ -138,131 +137,154 @@ fn decode_registration_digest(value: &str) -> io::Result<[u8; 32]> {
         .ok_or_else(|| invalid("digest must be 32-byte hex"))
 }
 
-#[allow(clippy::too_many_lines)]
-fn parse_args_from(
-    mut args: impl Iterator<Item = String>,
-) -> Result<(ServerConfig, FixedResources, Limits), io::Error> {
-    let mut socket = PathBuf::from("/run/ocserv-platform/privd.sock");
-    let mut agent_uid = None;
-    let mut node_id = None;
-    let mut endpoint_id = None;
-    let mut command_key_files = Vec::new();
-    let mut attestation_key_file = PathBuf::from("/var/lib/ocservia-privd/attestation.key");
-    let mut user_seal_key_file = None;
-    let mut user_seal_key_id = None;
-    let mut user_seal_public_key_sha256 = None;
-    let mut p12_seal_key_file = None;
-    let mut p12_seal_key_id = None;
-    let mut p12_seal_public_key_sha256 = None;
-    let mut upgrade_operations_dir = PathBuf::from(DEFAULT_OPERATIONS_DIR);
-    while let Some(argument) = args.next() {
-        match argument.as_str() {
-            "--socket" => socket = PathBuf::from(required(&mut args, "--socket")?),
-            "--agent-uid" => {
-                agent_uid = Some(
-                    required(&mut args, "--agent-uid")?
-                        .parse()
-                        .map_err(|_| invalid("agent UID invalid"))?,
-                );
-            }
-            "--node-id" => {
-                let value = required(&mut args, "--node-id")?;
-                let parsed = Uuid::parse_str(&value).map_err(|_| invalid("node ID invalid"))?;
-                if parsed.get_version_num() != 7 {
-                    return Err(invalid("node ID must be UUIDv7"));
-                }
-                node_id = Some(*parsed.as_bytes());
-            }
-            "--endpoint-id" => {
-                let value = required(&mut args, "--endpoint-id")?;
-                if value.len() != 64
-                    || !value
-                        .bytes()
-                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-                {
-                    return Err(invalid("endpoint ID must be 64 lowercase hex"));
-                }
-                endpoint_id = Some(decode_registration_digest(&value)?);
-            }
-            "--controller-command-key-file" => {
-                if command_key_files.len() == 8 {
-                    return Err(invalid(
-                        "at most eight --controller-command-key-file values are allowed",
-                    ));
-                }
-                command_key_files.push(PathBuf::from(required(
-                    &mut args,
-                    "--controller-command-key-file",
-                )?));
-            }
-            "--attestation-key-file" => {
-                attestation_key_file =
-                    PathBuf::from(required(&mut args, "--attestation-key-file")?);
-            }
-            "--user-password-seal-key-file" => {
-                user_seal_key_file = Some(PathBuf::from(required(
-                    &mut args,
-                    "--user-password-seal-key-file",
-                )?));
-            }
-            "--user-password-seal-key-id" => {
-                user_seal_key_id = Some(required(&mut args, "--user-password-seal-key-id")?);
-            }
-            "--user-password-seal-public-key-sha256" => {
-                user_seal_public_key_sha256 = Some(required(
-                    &mut args,
-                    "--user-password-seal-public-key-sha256",
-                )?);
-            }
-            "--p12-password-seal-key-file" => {
-                p12_seal_key_file = Some(PathBuf::from(required(
-                    &mut args,
-                    "--p12-password-seal-key-file",
-                )?));
-            }
-            "--p12-password-seal-key-id" => {
-                p12_seal_key_id = Some(required(&mut args, "--p12-password-seal-key-id")?);
-            }
-            "--p12-password-seal-public-key-sha256" => {
-                p12_seal_public_key_sha256 = Some(required(
-                    &mut args,
-                    "--p12-password-seal-public-key-sha256",
-                )?);
-            }
-            "--upgrade-operations-dir" => {
-                let value = required(&mut args, "--upgrade-operations-dir")?;
-                let path = PathBuf::from(&value);
-                if !path.is_absolute()
-                    || path.components().any(|component| {
-                        matches!(component, Component::CurDir | Component::ParentDir)
-                    })
-                {
-                    return Err(invalid("upgrade operations directory path invalid"));
-                }
-                upgrade_operations_dir = path;
-            }
-            _ => return Err(invalid("unknown privd argument")),
-        }
+#[derive(Parser)]
+#[command(
+    no_binary_name = true,
+    disable_help_flag = true,
+    args_override_self = true
+)]
+struct Args {
+    #[arg(long, default_value = "/run/ocserv-platform/privd.sock", value_parser = path_arg())]
+    socket: PathBuf,
+    #[arg(long, value_parser = |value: &str| value.parse::<u32>().map_err(|_| invalid("agent UID invalid")))]
+    agent_uid: Option<u32>,
+    #[arg(long, value_parser = parse_node_id)]
+    node_id: Option<[u8; 16]>,
+    #[arg(long, value_parser = parse_endpoint_id)]
+    endpoint_id: Option<[u8; 32]>,
+    #[arg(long = "controller-command-key-file", value_parser = path_arg())]
+    command_key_files: Vec<PathBuf>,
+    #[arg(long, default_value = "/var/lib/ocservia-privd/attestation.key", value_parser = path_arg())]
+    attestation_key_file: PathBuf,
+    #[arg(long = "user-password-seal-key-file", value_parser = path_arg())]
+    user_seal_key_file: Option<PathBuf>,
+    #[arg(long = "user-password-seal-key-id")]
+    user_seal_key_id: Option<String>,
+    #[arg(long = "user-password-seal-public-key-sha256")]
+    user_seal_public_key_sha256: Option<String>,
+    #[arg(long = "p12-password-seal-key-file", value_parser = path_arg())]
+    p12_seal_key_file: Option<PathBuf>,
+    #[arg(long = "p12-password-seal-key-id")]
+    p12_seal_key_id: Option<String>,
+    #[arg(long = "p12-password-seal-public-key-sha256")]
+    p12_seal_public_key_sha256: Option<String>,
+    #[arg(long, default_value = DEFAULT_OPERATIONS_DIR, value_parser = parse_upgrade_dir)]
+    upgrade_operations_dir: PathBuf,
+}
+
+fn path_arg() -> impl clap::builder::TypedValueParser<Value = PathBuf> {
+    clap::builder::StringValueParser::new().map(PathBuf::from)
+}
+
+fn parse_node_id(value: &str) -> io::Result<[u8; 16]> {
+    let parsed = Uuid::parse_str(value).map_err(|_| invalid("node ID invalid"))?;
+    if parsed.get_version_num() != 7 {
+        return Err(invalid("node ID must be UUIDv7"));
     }
-    if command_key_files.is_empty() {
+    Ok(*parsed.as_bytes())
+}
+
+fn parse_endpoint_id(value: &str) -> io::Result<[u8; 32]> {
+    if value.len() != 64
+        || !value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return Err(invalid("endpoint ID must be 64 lowercase hex"));
+    }
+    decode_registration_digest(value)
+}
+
+fn parse_upgrade_dir(value: &str) -> io::Result<PathBuf> {
+    let path = PathBuf::from(value);
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|component| matches!(component, Component::CurDir | Component::ParentDir))
+    {
+        return Err(invalid("upgrade operations directory path invalid"));
+    }
+    Ok(path)
+}
+
+fn parse_args_from(
+    raw: impl Iterator<Item = impl Into<OsString>>,
+) -> Result<(ServerConfig, FixedResources, Limits), io::Error> {
+    let mut invalid_utf8 = None;
+    let mut raw = raw.map_while(|arg| {
+        arg.into()
+            .into_string()
+            .map_err(|arg| invalid_utf8 = Some(arg))
+            .ok()
+    });
+    let command = Args::command();
+    let mut tokens = Vec::new();
+    let mut key_count = 0;
+    // Parse the complete prefix first so an earlier invalid value wins over a later syntax error.
+    let syntax_error = loop {
+        let Some(option) = raw.next() else { break None };
+        if !option.strip_prefix("--").is_some_and(|name| {
+            command
+                .get_arguments()
+                .any(|arg| arg.get_long() == Some(name))
+        }) {
+            break Some(invalid("unknown privd argument"));
+        }
+        if option == "--controller-command-key-file" {
+            if key_count == 8 {
+                break Some(invalid(
+                    "at most eight --controller-command-key-file values are allowed",
+                ));
+            }
+            key_count += 1;
+        }
+        let Some(value) = raw.next() else {
+            break Some(invalid(&format!("{option} requires a value")));
+        };
+        tokens.push(format!("{option}={value}"));
+    };
+    let args = Args::try_parse_from(tokens).map_err(|error| {
+        invalid(
+            &error
+                .source()
+                .expect("only value parsers can fail")
+                .to_string(),
+        )
+    })?;
+    // `env::args` panicked on invalid UTF-8 only if parsing reached that token.
+    if let Some(arg) = invalid_utf8 {
+        panic!("called `Result::unwrap()` on an `Err` value: {arg:?}");
+    }
+    if let Some(error) = syntax_error {
+        return Err(error);
+    }
+    // Required options are checked at their original points relative to key I/O.
+    if args.command_key_files.is_empty() {
         return Err(invalid("--controller-command-key-file is required"));
     }
-    let endpoint_id = endpoint_id.ok_or_else(|| invalid("--endpoint-id is required"))?;
+    let endpoint_id = args
+        .endpoint_id
+        .ok_or_else(|| invalid("--endpoint-id is required"))?;
     let owner = rustix::process::geteuid().as_raw();
     let group = rustix::process::getegid().as_raw();
-    let keys = command_key_files
+    let keys = args
+        .command_key_files
         .iter()
         .map(|path| load_verification_key(path, owner, group))
         .collect::<Result<Vec<_>, _>>()?;
     let command_keys = ControllerCommandKeyring::new(keys)
         .map_err(|_| invalid("Controller command verification keyring invalid"))?;
-    let user_seal_key_file =
-        user_seal_key_file.ok_or_else(|| invalid("--user-password-seal-key-file is required"))?;
-    let p12_seal_key_file =
-        p12_seal_key_file.ok_or_else(|| invalid("--p12-password-seal-key-file is required"))?;
-    let user_seal_public_key_sha256 = user_seal_public_key_sha256
+    let user_seal_key_file = args
+        .user_seal_key_file
+        .ok_or_else(|| invalid("--user-password-seal-key-file is required"))?;
+    let p12_seal_key_file = args
+        .p12_seal_key_file
+        .ok_or_else(|| invalid("--p12-password-seal-key-file is required"))?;
+    let user_seal_public_key_sha256 = args
+        .user_seal_public_key_sha256
         .ok_or_else(|| invalid("--user-password-seal-public-key-sha256 is required"))?;
-    let p12_seal_public_key_sha256 = p12_seal_public_key_sha256
+    let p12_seal_public_key_sha256 = args
+        .p12_seal_public_key_sha256
         .ok_or_else(|| invalid("--p12-password-seal-public-key-sha256 is required"))?;
     let user_public_key =
         validate_private_key_file(&user_seal_key_file, &user_seal_public_key_sha256)?;
@@ -273,7 +295,10 @@ fn parse_args_from(
             "password sealing keys must use distinct RSA key pairs",
         ));
     }
-    let attestation_key = Arc::new(load_or_create_signing_key(&attestation_key_file, owner)?);
+    let attestation_key = Arc::new(load_or_create_signing_key(
+        &args.attestation_key_file,
+        owner,
+    )?);
     tracing::info!(
         attestation_key_id = %key_id(&attestation_key.verifying_key()),
         "loaded root-owned privd attestation key"
@@ -281,20 +306,26 @@ fn parse_args_from(
     let resources = FixedResources::default()
         .with_password_sealing_keys(
             user_seal_key_file,
-            user_seal_key_id.ok_or_else(|| invalid("--user-password-seal-key-id is required"))?,
+            args.user_seal_key_id
+                .ok_or_else(|| invalid("--user-password-seal-key-id is required"))?,
             p12_seal_key_file,
-            p12_seal_key_id.ok_or_else(|| invalid("--p12-password-seal-key-id is required"))?,
+            args.p12_seal_key_id
+                .ok_or_else(|| invalid("--p12-password-seal-key-id is required"))?,
         )
         .map_err(|_| invalid("password sealing key configuration invalid"))?;
     Ok((
         ServerConfig {
-            socket,
-            agent_uid: agent_uid.ok_or_else(|| invalid("--agent-uid is required"))?,
-            node_id: node_id.ok_or_else(|| invalid("--node-id is required"))?,
+            socket: args.socket,
+            agent_uid: args
+                .agent_uid
+                .ok_or_else(|| invalid("--agent-uid is required"))?,
+            node_id: args
+                .node_id
+                .ok_or_else(|| invalid("--node-id is required"))?,
             endpoint_id,
             command_keys,
             attestation_key,
-            upgrades: UpgradeScheduler::new(upgrade_operations_dir, UpgradeTrigger::Systemd),
+            upgrades: UpgradeScheduler::new(args.upgrade_operations_dir, UpgradeTrigger::Systemd),
         },
         resources,
         Limits::default(),

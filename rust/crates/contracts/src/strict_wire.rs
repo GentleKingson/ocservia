@@ -7,8 +7,6 @@
 #![forbid(unsafe_code)]
 
 use std::collections::{BTreeMap, HashMap};
-use std::error::Error;
-use std::fmt;
 use std::sync::LazyLock;
 
 use prost::Message;
@@ -19,11 +17,13 @@ use prost_types::{DescriptorProto, FileDescriptorSet};
 use crate::generated::ocserv::platform::agent::v1::{self as agent, CommandEnvelope};
 
 /// A malformed or schema-incompatible command wire frame.
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum StrictWireError {
     /// The bytes are not a valid Protobuf message.
-    Decode(prost::DecodeError),
+    #[error("invalid command protobuf: {0}")]
+    Decode(#[source] prost::DecodeError),
     /// A field tag is not part of the frozen message schema.
+    #[error("unknown field {tag} in {message}")]
     UnknownField {
         /// The message containing the unknown field.
         message: &'static str,
@@ -31,6 +31,7 @@ pub enum StrictWireError {
         tag: u32,
     },
     /// A known field used a wire type different from its schema declaration.
+    #[error("field {tag} in {message} has wire type {actual:?}, expected {expected:?}")]
     UnexpectedWireType {
         /// The message containing the field.
         message: &'static str,
@@ -42,42 +43,11 @@ pub enum StrictWireError {
         actual: WireType,
     },
     /// A nested message length exceeded the remaining frame.
+    #[error("truncated nested {message} message")]
     NestedMessageTruncated {
         /// The nested message type.
         message: &'static str,
     },
-}
-
-impl fmt::Display for StrictWireError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Decode(error) => write!(formatter, "invalid command protobuf: {error}"),
-            Self::UnknownField { message, tag } => {
-                write!(formatter, "unknown field {tag} in {message}")
-            }
-            Self::UnexpectedWireType {
-                message,
-                tag,
-                expected,
-                actual,
-            } => write!(
-                formatter,
-                "field {tag} in {message} has wire type {actual:?}, expected {expected:?}"
-            ),
-            Self::NestedMessageTruncated { message } => {
-                write!(formatter, "truncated nested {message} message")
-            }
-        }
-    }
-}
-
-impl Error for StrictWireError {
-    fn source(&self) -> Option<&(dyn Error + 'static)> {
-        match self {
-            Self::Decode(error) => Some(error),
-            _ => None,
-        }
-    }
 }
 
 /// Decodes a command envelope only after rejecting unknown raw-wire fields.

@@ -1,4 +1,6 @@
 use std::env;
+use std::error::Error as _;
+use std::ffi::OsString;
 use std::io;
 #[cfg(test)]
 use std::os::unix::fs::PermissionsExt;
@@ -8,6 +10,7 @@ use std::os::unix::net::UnixStream as StdUnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use clap::{CommandFactory as _, Parser, builder::TypedValueParser as _};
 use iroh::SecretKey;
 use iroh::endpoint::RelayMode;
 use ocservia_contracts::generated::ocserv::platform::transport::v1::transport_service_server::TransportServiceServer;
@@ -123,191 +126,156 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     Ok(())
 }
 
-#[allow(clippy::similar_names, clippy::too_many_lines)]
+#[derive(Parser)]
+#[command(
+    no_binary_name = true,
+    disable_help_flag = true,
+    args_override_self = true
+)]
+struct Args {
+    #[arg(long, default_value = "/run/ocserv-platform/transportd.sock", value_parser = path_arg())]
+    socket: PathBuf,
+    #[arg(long, value_parser = path_arg())]
+    key_file: Option<PathBuf>,
+    #[arg(long, default_value = "disabled")]
+    relay_mode: String,
+    #[arg(long)]
+    relay_url: Option<String>,
+    #[arg(long, value_parser = path_arg())]
+    relay_token_file: Option<PathBuf>,
+    #[arg(long, default_value_t = 256, value_parser = |value: &str| value.parse::<usize>().map_err(|_| invalid("event capacity must be an integer")))]
+    event_capacity: usize,
+    #[arg(long, value_parser = path_arg())]
+    trust_socket: Option<PathBuf>,
+    #[arg(long, value_parser = |value: &str| value.parse::<u32>().map_err(|_| invalid("control-plane UID must be an unsigned 32-bit integer")))]
+    control_plane_uid: Option<u32>,
+    #[arg(long, value_parser = |value: &str| value.parse::<u32>().map_err(|_| invalid("control-plane GID must be an unsigned 32-bit integer")))]
+    control_plane_gid: Option<u32>,
+    #[arg(long = "controller-verification-key-file", value_parser = path_arg())]
+    controller_verification_key_files: Vec<PathBuf>,
+    #[arg(long, value_parser = path_arg())]
+    stats_file: Option<PathBuf>,
+    #[arg(long, value_parser = parse_relay_ca)]
+    relay_ca_file: Option<PathBuf>,
+}
+
+fn path_arg() -> impl clap::builder::TypedValueParser<Value = PathBuf> {
+    clap::builder::StringValueParser::new().map(PathBuf::from)
+}
+
+fn parse_relay_ca(value: &str) -> io::Result<PathBuf> {
+    let path = PathBuf::from(value);
+    if !path.is_absolute() {
+        return Err(invalid("--relay-ca-file must be an absolute path"));
+    }
+    Ok(path)
+}
+
+fn budget_option(option: &str) -> Option<(TrustClass, &'static str, &'static str)> {
+    let (class, field) = option.rsplit_once('-')?;
+    let (class, label) = match class {
+        "--known-agent-handshake" => (TrustClass::KnownAgentHandshake, "known Agent handshake"),
+        "--agent-authorization" => (TrustClass::AgentAuthorization, "Agent authorization"),
+        "--agent-registration-recheck" => (
+            TrustClass::AgentRegistrationRecheck,
+            "Agent registration recheck",
+        ),
+        "--unknown-enrollment-preauth" => (
+            TrustClass::UnknownEnrollmentPreAuth,
+            "unknown enrollment pre-auth",
+        ),
+        "--enrollment-completion" => (TrustClass::EnrollmentCompletion, "enrollment completion"),
+        _ => return None,
+    };
+    match field {
+        "rate" => Some((class, label, "rate")),
+        "concurrency" => Some((class, label, "concurrency")),
+        _ => None,
+    }
+}
+
 fn parse_args() -> Result<Config, io::Error> {
-    let mut socket = PathBuf::from("/run/ocserv-platform/transportd.sock");
-    let mut key_file = None;
-    let mut relay_mode = String::from("disabled");
-    let mut relay_url: Option<String> = None;
-    let mut relay_token_file = None;
-    let mut event_capacity = 256_usize;
-    let mut trust_socket = None;
-    let mut control_plane_uid = None;
-    let mut control_plane_gid = None;
-    let mut controller_verification_key_files = Vec::new();
-    let mut stats_file = None;
-    let mut relay_ca_file = None;
+    parse_args_from(env::args_os().skip(1))
+}
+
+#[allow(clippy::similar_names, clippy::too_many_lines)]
+fn parse_args_from(raw: impl Iterator<Item = impl Into<OsString>>) -> Result<Config, io::Error> {
+    let mut invalid_utf8 = None;
+    let mut raw = raw.map_while(|arg| {
+        arg.into()
+            .into_string()
+            .map_err(|arg| invalid_utf8 = Some(arg))
+            .ok()
+    });
+    let command = Args::command();
+    let mut tokens = Vec::new();
     let mut trust_budgets = TrustBudgetConfig::default();
-    let mut args = env::args().skip(1);
-    while let Some(argument) = args.next() {
-        match argument.as_str() {
-            "--socket" => socket = PathBuf::from(required_value(&mut args, "--socket")?),
-            "--key-file" => {
-                key_file = Some(PathBuf::from(required_value(&mut args, "--key-file")?));
-            }
-            "--relay-mode" => {
-                relay_mode = required_value(&mut args, "--relay-mode")?;
-            }
-            "--relay-url" => {
-                if relay_url.is_some() {
-                    return Err(invalid("only one --relay-url is allowed"));
-                }
-                relay_url = Some(required_value(&mut args, "--relay-url")?);
-            }
-            "--relay-token-file" => {
-                relay_token_file = Some(PathBuf::from(required_value(
-                    &mut args,
-                    "--relay-token-file",
-                )?));
-            }
-            "--event-capacity" => {
-                event_capacity = required_value(&mut args, "--event-capacity")?
-                    .parse()
-                    .map_err(|_| invalid("event capacity must be an integer"))?;
-            }
-            "--trust-socket" => {
-                trust_socket = Some(PathBuf::from(required_value(&mut args, "--trust-socket")?));
-            }
-            "--control-plane-uid" => {
-                control_plane_uid = Some(parse_u32(
-                    &required_value(&mut args, "--control-plane-uid")?,
-                    "control-plane UID",
-                )?);
-            }
-            "--control-plane-gid" => {
-                control_plane_gid = Some(parse_u32(
-                    &required_value(&mut args, "--control-plane-gid")?,
-                    "control-plane GID",
-                )?);
-            }
-            "--controller-verification-key-file" => {
-                controller_verification_key_files.push(PathBuf::from(required_value(
-                    &mut args,
-                    "--controller-verification-key-file",
-                )?));
-            }
-            "--known-agent-handshake-rate" => {
-                let value = parse_usize(
-                    &required_value(&mut args, "--known-agent-handshake-rate")?,
-                    "known Agent handshake rate",
-                )?;
-                trust_budgets
-                    .update_limit(TrustClass::KnownAgentHandshake, |limit| {
-                        limit.attempts_per_minute = value;
-                    })
-                    .map_err(invalid)?;
-            }
-            "--known-agent-handshake-concurrency" => {
-                let value = parse_usize(
-                    &required_value(&mut args, "--known-agent-handshake-concurrency")?,
-                    "known Agent handshake concurrency",
-                )?;
-                trust_budgets
-                    .update_limit(TrustClass::KnownAgentHandshake, |limit| {
-                        limit.concurrency = value;
-                    })
-                    .map_err(invalid)?;
-            }
-            "--agent-authorization-rate" => {
-                let value = parse_usize(
-                    &required_value(&mut args, "--agent-authorization-rate")?,
-                    "Agent authorization rate",
-                )?;
-                trust_budgets
-                    .update_limit(TrustClass::AgentAuthorization, |limit| {
-                        limit.attempts_per_minute = value;
-                    })
-                    .map_err(invalid)?;
-            }
-            "--agent-authorization-concurrency" => {
-                let value = parse_usize(
-                    &required_value(&mut args, "--agent-authorization-concurrency")?,
-                    "Agent authorization concurrency",
-                )?;
-                trust_budgets
-                    .update_limit(TrustClass::AgentAuthorization, |limit| {
-                        limit.concurrency = value;
-                    })
-                    .map_err(invalid)?;
-            }
-            "--agent-registration-recheck-rate" => {
-                let value = parse_usize(
-                    &required_value(&mut args, "--agent-registration-recheck-rate")?,
-                    "Agent registration recheck rate",
-                )?;
-                trust_budgets
-                    .update_limit(TrustClass::AgentRegistrationRecheck, |limit| {
-                        limit.attempts_per_minute = value;
-                    })
-                    .map_err(invalid)?;
-            }
-            "--agent-registration-recheck-concurrency" => {
-                let value = parse_usize(
-                    &required_value(&mut args, "--agent-registration-recheck-concurrency")?,
-                    "Agent registration recheck concurrency",
-                )?;
-                trust_budgets
-                    .update_limit(TrustClass::AgentRegistrationRecheck, |limit| {
-                        limit.concurrency = value;
-                    })
-                    .map_err(invalid)?;
-            }
-            "--unknown-enrollment-preauth-rate" => {
-                let value = parse_usize(
-                    &required_value(&mut args, "--unknown-enrollment-preauth-rate")?,
-                    "unknown enrollment pre-auth rate",
-                )?;
-                trust_budgets
-                    .update_limit(TrustClass::UnknownEnrollmentPreAuth, |limit| {
-                        limit.attempts_per_minute = value;
-                    })
-                    .map_err(invalid)?;
-            }
-            "--unknown-enrollment-preauth-concurrency" => {
-                let value = parse_usize(
-                    &required_value(&mut args, "--unknown-enrollment-preauth-concurrency")?,
-                    "unknown enrollment pre-auth concurrency",
-                )?;
-                trust_budgets
-                    .update_limit(TrustClass::UnknownEnrollmentPreAuth, |limit| {
-                        limit.concurrency = value;
-                    })
-                    .map_err(invalid)?;
-            }
-            "--enrollment-completion-rate" => {
-                let value = parse_usize(
-                    &required_value(&mut args, "--enrollment-completion-rate")?,
-                    "enrollment completion rate",
-                )?;
-                trust_budgets
-                    .update_limit(TrustClass::EnrollmentCompletion, |limit| {
-                        limit.attempts_per_minute = value;
-                    })
-                    .map_err(invalid)?;
-            }
-            "--enrollment-completion-concurrency" => {
-                let value = parse_usize(
-                    &required_value(&mut args, "--enrollment-completion-concurrency")?,
-                    "enrollment completion concurrency",
-                )?;
-                trust_budgets
-                    .update_limit(TrustClass::EnrollmentCompletion, |limit| {
-                        limit.concurrency = value;
-                    })
-                    .map_err(invalid)?;
-            }
-            "--stats-file" => {
-                stats_file = Some(PathBuf::from(required_value(&mut args, "--stats-file")?));
-            }
-            "--relay-ca-file" => {
-                let path = PathBuf::from(required_value(&mut args, "--relay-ca-file")?);
-                if !path.is_absolute() {
-                    return Err(invalid("--relay-ca-file must be an absolute path"));
-                }
-                relay_ca_file = Some(path);
-            }
-            _ => return Err(invalid(&format!("unknown argument: {argument}"))),
+    let mut has_relay_url = false;
+    // Apply budgets in argv order. Parse the complete clap prefix before reporting a later error.
+    let syntax_error = loop {
+        let Some(option) = raw.next() else { break None };
+        let budget = budget_option(&option);
+        if budget.is_none()
+            && !option.strip_prefix("--").is_some_and(|name| {
+                command
+                    .get_arguments()
+                    .any(|arg| arg.get_long() == Some(name))
+            })
+        {
+            break Some(invalid(&format!("unknown argument: {option}")));
         }
+        if option == "--relay-url" && std::mem::replace(&mut has_relay_url, true) {
+            break Some(invalid("only one --relay-url is allowed"));
+        }
+        let Some(value) = raw.next() else {
+            break Some(invalid(&format!("{option} requires a value")));
+        };
+        if let Some((class, label, field)) = budget {
+            let Ok(value) = value.parse::<usize>() else {
+                break Some(invalid(&format!(
+                    "{label} {field} must be a positive integer"
+                )));
+            };
+            if let Err(error) = trust_budgets.update_limit(class, |limit| {
+                if field == "rate" {
+                    limit.attempts_per_minute = value;
+                } else {
+                    limit.concurrency = value;
+                }
+            }) {
+                break Some(invalid(error));
+            }
+        } else {
+            tokens.push(format!("{option}={value}"));
+        }
+    };
+    let Args {
+        socket,
+        key_file,
+        relay_mode,
+        relay_url,
+        relay_token_file,
+        event_capacity,
+        trust_socket,
+        control_plane_uid,
+        control_plane_gid,
+        controller_verification_key_files,
+        stats_file,
+        relay_ca_file,
+    } = Args::try_parse_from(tokens).map_err(|error| {
+        invalid(
+            &error
+                .source()
+                .expect("only value parsers can fail")
+                .to_string(),
+        )
+    })?;
+    // `env::args` panicked on invalid UTF-8 only if parsing reached that token.
+    if let Some(arg) = invalid_utf8 {
+        panic!("called `Result::unwrap()` on an `Err` value: {arg:?}");
+    }
+    if let Some(error) = syntax_error {
+        return Err(error);
     }
     let key_file = key_file.ok_or_else(|| invalid("--key-file is required"))?;
     let trust_socket = trust_socket.ok_or_else(|| invalid("--trust-socket is required"))?;
@@ -381,18 +349,6 @@ fn load_controller_keyring(
     Ok(Arc::new(keyring))
 }
 
-fn parse_usize(value: &str, name: &str) -> Result<usize, io::Error> {
-    value
-        .parse()
-        .map_err(|_| invalid(&format!("{name} must be a positive integer")))
-}
-
-fn parse_u32(value: &str, name: &str) -> Result<u32, io::Error> {
-    value
-        .parse::<u32>()
-        .map_err(|_| invalid(&format!("{name} must be an unsigned 32-bit integer")))
-}
-
 fn build_relay_mode(
     mode: &str,
     raw_url: Option<&str>,
@@ -403,14 +359,6 @@ fn build_relay_mode(
     ocservia_contracts::relay::build_relay_mode(mode, raw_url, token_file, |file| {
         validate_owner_or_group_readonly_token_file(file, owner, group)
     })
-}
-
-fn required_value(
-    args: &mut impl Iterator<Item = String>,
-    name: &'static str,
-) -> Result<String, io::Error> {
-    args.next()
-        .ok_or_else(|| invalid(&format!("{name} requires a value")))
 }
 
 fn load_key(path: &Path) -> Result<SecretKey, io::Error> {
