@@ -11,7 +11,6 @@ import (
 
 	"github.com/GentleKingson/ocservia/control-plane/internal/authstore"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database"
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -35,7 +34,6 @@ type Database interface {
 	CheckReadiness(context.Context) error
 	PoolStats() database.PoolStats
 	AuditStore() AuditStore
-	HasLocalCredential(context.Context, uuid.UUID) (bool, error)
 	ReadLocalCredential(context.Context, string) (authstore.Credential, error)
 }
 

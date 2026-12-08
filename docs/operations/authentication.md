@@ -1,7 +1,7 @@
 # Production authentication
 
-Production deployments authenticate a single local administrator per
-workspace (`OCSERV_LOCAL_AUTH_ENABLED=true`). Follow the standard
+Production deployments authenticate one local administrator for one management
+workspace. Follow the standard
 [Controller installation](production-deployment.md#install-the-controller) and
 [production secret permissions](production-deployment.md#production-secrets)
 when configuring authentication. The snippet below replaces only the
@@ -11,12 +11,9 @@ Integrated PostgreSQL 18 deployments. Quick mode
 (`controller-bootstrap.sh --quick`) configures local-only authentication
 automatically, ignores `./install.env`, and creates one local administrator.
 
-## Choose a mode
-
-### Local only
+## Configuration and secrets
 
 ```dotenv
-OCSERV_LOCAL_AUTH_ENABLED=true
 OCSERV_PUBLIC_ORIGIN=https://controller.example.com
 OCSERV_SESSION_TTL=8h
 ```
@@ -24,14 +21,10 @@ OCSERV_SESSION_TTL=8h
 In a manual installation, create the initial local administrator with the
 one-shot bootstrap procedure below.
 
-## Configuration and secrets
-
 Pair the example above with `OCSERV_PUBLIC_HOST=controller.example.com`. The
 configured `OCSERV_PUBLIC_ORIGIN` must use HTTPS and match the browser-facing
 gateway; the template defaults it to `https://OCSERV_PUBLIC_HOST` and defaults
 `OCSERV_SESSION_TTL` to `8h` (accepted range `1m` through `24h`).
-`OCSERV_LOCAL_AUTH_ENABLED` defaults to `true` and must stay `true` in
-production.
 
 The production Compose templates mount secrets from the host into fixed
 container paths instead of reading plaintext values from `install.env`:
@@ -109,27 +102,26 @@ PYTHON
   awk 'tolower($1) == "x-request-id:" {print "login Request-ID:", $2}' \
     "${auth_tmp}/login-headers"
   [ "${login_status}" = 204 ] || exit 1
-  workspace_status="$(curl --silent --show-error \
+  session_status="$(curl --silent --show-error \
     --cookie "${auth_tmp}/session.cookies" \
-    --output "${auth_tmp}/workspaces.json" \
-    --dump-header "${auth_tmp}/workspace-headers" \
+    --output "${auth_tmp}/session.json" \
+    --dump-header "${auth_tmp}/session-headers" \
     --write-out '%{http_code}' \
-    "${OCSERV_PUBLIC_ORIGIN}/api/v1/workspaces")"
-  printf 'authenticated workspaces GET: HTTP %s\n' "${workspace_status}"
-  awk 'tolower($1) == "x-request-id:" {print "workspaces Request-ID:", $2}' \
-    "${auth_tmp}/workspace-headers"
-  [ "${workspace_status}" = 200 ] || exit 1
-  cat "${auth_tmp}/workspaces.json"
+    "${OCSERV_PUBLIC_ORIGIN}/api/v1/auth/session")"
+  printf 'authenticated session GET: HTTP %s\n' "${session_status}"
+  awk 'tolower($1) == "x-request-id:" {print "session Request-ID:", $2}' \
+    "${auth_tmp}/session-headers"
+  [ "${session_status}" = 200 ] || exit 1
+  cat "${auth_tmp}/session.json"
 )
 ```
 
 An HTTP `204` response from `/api/v1/auth/login` establishes the session, and
-the follow-up `GET /api/v1/workspaces` confirms that the client stored the
-session cookie. Pass one of the returned workspace IDs in `X-Workspace-ID` when
-calling workspace-scoped APIs, and continue sending `Origin` on subsequent
-browser-session mutations. Authenticating a session does not grant permissions
-in every workspace. If an account or source IP cooldown is active, wait for it
-to expire before retrying.
+the follow-up `GET /api/v1/auth/session` confirms that the client stored the
+session cookie and returns the username and management workspace. The server
+scopes authenticated requests to that workspace. Continue sending `Origin`
+on browser-session mutations. If an account or source IP cooldown is active,
+wait for it to expire before retrying.
 
 | Failure stage | Check and correlate |
 | --- | --- |
@@ -138,7 +130,7 @@ to expire before retrying.
 | Login POST 401 | Generic credentials rejection or account protection; distinguish internal `credentials_rejected` / `account_limited` using the login Request-ID |
 | Login POST 429/503 | Admission limits, capacity or infrastructure; inspect the existing internal reason codes |
 | Login 204, protected API 401 | That API's Request-ID, cookie retention, HTTPS host/path, session expiry/revocation; this is a separate request from login |
-| Protected API 403 | workspace authorization (`workspace_admins`), selected workspace and resource scope; authentication success alone is insufficient |
+| Protected API 403 | Management workspace, session authority and Origin; authentication success alone is insufficient |
 
 Use the `X-Request-ID` response header to look up the corresponding redacted
 `auth.result.reason_code` entry in
@@ -157,13 +149,12 @@ operators initialize the single local administrator through a one-shot command
 outside the install and restart path. Quick installation
 (`install.sh --quick`) runs the same initialization automatically: it provisions
 the management workspace, generates an eight-character random password, and runs
-`--bootstrap-local-admin` to create `admin` and bind it in `workspace_admins`,
+`--bootstrap-local-admin` to create and bind `admin`,
 writing the credential to `/root/ocservia-initial-credentials/admin.txt`. Change
 the password after first login. Do not run the manual steps below on a Quick
 host, because Quick reruns accept an already-initialized database.
 
-1. Complete the pinned Controller installation with local authentication
-   enabled and a
+1. Complete the pinned Controller installation with a
    [supported database deployment](production-deployment.md#database-support).
    Stop any incompatible older Controllers, then run the installed release's
    one-shot owner migration (`--migrate-only`) to initialize an empty
@@ -209,7 +200,7 @@ host, because Quick reruns accept an already-initialized database.
    ```
 
    Bootstrap creates the local administrator identity, its credential,
-   `workspace_admins` binding, initialization marker, and audit event in one
+   authoritative `local_auth_bootstrap` binding, and audit event in one
    transaction. The password must meet the policy below. If the result is
    uncertain, check the existing workspace and try the original credential
    before rerunning bootstrap. Reuse the same workspace and credential on a
@@ -259,9 +250,25 @@ return to step 3 of the bootstrap procedure above.
 
 ### Upgrading an existing installation
 
-Keep existing administrator identities, `workspace_admins` bindings,
-initialization markers, and audit history. Never delete bootstrap markers or
-replay initialization to reset a password.
+Before running the new release tooling, remove `OCSERV_LOCAL_AUTH_ENABLED`
+from existing `install.env` files (including files generated by Quick mode).
+The strict loader rejects removed settings. Remove emergency-access settings
+from any custom Controller environment and remove obsolete credential mounts:
+`OCSERV_BREAK_GLASS_ENABLED`, `OCSERV_BREAK_GLASS_TOKEN_SHA256`, and its `_FILE`
+variant are no longer used. Verify that local login works before taking the
+old Controller offline. Use [password reset](#reset-the-local-administrator-password)
+for recovery, not the retired HTTP endpoint.
+
+Back up the database, stop the old Controller, and run the new owner migration
+before starting the matching Controller and Web console. Migration 0007
+validates the old `workspace_admins` row against `local_auth_bootstrap` before
+dropping the redundant table. It rejects multiple workspaces, ambiguous
+bindings, and unbound local credentials/identities without deleting data;
+investigate with the database owner before retrying. It revokes emergency
+sessions but preserves their historical identities, session rows, token-use
+records, alerts, and authenticated audit history. An earlier binary does not
+support the new schema; follow the [rollback policy](incident-recovery.md#deployment-rollback).
+Never delete bootstrap bindings or replay initialization to reset a password.
 
 ### Self-service password changes
 
@@ -288,8 +295,7 @@ response confirms the password change and revokes every active session for that
 identity (including the current cookie), so the administrator must log in again.
 Failed current-password checks share the account's login failure backoff:
 invalid credentials, stale credentials, or an active cooldown return `401`,
-and password-policy violations return `400`. Break-glass sessions cannot call
-this endpoint.
+and password-policy violations return `400`.
 
 ### Reset the Local administrator password
 
@@ -385,15 +391,6 @@ budget. If you place an external reverse proxy or load balancer in front of
 Caddy, all clients behind that proxy share its source IP budget at Caddy; enforce
 per-client rate limits at the outer proxy and do not configure the Controller to
 trust arbitrary forwarded headers.
-
-Break-glass authentication uses an isolated budget of 4 concurrent in-flight
-requests and at most 5 requests per source key (exact IPv4 or `/64` IPv6) per
-minute. Rate limiting runs before JSON token validation so valid and invalid
-tokens face identical admission limits with no online credential oracle, while
-isolated budgets keep local login floods from saturating break-glass recovery.
-Keep the offline break-glass credential accessible and alert on authentication
-`429` responses via HTTP telemetry. Application rate limiting complements
-external DDoS mitigation and does not protect a compromised emergency credential.
 
 For gateway addresses and subnet overrides, see
 [deployment networking](production-deployment.md#relay-and-networking).
@@ -515,8 +512,8 @@ handling, and log sampling never bypasses the authentication rate or KDF budgets
 
 Structured `auth.result` and `auth.summary` logs are separate from the
 database `audit_events` and `security_alerts` tables: failed password attempts
-do not write workspace audit rows. Password changes and break-glass sessions
-keep recording transactional audit events and security alerts. These redaction
+do not write workspace audit rows. Password changes record transactional audit
+events. These redaction
 and rate-bounding rules follow the
 [OWASP Logging Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html).
 
@@ -541,18 +538,7 @@ All mutating endpoints require a valid HTTPS `Origin` matching
 `OCSERV_PUBLIC_ORIGIN`. Password change and audit commit together; no second
 authorization identity or approval header is required.
 
-## Break-glass and deployment checks
-
-Break-glass stays disabled unless `OCSERV_BREAK_GLASS_ENABLED=true` and
-`OCSERV_BREAK_GLASS_TOKEN_SHA256` holds the SHA-256 digest of a high-entropy
-offline secret. Generate the secret from at least 32 random bytes (for example
-`openssl rand -hex 32`), never derive it from a password or passphrase, keep it
-offline apart from local administrator credentials, and record who holds
-custody. Store the break-glass credential and its incident runbook separately
-from local administrator passwords. Session rules, alerting, and the unsalted
-digest caveat are in [Break-glass](../reference/stable-contracts.md#break-glass),
-and post-incident rotation is in
-[Break-glass credential after use](incident-recovery.md#break-glass-credential-after-use).
+## Deployment checks
 
 Before activating a deployment, export the effective configuration and check
 the rendered Compose specification and secret file metadata:
@@ -564,20 +550,18 @@ deploy/production/compose.sh config --quiet
 `compose.sh config --quiet` checks only Compose syntax and host file
 permissions without inspecting secret contents; full authentication validation
 runs at Controller startup. After installation, verify local login, logout,
-`workspace_admins` authorization, and session revocation over HTTPS without
+management workspace authorization, and session revocation over HTTPS without
 printing secret contents. When checking documentation or code changes in an
 isolated test environment, follow
-[Choose the validation scope](../development/release-checks.md#choose-the-validation-scope)
-and run `scripts/test-production-auth-config.sh`.
+[Choose the validation scope](../development/release-checks.md#choose-the-validation-scope).
 
 ## Rollout and rollback
 
 Run the installed release's full backend migrations before starting the
 Controller, provision and verify the single local administrator via
-`--provision-management-workspace` and `--bootstrap-local-admin` before turning
-off development authentication, and test direct administrative operations,
-denied non-admin requests, audit checkpoint verification, and break-glass token
-rotation in the target environment.
+`--provision-management-workspace` and `--bootstrap-local-admin` on a new
+installation. Test direct administrative operations, denied unauthorized
+requests, session revocation, and audit checkpoint verification.
 
 To roll back the Controller binary, follow
 [Deployment rollback](incident-recovery.md#deployment-rollback).

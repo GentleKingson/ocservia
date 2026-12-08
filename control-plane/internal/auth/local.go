@@ -11,13 +11,6 @@ import (
 
 const LocalIssuer = "local"
 
-func (s *Service) HasLocalCredential(ctx context.Context, id uuid.UUID) (bool, error) {
-	if !s.localEnabled {
-		return false, ErrLocalDisabled
-	}
-	return s.backend.HasLocalCredential(ctx, id)
-}
-
 type localCredential struct {
 	identityID   uuid.UUID
 	passwordHash string
@@ -32,9 +25,6 @@ func (s *Service) localCredential(ctx context.Context, username string) (localCr
 
 // AuthenticateLocal verifies credentials and creates an authenticated session.
 func (s *Service) AuthenticateLocal(ctx context.Context, username, password string) (cookie *http.Cookie, principal Principal, resultErr error) {
-	if !s.localEnabled {
-		return nil, Principal{}, ErrLocalDisabled
-	}
 	username, err := normalizeLocalUsername(username)
 	if err != nil || len(password) == 0 || len(password) > maxPasswordBytes {
 		return nil, Principal{}, ErrUnauthenticated
@@ -76,5 +66,5 @@ func (s *Service) AuthenticateLocal(ctx context.Context, username, password stri
 		return nil, Principal{}, ErrUnauthenticated
 	}
 	credential.attemptLease = lease
-	return s.createSession(ctx, LocalIssuer, username, &credential)
+	return s.createSession(ctx, username, credential)
 }

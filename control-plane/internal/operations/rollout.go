@@ -224,14 +224,17 @@ func loadRolloutNodeObservation(ctx context.Context, store postgres.OperationSto
 	return node, err
 }
 
-// GetAgentRollout reads the rollout header and its nodes in stable ordinal order.
-func (s *Service) GetAgentRollout(ctx context.Context, rolloutID uuid.UUID) (AgentRollout, error) {
+// GetAgentRollout reads a workspace's rollout and its nodes in stable ordinal order.
+func (s *Service) GetAgentRollout(ctx context.Context, workspaceID, rolloutID uuid.UUID) (AgentRollout, error) {
 	var result AgentRollout
 	err := postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) error {
 		store := tx.OperationStore()
 		rollout, err := store.Rollout(ctx, rolloutID, false)
 		if err != nil {
 			return err
+		}
+		if rollout.WorkspaceID != workspaceID {
+			return database.ErrNotFound
 		}
 		nodes, err := store.RolloutNodes(ctx, rolloutID)
 		if err != nil {
@@ -266,17 +269,6 @@ func (s *Service) ListAgentRollouts(ctx context.Context, workspaceID uuid.UUID, 
 		return nil
 	})
 	return rollouts, err
-}
-
-// RolloutWorkspace resolves the owning workspace of a rollout for
-// workspace-scoped request authorization.
-func (s *Service) RolloutWorkspace(ctx context.Context, rolloutID uuid.UUID) (uuid.UUID, error) {
-	var workspaceID uuid.UUID
-	err := postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) (err error) {
-		workspaceID, err = tx.OperationStore().RolloutWorkspace(ctx, rolloutID)
-		return err
-	})
-	return workspaceID, err
 }
 
 func rolloutNodeModels(rows []operationstore.RolloutNode) []AgentRolloutNode {
@@ -387,7 +379,7 @@ func (s *Service) CreateAgentRollout(ctx context.Context, request CreateAgentRol
 	if err := tx.Commit(ctx); err != nil {
 		return AgentRollout{}, false, fmt.Errorf("commit agent rollout creation: %w", err)
 	}
-	rollout, err := s.GetAgentRollout(ctx, rolloutID)
+	rollout, err := s.GetAgentRollout(ctx, request.WorkspaceID, rolloutID)
 	if err != nil {
 		return AgentRollout{}, false, err
 	}
@@ -399,7 +391,7 @@ func (s *Service) CreateAgentRollout(ctx context.Context, request CreateAgentRol
 // and rolled-back nodes of the current batch are requeued for a fresh
 // eligibility check and upgrade attempt. A skipped canary is also requeued:
 // no operator decision may replace the mandatory successful canary.
-func (s *Service) ResumeAgentRollout(ctx context.Context, rolloutID uuid.UUID, actorID string, actorIdentityID, actorSessionID uuid.UUID, requestID, traceparent string) (AgentRollout, error) {
+func (s *Service) ResumeAgentRollout(ctx context.Context, workspaceID, rolloutID uuid.UUID, actorID string, actorIdentityID, actorSessionID uuid.UUID, requestID, traceparent string) (AgentRollout, error) {
 	if actorIdentityID == uuid.Nil || actorSessionID == uuid.Nil {
 		return AgentRollout{}, ErrRolloutInvalid
 	}
@@ -413,6 +405,9 @@ func (s *Service) ResumeAgentRollout(ctx context.Context, rolloutID uuid.UUID, a
 	rollout, err := q.Rollout(ctx, rolloutID, true)
 	if err != nil {
 		return AgentRollout{}, err
+	}
+	if rollout.WorkspaceID != workspaceID {
+		return AgentRollout{}, database.ErrNotFound
 	}
 	if err := auth.AuthorizeMutationTx(ctx, tx, actorIdentityID, actorSessionID, rollout.WorkspaceID); err != nil {
 		return AgentRollout{}, err
@@ -440,7 +435,7 @@ func (s *Service) ResumeAgentRollout(ctx context.Context, rolloutID uuid.UUID, a
 	if err := tx.Commit(ctx); err != nil {
 		return AgentRollout{}, fmt.Errorf("commit agent rollout resume: %w", err)
 	}
-	return s.GetAgentRollout(ctx, rolloutID)
+	return s.GetAgentRollout(ctx, workspaceID, rolloutID)
 }
 
 type eligibleRolloutNode struct {

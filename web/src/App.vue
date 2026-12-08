@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import AppHeader from "./components/layout/AppHeader.vue";
 import AppSidebar from "./components/layout/AppSidebar.vue";
 import { consumeLoginReturnPath } from "./shared/session";
-import { clearWorkspace, getWorkspace } from "./api/workspace";
+import { clearSession, getWorkspace } from "./api/workspace";
 import { useReadinessStore } from "./shared/readiness";
 import { useFleetStore } from "./shared/fleet";
 import { reloadableNavigation } from "./shared/routes";
@@ -44,7 +44,7 @@ onMounted(async () => {
       foregroundRefresh.stop();
       if (login) {
         fleet.disconnect();
-        clearWorkspace();
+        clearSession();
         workspace.value = undefined;
         authenticated.value = false;
         return;

@@ -31,7 +31,7 @@ install, upgrade, rollback, and uninstall lifecycles.
 | Databases | PostgreSQL 18.x bundled or external | [Database support](#database-support) |
 | Managed ocserv | Adapter-admitted `1.2.x`, `1.3.x`, `1.4.x`, and `1.5.0` (`1.6.0` parser fixtures unit-tested) | See the note below |
 | Relays | Dedicated relay hosts running the matched checksum-verified crates.io `iroh`/`iroh-relay` release | [Dedicated Relay](#dedicated-relay) |
-| Authentication | Local single administrator (`OCSERV_LOCAL_AUTH_ENABLED=true`) | [Production authentication](authentication.md) |
+| Authentication | Local single administrator | [Production authentication](authentication.md) |
 | Web console browsers | Chrome 111+, Safari 16.4+, Firefox 128+, Chromium 111+ derivatives | [Validation scope](../development/release-checks.md#choose-the-validation-scope) |
 
 On managed nodes, the ocserv adapter and Controller configuration planner admit
@@ -238,10 +238,9 @@ application URL and CA certificate.
 
 Both Standalone and Integrated deployments support only one dedicated Relay. In
 a manual installation, the PostgreSQL 18 deployment (`bundled` or `external`) can
-be chosen separately from Standalone or Integrated mode, using local
-single-administrator authentication (`OCSERV_LOCAL_AUTH_ENABLED=true`). Quick mode fixes
-bundled PostgreSQL and local-only login. At first install, the chosen deployment
-mode, database backend and deployment, and TLS mode are recorded in
+be chosen separately from Standalone or Integrated mode. Both use local
+single-administrator authentication. Quick mode uses bundled PostgreSQL. At first
+install, the chosen deployment mode, database backend and deployment, and TLS mode are recorded in
 `deployment-profile.json` and cannot be changed on an existing installation.
 
 The default `standalone` mode connects to a Relay and a Signer hosted elsewhere.
@@ -283,7 +282,7 @@ A manual installation needs:
   either a separate DNS name for its co-located Relay or the same DNS name
   shared with the Controller. With Integrated ACME enabled, it obtains the
   required certificates automatically.
-- Local authentication configuration (`OCSERV_LOCAL_AUTH_ENABLED=true` plus secret keys).
+- Protected local authentication keys (see [Production authentication](authentication.md#configuration-and-secrets)).
 - In Standalone mode, an external certificate Signer endpoint and one dedicated
   HTTPS Relay. In Integrated mode, both run on the Controller host.
 - Protected host directories for secrets and database backups.
@@ -331,7 +330,7 @@ variable list. At a minimum, configure:
 | Setting group | Examples |
 | --- | --- |
 | Public address | `OCSERV_PUBLIC_HOST`, `OCSERV_CONTROLLER_PUBLIC_URL`, `OCSERV_HTTPS_ADDRESS` |
-| Login | `OCSERV_LOCAL_AUTH_ENABLED`, `OCSERV_PUBLIC_ORIGIN`, `OCSERV_SESSION_TTL` |
+| Login | `OCSERV_PUBLIC_ORIGIN`, `OCSERV_SESSION_TTL` |
 | External services | `OCSERV_CERTIFICATE_SIGNER_URL` |
 | Controller identity and Relay | `OCSERV_CONTROLLER_ENDPOINT_ID` and required `OCSERV_RELAY_URL_A` (single dedicated Relay) |
 | Protected storage | `OCSERV_SECRET_DIR`, `OCSERV_BACKUP_DIR`, and optional Controller state root |
@@ -349,8 +348,7 @@ with the Relay and Signer settings in
 [Integrated configuration](#integrated-configuration). Leave out the external
 Signer and Relay URL variables; the installer derives them itself.
 
-For the login settings, start from the
-[authentication mode example](authentication.md#choose-a-mode). [Production authentication](authentication.md)
+For the login settings, [Production authentication](authentication.md)
 covers local single-admin configuration, login behavior, and one-shot
 first-admin creation. Every installation requires a protected session-key file.
 Both Manual and Quick installations use local single-admin authentication.
@@ -1595,9 +1593,8 @@ deploy/production/compose.sh config --quiet
   their ownership and mode contracts (see [Production secrets](#production-secrets)),
   and all required PKI, Controller EndpointID, and relay settings must be
   present.
-- Authentication variables must satisfy local single-admin requirements
-  (`OCSERV_LOCAL_AUTH_ENABLED=true`, session key, and audit key; see
-  [Production authentication](authentication.md#configuration-and-secrets)).
+- The session and audit keys must satisfy the
+  [local single-admin requirements](authentication.md#configuration-and-secrets).
 
 Always manage the stack through `controller.sh` instead of invoking Docker
 Compose directly.

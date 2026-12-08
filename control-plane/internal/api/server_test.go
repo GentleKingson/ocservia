@@ -145,7 +145,7 @@ func TestProtectedRoutesAndReboundHostProtection(t *testing.T) {
 	}
 }
 
-func TestBrowserMutationAndBreakGlassOriginBoundaries(t *testing.T) {
+func TestBrowserMutationOriginBoundary(t *testing.T) {
 	t.Parallel()
 	cookiePrincipal := auth.Principal{IdentityID: uuid.Must(uuid.NewV7()), SessionID: uuid.Must(uuid.NewV7()), Issuer: "https://id.example.test"}
 	for _, tc := range []struct {
@@ -159,7 +159,6 @@ func TestBrowserMutationAndBreakGlassOriginBoundaries(t *testing.T) {
 		{"port mismatch rejected", http.MethodPost, "https://admin.example.com:8443", "", cookiePrincipal, false},
 		{"cross-site fetch rejected", http.MethodPost, "https://admin.example.com", "cross-site", cookiePrincipal, false},
 		{"safe method skips origin", http.MethodGet, "", "", cookiePrincipal, true},
-		{"break-glass requires exact origin", http.MethodPost, "https://admin.example.com", "", auth.Principal{Subject: "offline", Issuer: "break-glass", BreakGlass: true}, true},
 	} {
 		cfg := testHTTPConfig(false)
 		cfg.BrowserOrigin = "https://admin.example.com"
@@ -175,18 +174,6 @@ func TestBrowserMutationAndBreakGlassOriginBoundaries(t *testing.T) {
 		if tc.allowed != (err == nil) {
 			t.Fatalf("%s: allowed=%v err=%v", tc.name, tc.allowed, err)
 		}
-	}
-
-	cfg := testHTTPConfig(false)
-	cfg.BrowserOrigin = "https://admin.example.com"
-	bgServer := newTestServer(t, cfg, nil, Modules{}, Authorization{Authentication: &auth.Service{}})
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/break-glass", strings.NewReader(`{"token":"x"}`))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Origin", "https://app.example.com")
-	rec := httptest.NewRecorder()
-	bgServer.breakGlass(rec, req)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("break-glass cross-origin status=%d body=%s", rec.Code, rec.Body)
 	}
 }
 

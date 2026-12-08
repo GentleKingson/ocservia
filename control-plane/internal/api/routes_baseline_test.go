@@ -154,7 +154,7 @@ func TestOpenAPIRouteConformance(t *testing.T) {
 	s := baselineServer(t, false)
 
 	// Endpoints intentionally exempt from requireOperationAuth (public health
-	// probes, self-authenticated login/break-glass/installation, dev simulator).
+	// probes, self-authenticated login/installation, dev simulator).
 	unauthenticatedBehavior := map[string]string{
 		"/livez":                             "live",
 		"/readyz":                            "ready",
@@ -163,7 +163,6 @@ func TestOpenAPIRouteConformance(t *testing.T) {
 		"/api/v1/readyz":                     "ready",
 		"/api/v1/version":                    "version",
 		"/api/v1/auth/login":                 "Local authentication is not configured",
-		"/api/v1/auth/break-glass":           "break-glass is not configured",
 		"/api/v1/development/simulations":    "the requested resource does not exist",
 		"/api/v1/development/runtime":        "the requested resource does not exist",
 		"/api/v1/node-bootstrap/config":      "node installation is not enabled",

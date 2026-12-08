@@ -14,10 +14,7 @@ import (
 // ChangeLocalPassword has no target identity: only the authenticated Local
 // principal may change its own credential. Success revokes every old session.
 func (s *Service) ChangeLocalPassword(ctx context.Context, actor Principal, currentPassword, newPassword, requestID string) (resultErr error) {
-	if !s.localEnabled {
-		return ErrLocalDisabled
-	}
-	if actor.Issuer != LocalIssuer || actor.BreakGlass || actor.IdentityID == uuid.Nil || actor.SessionID == uuid.Nil || requestID == "" {
+	if actor.Issuer != LocalIssuer || actor.IdentityID == uuid.Nil || actor.SessionID == uuid.Nil || requestID == "" {
 		return ErrUnauthenticated
 	}
 	if len(currentPassword) == 0 || len(currentPassword) > maxPasswordBytes {
@@ -74,8 +71,12 @@ func (s *Service) ChangeLocalPassword(ctx context.Context, actor Principal, curr
 		return err
 	}
 	err = s.withAuthentication(ctx, func(tx *postgres.Tx, store postgres.AuthenticationStore) error {
-		if err := store.LockActiveSession(ctx, actor.IdentityID, actor.SessionID, true); err != nil {
+		workspaceID, err := store.LockActiveSession(ctx, actor.IdentityID, actor.SessionID)
+		if errors.Is(err, database.ErrNotFound) {
 			return ErrUnauthenticated
+		}
+		if err != nil {
+			return err
 		}
 		id := actor.IdentityID
 		if err := store.LockPassword(ctx, id, username, credential.passwordHash); err != nil {
@@ -93,10 +94,6 @@ func (s *Service) ChangeLocalPassword(ctx context.Context, actor Principal, curr
 		}
 		// Fence in-flight login completions for the old credential as well.
 		if err := store.DeleteIdentityAttempts(ctx, id); err != nil {
-			return err
-		}
-		workspaceID, err := store.ManagementWorkspace(ctx)
-		if err != nil {
 			return err
 		}
 		now := s.now()

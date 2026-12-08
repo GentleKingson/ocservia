@@ -49,7 +49,7 @@ bash install.sh
 
 The wizard detects the platform, collects Quick or Manual settings, checks prerequisites, and asks for confirmation. It requires a TTY. For automation, run `bash install.sh --non-interactive --config ./install.env`; missing required settings fail without prompting. Release scripts embed their version, so production installation does not require Git or a source checkout.
 
-Operators authenticate with local credentials (`OCSERV_LOCAL_AUTH_ENABLED=true`). Fresh installations have no default administrator account. In a manual setup, create the single local administrator with the one-shot bootstrap command in [Production authentication](docs/operations/authentication.md#bootstrap-the-first-local-admin).
+Operators authenticate with local credentials. Fresh installations have no default administrator account. In a manual setup, create the single local administrator with the one-shot bootstrap command in [Production authentication](docs/operations/authentication.md#bootstrap-the-first-local-admin).
 
 Standalone mode (the default) runs the Relay and Signer on separate hosts. Integrated mode runs them on the Controller host under the root lifecycle and needs additional configuration. Provision the required secrets before running bootstrap as described in [Production deployment](docs/operations/production-deployment.md#prepare-the-configuration).
 

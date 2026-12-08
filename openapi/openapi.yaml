@@ -238,7 +238,7 @@ paths:
           required: false
           schema:
             $ref: "#/components/schemas/UuidV7"
-          description: Workspace UUIDv7 query parameter alternative to X-Workspace-ID (required for the development principal).
+          description: Legacy management workspace assertion; required for the development principal.
         - name: Last-Event-ID
           in: header
           required: false
@@ -1428,7 +1428,7 @@ paths:
     post:
       operationId: loginLocal
       summary: Authenticate with a local username and password
-      description: Requires Local authentication and the exact PUBLIC_ORIGIN. Body is limited to 8192 bytes (or the configured request limit if smaller). Invalid credentials return the same 401 response. Limited to 5 attempts per source and 120 globally per minute, with at most 4 concurrent requests.
+      description: Requires the exact PUBLIC_ORIGIN. Body is limited to 8192 bytes (or the configured request limit if smaller). Invalid credentials return the same 401 response. Limited to 5 attempts per source and 120 globally per minute, with at most 4 concurrent requests.
       tags: [platform]
       security: []
       requestBody:
@@ -1463,7 +1463,7 @@ paths:
       tags: [platform]
       security:
         - sessionCookie: []
-      description: Requires exact Origin and a valid non-break-glass Local session. No target identity or workspace may be submitted. Verifies the current password under the shared Local account attempt protection and applies the new-password policy. Credential version, disabled state and session validity are rechecked in the transaction. Success atomically changes the password, revokes all sessions and appends audit; the caller must log in again. Break-glass sessions cannot use this endpoint.
+      description: Requires exact Origin and a valid local administrator session. No target identity or workspace may be submitted. Verifies the current password under the shared Local account attempt protection and applies the new-password policy. Credential version, disabled state and session validity are rechecked in the transaction. Success atomically changes the password, revokes all sessions and appends audit; the caller must log in again.
       requestBody:
         required: true
         content:
@@ -1501,33 +1501,15 @@ paths:
         "204": { description: Session revoked and cookie cleared. }
         "401": { $ref: "#/components/responses/Problem" }
         default: { $ref: "#/components/responses/Problem" }
-  /auth/break-glass:
-    post:
-      operationId: useBreakGlass
-      summary: Use explicitly enabled offline emergency access
-      tags: [platform]
-      security: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/BreakGlassRequest" }
-      responses:
-        "204": { description: Short-lived emergency session established; alert and rotation requirement recorded. }
-        "401": { $ref: "#/components/responses/Problem" }
-        "423": { $ref: "#/components/responses/Problem" }
-        "403": { $ref: "#/components/responses/CrossOriginRequest" }
-        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
-        default: { $ref: "#/components/responses/Problem" }
-  /workspaces:
+  /auth/session:
     get:
-      operationId: listAuthorizedWorkspaces
-      summary: List only workspaces visible to the current principal
+      operationId: getSession
+      summary: Read the current administrator and management workspace
       tags: [platform]
       responses:
         "200":
-          description: Authorized workspaces.
-          content: { application/json: { schema: { $ref: "#/components/schemas/WorkspacePage" } } }
+          description: Current session metadata, without credentials or the session identifier.
+          content: { application/json: { schema: { $ref: "#/components/schemas/AdminSession" } } }
         "401": { $ref: "#/components/responses/Problem" }
         default: { $ref: "#/components/responses/Problem" }
   /audit/vpn:
@@ -1591,7 +1573,7 @@ components:
       type: apiKey
       in: cookie
       name: __Host-ocservia_session
-      description: Shared Secure, HttpOnly, SameSite server-side session established by Local or break-glass authentication.
+      description: Secure, HttpOnly, SameSite server-side session established by local administrator authentication.
     bearerAuth:
       type: http
       scheme: bearer
@@ -1669,7 +1651,7 @@ components:
     WorkspaceId:
       name: X-Workspace-ID
       in: header
-      description: Required when the principal can access more than one workspace; otherwise the sole authorized workspace is inferred.
+      description: Optional legacy assertion. If supplied, it must match the session's management workspace.
       required: false
       schema: { $ref: "#/components/schemas/UuidV7" }
   responses:
@@ -2795,12 +2777,6 @@ components:
             $ref: "#/components/schemas/Operation"
         page:
           $ref: "#/components/schemas/PageInfo"
-    BreakGlassRequest:
-      type: object
-      additionalProperties: false
-      required: [token]
-      properties:
-        token: { type: string, minLength: 32, maxLength: 1024, writeOnly: true }
     Workspace:
       type: object
       additionalProperties: false
@@ -2810,12 +2786,13 @@ components:
         name: { type: string, minLength: 1, maxLength: 256 }
         slug: { type: string, minLength: 1, maxLength: 256 }
         version: { type: integer, format: int64, minimum: 1 }
-    WorkspacePage:
+    AdminSession:
       type: object
       additionalProperties: false
-      required: [items]
+      required: [username, workspace]
       properties:
-        items: { type: array, maxItems: 1000, items: { $ref: "#/components/schemas/Workspace" } }
+        username: { type: string, minLength: 1, maxLength: 128 }
+        workspace: { $ref: "#/components/schemas/Workspace" }
     AuditEvent:
       type: object
       additionalProperties: false

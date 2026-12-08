@@ -46,7 +46,7 @@ func nativePhase(t *testing.T, container string, input []byte, args ...string) [
 	return out
 }
 
-func testEndpointAndRequest(t *testing.T, service *Service, workspace uuid.UUID, seed byte, container string) ([]byte, *agentv1.EnrollRequest) {
+func testEndpointAndRequest(t *testing.T, service *Service, workspace, identity, session uuid.UUID, seed byte, container string) ([]byte, *agentv1.EnrollRequest) {
 	t.Helper()
 	priv := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{seed}, ed25519.SeedSize))
 	endpoint := slices.Clone(priv.Public().(ed25519.PublicKey))
@@ -60,8 +60,6 @@ func testEndpointAndRequest(t *testing.T, service *Service, workspace uuid.UUID,
 			Origin: "https://controller.example", RelayURL: "https://relay.example", RelayToken: "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr",
 		}))
 	}
-	pool := service.backend.(*postgres.Backend).Pool()
-	identity, session := testfixture.InsertWorkspaceAdminSession(t, context.Background(), pool, workspace, "integration")
 	token, err := service.CreateInstallationToken(context.Background(), BootstrapTokenSpec{
 		WorkspaceID: workspace, Environment: "test", ExpectedEndpointID: endpoint, ExpectedNodeName: "vpn-east",
 		ActorID: identity.String(), ActorIdentityID: identity, ActorSessionID: session,
@@ -105,7 +103,8 @@ func TestEnrollmentBackendIntegration(t *testing.T) {
 	testutil.NoError(t, err)
 	s := New(b, "", "test", signer)
 
-	endpoint, req := testEndpointAndRequest(t, s, workspace, 101, os.Getenv("OCSERV_TEST_NATIVE_CONTAINER"))
+	identity, session := testfixture.InsertWorkspaceAdminSession(t, ctx, runtime, workspace)
+	endpoint, req := testEndpointAndRequest(t, s, workspace, identity, session, 101, os.Getenv("OCSERV_TEST_NATIVE_CONTAINER"))
 	testutil.NoError(t, s.ValidateEnrollment(ctx, req))
 
 	ids := make(chan uuid.UUID, 4)
@@ -137,7 +136,7 @@ func TestEnrollmentBackendIntegration(t *testing.T) {
 	}
 
 	batch := checkSessionAuthorization(t, s, node, endpoint, req)
-	checkRevocationAndReenrollment(t, s, workspace, node, endpoint, batch)
+	checkRevocationAndReenrollment(t, s, workspace, node, identity, session, endpoint, batch)
 	if _, err := s.Enroll(ctx, req); !errors.Is(err, ErrInvalidToken) {
 		t.Fatalf("revoked identity recovered through its consumed token: %v", err)
 	}
@@ -157,10 +156,9 @@ func checkExpiredEnrollmentReplay(t *testing.T, s *Service, req *agentv1.EnrollR
 	}
 }
 
-func checkRevocationAndReenrollment(t *testing.T, s *Service, workspace, node uuid.UUID, endpoint []byte, batch *transportv1.StoreVpnAuditRequest) {
+func checkRevocationAndReenrollment(t *testing.T, s *Service, workspace, node, requester, session uuid.UUID, endpoint []byte, batch *transportv1.StoreVpnAuditRequest) {
 	t.Helper()
 	ctx := context.Background()
-	requester, session := testfixture.InsertWorkspaceAdminSession(t, ctx, s.backend.(*postgres.Backend).Pool(), workspace, "revoke")
 	revocation := Revocation{NodeID: node, ActorID: requester.String(), IdentityID: requester, SessionID: session, Reason: "revoke", RequestID: uuid.NewString()}
 	container := os.Getenv("OCSERV_TEST_NATIVE_CONTAINER")
 	if container != "" {
@@ -169,7 +167,7 @@ func checkRevocationAndReenrollment(t *testing.T, s *Service, workspace, node uu
 		nativePhase(t, container, pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}), "remove", node.String(), hex.EncodeToString(endpoint))
 		nativePhase(t, container, nil, "purge")
 	}
-	_, request := testEndpointAndRequest(t, s, workspace, 102, container)
+	_, request := testEndpointAndRequest(t, s, workspace, requester, session, 102, container)
 	if _, err := s.Enroll(ctx, request); !errors.Is(err, ErrLiveNodeName) {
 		t.Fatalf("same name before revocation: %v", err)
 	}

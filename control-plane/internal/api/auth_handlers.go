@@ -3,7 +3,6 @@ package api
 import (
 	"errors"
 	"net/http"
-	"strings"
 
 	"github.com/GentleKingson/ocservia/control-plane/internal/auth"
 	"github.com/GentleKingson/ocservia/control-plane/internal/authstore"
@@ -12,10 +11,6 @@ import (
 	"github.com/google/uuid"
 )
 
-type breakGlassRequest struct {
-	Token string `json:"token"`
-}
-
 type localLoginRequest struct {
 	Username *string `json:"username"`
 	Password *string `json:"password"`
@@ -23,7 +18,7 @@ type localLoginRequest struct {
 
 func (s *Server) localLogin(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	if s.auth == nil || !s.auth.LocalEnabled() {
+	if s.auth == nil {
 		s.logAuth(r, localDisabled, uuid.Nil, "")
 		writeProblem(w, r, http.StatusNotFound, "https://ocservia.dev/problems/not-found", "Resource not found", "Local authentication is not configured")
 		return
@@ -107,9 +102,6 @@ func (s *Server) changeLocalPassword(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, auth.ErrUnauthenticated) {
 			status, detail = http.StatusUnauthorized, "current password or Local session is invalid, or attempts are temporarily blocked"
 		}
-		if errors.Is(err, auth.ErrLocalDisabled) {
-			status, detail = http.StatusForbidden, "Local authentication is disabled"
-		}
 		writeProblem(w, r, status, "https://ocservia.dev/problems/password-change", "Password change failed", detail)
 		return
 	}
@@ -117,75 +109,25 @@ func (s *Server) changeLocalPassword(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *Server) breakGlass(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "no-store")
-	if s.auth == nil {
-		writeProblem(w, r, http.StatusNotFound, "https://ocservia.dev/problems/not-found", "Resource not found", "break-glass is not configured")
-		return
-	}
-	if err := s.validateBrowserMutation(r, auth.Principal{Issuer: "break-glass"}); err != nil {
-		writeProblem(w, r, http.StatusForbidden, "https://ocservia.dev/problems/cross-origin-request", "Cross-origin request", err.Error())
-		return
-	}
-	release := s.admitAuthentication(w, r, s.breakGlassBudget)
-	if release == nil {
-		return
-	}
-	defer release()
-	var body breakGlassRequest
-	if !decodeStrictJSON(w, r, &body) {
-		return
-	}
-	if strings.TrimSpace(body.Token) == "" {
-		writeProblem(w, r, http.StatusBadRequest, "https://ocservia.dev/problems/invalid-request", "Request is invalid", "token is required")
-		return
-	}
-	cookie, _, err := s.auth.BreakGlass(r.Context(), body.Token, requestID(r))
-	if err != nil {
-		status := http.StatusUnauthorized
-		if errors.Is(err, auth.ErrBreakGlassDisabled) {
-			status = http.StatusNotFound
-		}
-		if errors.Is(err, auth.ErrBreakGlassRotationDue) {
-			status = http.StatusLocked
-		}
-		writeProblem(w, r, status, "https://ocservia.dev/problems/break-glass-rejected", "Break-glass rejected", "emergency access is disabled, invalid, or requires credential rotation")
-		return
-	}
-	http.SetCookie(w, cookie)
-	w.WriteHeader(http.StatusNoContent)
-}
-
-func (s *Server) listWorkspaces(w http.ResponseWriter, r *http.Request) {
+func (s *Server) getSession(w http.ResponseWriter, r *http.Request) {
 	actor := principal(r)
-	var items []authstore.Workspace
+	workspace := actor.Workspace
 	if actor.Issuer == "development" {
 		if s.backend == nil {
-			writeProblem(w, r, http.StatusServiceUnavailable, "https://ocservia.dev/problems/database-unavailable", "Workspaces unavailable", "authorized workspaces could not be read")
+			writeProblem(w, r, http.StatusServiceUnavailable, "https://ocservia.dev/problems/database-unavailable", "Session unavailable", "development workspace could not be read")
 			return
 		}
 		err := postgres.Within(r.Context(), s.backend, database.ReadCommitted, func(tx *postgres.Tx) (err error) {
-			items, err = tx.AuthenticationStore().AuthorizedWorkspaces(r.Context(), uuid.Nil, true)
+			workspace, err = tx.AuthenticationStore().DevelopmentWorkspace(r.Context())
 			return err
 		})
 		if err != nil {
-			writeProblem(w, r, http.StatusServiceUnavailable, "https://ocservia.dev/problems/database-unavailable", "Workspaces unavailable", "authorized workspaces could not be read")
-			return
-		}
-	} else {
-		if s.auth == nil {
-			writeProblem(w, r, http.StatusServiceUnavailable, "https://ocservia.dev/problems/database-unavailable", "Workspaces unavailable", "authorized workspaces could not be read")
-			return
-		}
-		var err error
-		items, err = s.auth.AuthorizedWorkspaces(r.Context(), actor)
-		if err != nil {
-			writeProblem(w, r, http.StatusServiceUnavailable, "https://ocservia.dev/problems/database-unavailable", "Workspaces unavailable", "authorized workspaces could not be read")
+			s.writeAuthorizationError(w, r, err)
 			return
 		}
 	}
-	if items == nil {
-		items = []authstore.Workspace{}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	writeJSON(w, http.StatusOK, struct {
+		Username  string              `json:"username"`
+		Workspace authstore.Workspace `json:"workspace"`
+	}{actor.Subject, workspace})
 }

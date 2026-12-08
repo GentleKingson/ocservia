@@ -76,10 +76,6 @@ case "${deployment_mode}:${tls_mode}" in
     ;;
   *) echo "OCSERV_TLS_MODE must be manual, or acme with Integrated" >&2; exit 2 ;;
 esac
-if [[ "${OCSERV_LOCAL_AUTH_ENABLED:-true}" != true ]]; then
-  echo "enable Local authentication (OCSERV_LOCAL_AUTH_ENABLED=true) for production" >&2
-  exit 2
-fi
 otel_enabled=false
 if [[ -n "${OCSERV_OTEL_BACKEND_ENDPOINT:-}" ]]; then
   otel_enabled=true

@@ -11,7 +11,7 @@ import (
 
 func TestNewPasswordPolicyAndEntrypoints(t *testing.T) {
 	t.Parallel()
-	s := &Service{localEnabled: true}
+	s := &Service{}
 	id := uuid.Must(uuid.NewV7())
 	for _, tc := range []struct {
 		name, password string

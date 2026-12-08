@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/GentleKingson/ocservia/control-plane/internal/database"
 	"github.com/GentleKingson/ocservia/control-plane/internal/operations"
 	"github.com/google/uuid"
 )
@@ -96,30 +97,33 @@ func (s *Server) listAgentRollouts(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"rollouts": rollouts})
 }
 
-func (s *Server) loadWorkspaceRollout(w http.ResponseWriter, r *http.Request) (uuid.UUID, operations.AgentRollout, bool) {
-	if s.operations == nil {
-		writeProblem(w, r, http.StatusServiceUnavailable, "https://ocservia.dev/problems/service-unavailable", "Service is unavailable", "operation service is unavailable")
-		return uuid.Nil, operations.AgentRollout{}, false
+func (s *Server) rolloutPathID(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
+	if principal(r).Issuer == "development" {
+		if s.operations == nil {
+			writeProblem(w, r, http.StatusServiceUnavailable, "https://ocservia.dev/problems/service-unavailable", "Service is unavailable", "operation service is unavailable")
+			return uuid.Nil, false
+		}
+		if _, ok := requirePathUUIDv7(w, r, "rollout_id", ""); ok {
+			s.writeAuthorizationError(w, r, database.ErrNotFound)
+		}
+		return uuid.Nil, false
 	}
-	rolloutID, ok := requirePathUUIDv7(w, r, "rollout_id", "")
-	if !ok {
-		return uuid.Nil, operations.AgentRollout{}, false
+	id, err := parseUUIDv7(r.PathValue("rollout_id"))
+	if err != nil || s.operations == nil {
+		s.writeAuthorizationError(w, r, database.ErrNotFound)
+		return uuid.Nil, false
 	}
-	rollout, err := s.operations.GetAgentRollout(r.Context(), rolloutID)
-	if err != nil {
-		s.writeRolloutError(w, r, err)
-		return uuid.Nil, operations.AgentRollout{}, false
-	}
-	if rollout.WorkspaceID != workspace(r).String() {
-		writeProblem(w, r, http.StatusNotFound, "https://ocservia.dev/problems/not-found", "Resource not found", "the requested rollout does not exist")
-		return uuid.Nil, operations.AgentRollout{}, false
-	}
-	return rolloutID, rollout, true
+	return id, true
 }
 
 func (s *Server) getAgentRollout(w http.ResponseWriter, r *http.Request) {
-	_, rollout, ok := s.loadWorkspaceRollout(w, r)
+	rolloutID, ok := s.rolloutPathID(w, r)
 	if !ok {
+		return
+	}
+	rollout, err := s.operations.GetAgentRollout(r.Context(), workspace(r), rolloutID)
+	if err != nil {
+		s.writeRolloutError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, rollout)
@@ -128,12 +132,12 @@ func (s *Server) getAgentRollout(w http.ResponseWriter, r *http.Request) {
 // resumeAgentRollout records the explicit operator decision to continue a
 // paused rollout. No next batch ever starts automatically after a pause.
 func (s *Server) resumeAgentRollout(w http.ResponseWriter, r *http.Request) {
-	rolloutID, _, ok := s.loadWorkspaceRollout(w, r)
+	rolloutID, ok := s.rolloutPathID(w, r)
 	if !ok {
 		return
 	}
 	actor := principal(r)
-	resumed, err := s.operations.ResumeAgentRollout(r.Context(), rolloutID, actorID(r), actor.IdentityID, actor.SessionID, requestID(r), requestTraceparent(r))
+	resumed, err := s.operations.ResumeAgentRollout(r.Context(), workspace(r), rolloutID, actorID(r), actor.IdentityID, actor.SessionID, requestID(r), requestTraceparent(r))
 	if err != nil {
 		s.writeRolloutError(w, r, err)
 		return

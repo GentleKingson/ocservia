@@ -140,7 +140,7 @@ func (s *Server) allowConfigPlanSecret(w http.ResponseWriter, r *http.Request, i
 		}
 		return true
 	}
-	if workspaceID != workspace(r) || s.auth == nil || s.auth.AuthorizeWorkspace(r.Context(), actor, workspaceID) != nil {
+	if workspaceID != workspace(r) {
 		s.writeAuthorizationError(w, r, auth.ErrForbidden)
 		return false
 	}

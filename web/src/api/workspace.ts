@@ -1,32 +1,37 @@
-import type { Workspace } from "./models";
+import type { Schemas, Workspace } from "./models";
 import { client, read } from "./transport";
 
-let managementWorkspace: Workspace | undefined;
-let workspaceRequest: Promise<Workspace> | undefined;
+let session: Schemas["AdminSession"] | undefined;
+let sessionRequest: Promise<Schemas["AdminSession"]> | undefined;
 
-export function getWorkspace(): Promise<Workspace> {
-  if (managementWorkspace) return Promise.resolve(managementWorkspace);
-  if (workspaceRequest) return workspaceRequest;
-  const request = read(client.GET("/workspaces"))
-    .then(({ items }) => {
-      const [workspace] = items;
-      if (!workspace || items.length !== 1)
-        throw new Error("Expected one authorized management workspace");
-      if (workspaceRequest === request) managementWorkspace = workspace;
-      return workspace;
+function getSession(refresh = false): Promise<Schemas["AdminSession"]> {
+  if (sessionRequest) return sessionRequest;
+  if (session && !refresh) return Promise.resolve(session);
+  const request = read(client.GET("/auth/session", { cache: "no-store" }))
+    .then((value) => {
+      if (sessionRequest === request) session = value;
+      return value;
     })
     .finally(() => {
-      if (workspaceRequest === request) workspaceRequest = undefined;
+      if (sessionRequest === request) sessionRequest = undefined;
     });
-  workspaceRequest = request;
+  sessionRequest = request;
   return request;
 }
 
-export function clearWorkspace(): void {
-  managementWorkspace = undefined;
-  workspaceRequest = undefined;
+export async function getWorkspace(): Promise<Workspace> {
+  return (await getSession()).workspace;
+}
+
+export function refreshSession(): Promise<Schemas["AdminSession"]> {
+  return getSession(true);
+}
+
+export function clearSession(): void {
+  session = undefined;
+  sessionRequest = undefined;
 }
 
 export function cachedWorkspaceId(): string | undefined {
-  return managementWorkspace?.id;
+  return session?.workspace.id;
 }

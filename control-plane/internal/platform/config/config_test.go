@@ -42,7 +42,6 @@ func prodBaseEnv(t *testing.T) map[string]string {
 		"OCSERV_ENVIRONMENT":              "production",
 		"OCSERV_DATABASE_URL":             "postgres://app:secret@database.example.test:5432/ocservia?sslmode=verify-full",
 		"OCSERV_DATABASE_TLS_CA_FILE":     caPath,
-		"OCSERV_LOCAL_AUTH_ENABLED":       "true",
 		"OCSERV_PUBLIC_ORIGIN":            "https://controller.example.test",
 		"OCSERV_SESSION_KEY":              strings.Repeat("11", 32),
 		"OCSERV_AUDIT_CHECKPOINT_KEY":     strings.Repeat("33", 32),
@@ -73,8 +72,7 @@ func TestConfigValidationGuards(t *testing.T) {
 		{"audit event and checkpoint distinct", nil, baseEnv(map[string]string{"OCSERV_ENVIRONMENT": "test", "OCSERV_AUDIT_EVENT_KEY_ID": "k", "OCSERV_TEST_AUDIT_EVENT_KEY_HEX": strings.Repeat("11", 32), "OCSERV_AUDIT_CHECKPOINT_KEY": strings.Repeat("11", 32)}), false},
 		{"legacy role rejected", []string{"--role=all"}, baseEnv(nil), false},
 		{"mismatched dsn rejected", nil, baseEnv(map[string]string{"OCSERV_DATABASE_URL": "mysql://db/test"}), false},
-		{"local auth requires session key", nil, baseEnv(map[string]string{"OCSERV_LOCAL_AUTH_ENABLED": "true"}), false},
-		{"local auth with session key ok", nil, baseEnv(map[string]string{"OCSERV_LOCAL_AUTH_ENABLED": "true", "OCSERV_SESSION_KEY": strings.Repeat("11", 32)}), true},
+		{"invalid session key rejected", nil, baseEnv(map[string]string{"OCSERV_SESSION_KEY": "11"}), false},
 		{"signer https ok", nil, baseEnv(map[string]string{"OCSERV_CERTIFICATE_SIGNER_URL": "https://pki.example.test/v1/sign", "OCSERV_CERTIFICATE_SIGNER_TOKEN": "fixture-token"}), true},
 		{"signer http rejected", nil, baseEnv(map[string]string{"OCSERV_CERTIFICATE_SIGNER_URL": "http://pki.example.test/v1/sign", "OCSERV_CERTIFICATE_SIGNER_TOKEN": "fixture-token"}), false},
 		{"recommended agent semver ok", nil, baseEnv(map[string]string{"OCSERV_RECOMMENDED_AGENT_VERSION": "0.2.0-rc.1"}), true},
@@ -91,7 +89,7 @@ func TestConfigValidationGuards(t *testing.T) {
 func TestProductionConfigurationAndFailClosedGates(t *testing.T) {
 	t.Parallel()
 	base := prodBaseEnv(t)
-	if cfg, err := loadEnv(nil, base); err != nil || !cfg.LocalAuth || cfg.BrowserOrigin() != "https://controller.example.test" {
+	if cfg, err := loadEnv(nil, base); err != nil || cfg.BrowserOrigin() != "https://controller.example.test" {
 		t.Fatalf("valid production config rejected: err=%v origin=%q", err, cfg.BrowserOrigin())
 	}
 
@@ -108,7 +106,7 @@ func TestProductionConfigurationAndFailClosedGates(t *testing.T) {
 	}
 
 	for _, m := range []struct{ name, key, val string }{
-		{"local auth disabled", "OCSERV_LOCAL_AUTH_ENABLED", "false"},
+		{"missing session key", "OCSERV_SESSION_KEY", ""},
 		{"test audit event key", "OCSERV_TEST_AUDIT_EVENT_KEY_HEX", strings.Repeat("11", 32)},
 		{"relative command key", "OCSERV_COMMAND_SIGNING_KEY_FILE", "relative/controller.pem"},
 		{"remote plaintext postgres", "OCSERV_DATABASE_URL", "postgres://app:secret@database.example.test:5432/ocservia?sslmode=disable"},
@@ -147,7 +145,6 @@ func TestSensitiveFilesAndLocalBootstrapProtection(t *testing.T) {
 	}
 
 	bootEnv := baseEnv(map[string]string{
-		"OCSERV_LOCAL_AUTH_ENABLED":            "true",
 		"OCSERV_SESSION_KEY":                   strings.Repeat("a", 64),
 		"OCSERV_LOCAL_BOOTSTRAP_USERNAME":      "first-admin",
 		"OCSERV_LOCAL_BOOTSTRAP_WORKSPACE_ID":  "01900000-0000-7000-8000-000000000001",

@@ -946,7 +946,7 @@ export interface paths {
     put?: never;
     /**
      * Authenticate with a local username and password
-     * @description Requires Local authentication and the exact PUBLIC_ORIGIN. Body is limited to 8192 bytes (or the configured request limit if smaller). Invalid credentials return the same 401 response. Limited to 5 attempts per source and 120 globally per minute, with at most 4 concurrent requests.
+     * @description Requires the exact PUBLIC_ORIGIN. Body is limited to 8192 bytes (or the configured request limit if smaller). Invalid credentials return the same 401 response. Limited to 5 attempts per source and 120 globally per minute, with at most 4 concurrent requests.
      */
     post: operations["loginLocal"];
     delete?: never;
@@ -966,7 +966,7 @@ export interface paths {
     put?: never;
     /**
      * Change the current Local session owner's password
-     * @description Requires exact Origin and a valid non-break-glass Local session. No target identity or workspace may be submitted. Verifies the current password under the shared Local account attempt protection and applies the new-password policy. Credential version, disabled state and session validity are rechecked in the transaction. Success atomically changes the password, revokes all sessions and appends audit; the caller must log in again. Break-glass sessions cannot use this endpoint.
+     * @description Requires exact Origin and a valid local administrator session. No target identity or workspace may be submitted. Verifies the current password under the shared Local account attempt protection and applies the new-password policy. Credential version, disabled state and session validity are rechecked in the transaction. Success atomically changes the password, revokes all sessions and appends audit; the caller must log in again.
      */
     post: operations["changeLocalPassword"];
     delete?: never;
@@ -992,32 +992,15 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
-  "/auth/break-glass": {
+  "/auth/session": {
     parameters: {
       query?: never;
       header?: never;
       path?: never;
       cookie?: never;
     };
-    get?: never;
-    put?: never;
-    /** Use explicitly enabled offline emergency access */
-    post: operations["useBreakGlass"];
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
-  "/workspaces": {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    /** List only workspaces visible to the current principal */
-    get: operations["listAuthorizedWorkspaces"];
+    /** Read the current administrator and management workspace */
+    get: operations["getSession"];
     put?: never;
     post?: never;
     delete?: never;
@@ -1985,9 +1968,6 @@ export interface components {
       items: components["schemas"]["Operation"][];
       page: components["schemas"]["PageInfo"];
     };
-    BreakGlassRequest: {
-      token: string;
-    };
     Workspace: {
       id: components["schemas"]["UuidV7"];
       name: string;
@@ -1995,8 +1975,9 @@ export interface components {
       /** Format: int64 */
       version: number;
     };
-    WorkspacePage: {
-      items: components["schemas"]["Workspace"][];
+    AdminSession: {
+      username: string;
+      workspace: components["schemas"]["Workspace"];
     };
     AuditEvent: {
       /** Format: uuid */
@@ -2138,7 +2119,7 @@ export interface components {
     DesiredIfMatch: string;
     Username: components["schemas"]["OcservName"];
     GroupName: components["schemas"]["OcservName"];
-    /** @description Required when the principal can access more than one workspace; otherwise the sole authorized workspace is inferred. */
+    /** @description Optional legacy assertion. If supplied, it must match the session's management workspace. */
     WorkspaceId: components["schemas"]["UuidV7"];
   };
   requestBodies: never;
@@ -2221,7 +2202,7 @@ export interface operations {
         page_size?: components["parameters"]["PageSize"];
       };
       header?: {
-        /** @description Required when the principal can access more than one workspace; otherwise the sole authorized workspace is inferred. */
+        /** @description Optional legacy assertion. If supplied, it must match the session's management workspace. */
         "X-Workspace-ID"?: components["parameters"]["WorkspaceId"];
       };
       path?: never;
@@ -2248,7 +2229,7 @@ export interface operations {
     parameters: {
       query?: never;
       header?: {
-        /** @description Required when the principal can access more than one workspace; otherwise the sole authorized workspace is inferred. */
+        /** @description Optional legacy assertion. If supplied, it must match the session's management workspace. */
         "X-Workspace-ID"?: components["parameters"]["WorkspaceId"];
       };
       path?: never;
@@ -2329,7 +2310,7 @@ export interface operations {
     parameters: {
       query?: never;
       header?: {
-        /** @description Required when the principal can access more than one workspace; otherwise the sole authorized workspace is inferred. */
+        /** @description Optional legacy assertion. If supplied, it must match the session's management workspace. */
         "X-Workspace-ID"?: components["parameters"]["WorkspaceId"];
       };
       path?: never;
@@ -2359,7 +2340,7 @@ export interface operations {
         page_size?: components["parameters"]["PageSize"];
       };
       header?: {
-        /** @description Required when the principal can access more than one workspace; otherwise the sole authorized workspace is inferred. */
+        /** @description Optional legacy assertion. If supplied, it must match the session's management workspace. */
         "X-Workspace-ID"?: components["parameters"]["WorkspaceId"];
       };
       path?: never;
@@ -2384,13 +2365,13 @@ export interface operations {
   watchEvents: {
     parameters: {
       query?: {
-        /** @description Workspace UUIDv7 query parameter alternative to X-Workspace-ID (required for the development principal). */
+        /** @description Legacy management workspace assertion; required for the development principal. */
         workspace_id?: components["schemas"]["UuidV7"];
         /** @description Exclusive event cursor alternative to Last-Event-ID. */
         after?: components["schemas"]["UuidV7"];
       };
       header?: {
-        /** @description Required when the principal can access more than one workspace; otherwise the sole authorized workspace is inferred. */
+        /** @description Optional legacy assertion. If supplied, it must match the session's management workspace. */
         "X-Workspace-ID"?: components["parameters"]["WorkspaceId"];
         "Last-Event-ID"?: components["schemas"]["UuidV7"];
       };
@@ -2472,7 +2453,7 @@ export interface operations {
     parameters: {
       query?: never;
       header?: {
-        /** @description Required when the principal can access more than one workspace; otherwise the sole authorized workspace is inferred. */
+        /** @description Optional legacy assertion. If supplied, it must match the session's management workspace. */
         "X-Workspace-ID"?: components["parameters"]["WorkspaceId"];
       };
       path?: never;
@@ -2668,7 +2649,7 @@ export interface operations {
         agent?: string;
       };
       header?: {
-        /** @description Required when the principal can access more than one workspace; otherwise the sole authorized workspace is inferred. */
+        /** @description Optional legacy assertion. If supplied, it must match the session's management workspace. */
         "X-Workspace-ID"?: components["parameters"]["WorkspaceId"];
       };
       path?: never;
@@ -2693,7 +2674,7 @@ export interface operations {
     parameters: {
       query?: never;
       header?: {
-        /** @description Required when the principal can access more than one workspace; otherwise the sole authorized workspace is inferred. */
+        /** @description Optional legacy assertion. If supplied, it must match the session's management workspace. */
         "X-Workspace-ID"?: components["parameters"]["WorkspaceId"];
       };
       path?: never;
@@ -3196,7 +3177,7 @@ export interface operations {
         limit?: number;
       };
       header?: {
-        /** @description Required when the principal can access more than one workspace; otherwise the sole authorized workspace is inferred. */
+        /** @description Optional legacy assertion. If supplied, it must match the session's management workspace. */
         "X-Workspace-ID"?: components["parameters"]["WorkspaceId"];
       };
       path?: never;
@@ -3222,7 +3203,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description Required when the principal can access more than one workspace; otherwise the sole authorized workspace is inferred. */
+        /** @description Optional legacy assertion. If supplied, it must match the session's management workspace. */
         "X-Workspace-ID"?: components["parameters"]["WorkspaceId"];
         "Idempotency-Key": components["parameters"]["IdempotencyKey"];
       };
@@ -3257,7 +3238,7 @@ export interface operations {
     parameters: {
       query?: never;
       header?: {
-        /** @description Required when the principal can access more than one workspace; otherwise the sole authorized workspace is inferred. */
+        /** @description Optional legacy assertion. If supplied, it must match the session's management workspace. */
         "X-Workspace-ID"?: components["parameters"]["WorkspaceId"];
       };
       path: {
@@ -3285,7 +3266,7 @@ export interface operations {
     parameters: {
       query?: never;
       header: {
-        /** @description Required when the principal can access more than one workspace; otherwise the sole authorized workspace is inferred. */
+        /** @description Optional legacy assertion. If supplied, it must match the session's management workspace. */
         "X-Workspace-ID"?: components["parameters"]["WorkspaceId"];
         "Idempotency-Key": components["parameters"]["IdempotencyKey"];
       };
@@ -3606,7 +3587,7 @@ export interface operations {
     parameters: {
       query?: never;
       header?: {
-        /** @description Required when the principal can access more than one workspace; otherwise the sole authorized workspace is inferred. */
+        /** @description Optional legacy assertion. If supplied, it must match the session's management workspace. */
         "X-Workspace-ID"?: components["parameters"]["WorkspaceId"];
       };
       path?: never;
@@ -3852,34 +3833,7 @@ export interface operations {
       default: components["responses"]["Problem"];
     };
   };
-  useBreakGlass: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    requestBody: {
-      content: {
-        "application/json": components["schemas"]["BreakGlassRequest"];
-      };
-    };
-    responses: {
-      /** @description Short-lived emergency session established; alert and rotation requirement recorded. */
-      204: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content?: never;
-      };
-      401: components["responses"]["Problem"];
-      403: components["responses"]["CrossOriginRequest"];
-      415: components["responses"]["UnsupportedMediaType"];
-      423: components["responses"]["Problem"];
-      default: components["responses"]["Problem"];
-    };
-  };
-  listAuthorizedWorkspaces: {
+  getSession: {
     parameters: {
       query?: never;
       header?: never;
@@ -3888,13 +3842,13 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Authorized workspaces. */
+      /** @description Current session metadata, without credentials or the session identifier. */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          "application/json": components["schemas"]["WorkspacePage"];
+          "application/json": components["schemas"]["AdminSession"];
         };
       };
       401: components["responses"]["Problem"];
@@ -3914,7 +3868,7 @@ export interface operations {
         until?: string;
       };
       header?: {
-        /** @description Required when the principal can access more than one workspace; otherwise the sole authorized workspace is inferred. */
+        /** @description Optional legacy assertion. If supplied, it must match the session's management workspace. */
         "X-Workspace-ID"?: components["parameters"]["WorkspaceId"];
       };
       path?: never;
@@ -3948,7 +3902,7 @@ export interface operations {
         result?: "intent" | "succeeded" | "failed";
       };
       header?: {
-        /** @description Required when the principal can access more than one workspace; otherwise the sole authorized workspace is inferred. */
+        /** @description Optional legacy assertion. If supplied, it must match the session's management workspace. */
         "X-Workspace-ID"?: components["parameters"]["WorkspaceId"];
       };
       path?: never;
@@ -3973,7 +3927,7 @@ export interface operations {
     parameters: {
       query?: never;
       header?: {
-        /** @description Required when the principal can access more than one workspace; otherwise the sole authorized workspace is inferred. */
+        /** @description Optional legacy assertion. If supplied, it must match the session's management workspace. */
         "X-Workspace-ID"?: components["parameters"]["WorkspaceId"];
       };
       path?: never;

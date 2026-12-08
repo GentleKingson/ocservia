@@ -49,7 +49,6 @@ type Config struct {
 	OTLPEndpoint               string
 	DevAuth                    bool
 	DevAuthToken               string
-	LocalAuth                  bool
 	PublicOrigin               string
 	SessionKey                 []byte
 	SessionTTL                 time.Duration
@@ -57,8 +56,6 @@ type Config struct {
 	AuditEventKeyID            string
 	AuditEventKey              []byte
 	CommandSigningKeyFile      string
-	BreakGlassEnabled          bool
-	BreakGlassTokenHash        []byte
 	BodyLimit                  int64
 	RequestTimeout             time.Duration
 	ShutdownTimeout            time.Duration
@@ -169,9 +166,8 @@ func loadEnvSettings(lookup LookupEnv, cfg *Config) error {
 		return err
 	}
 	for name, target := range map[string]*[]byte{
-		"OCSERV_SESSION_KEY":              &cfg.SessionKey,
-		"OCSERV_AUDIT_CHECKPOINT_KEY":     &cfg.AuditCheckpointKey,
-		"OCSERV_BREAK_GLASS_TOKEN_SHA256": &cfg.BreakGlassTokenHash,
+		"OCSERV_SESSION_KEY":          &cfg.SessionKey,
+		"OCSERV_AUDIT_CHECKPOINT_KEY": &cfg.AuditCheckpointKey,
 	} {
 		if err := setHexOrFile(lookup, name, target); err != nil {
 			return err
@@ -247,11 +243,9 @@ func loadEnvSettings(lookup LookupEnv, cfg *Config) error {
 		}
 	}
 	for name, target := range map[string]*bool{
-		"OCSERV_LOCAL_AUTH_ENABLED":        &cfg.LocalAuth,
 		"OCSERV_DATABASE_BUNDLED_POSTGRES": &cfg.DatabaseBundledPostgres,
 		"OCSERV_DEV_AUTH":                  &cfg.DevAuth,
 		"OCSERV_LOCAL_SIMULATOR":           &cfg.LocalSimulator,
-		"OCSERV_BREAK_GLASS_ENABLED":       &cfg.BreakGlassEnabled,
 	} {
 		if err := setBool(lookup, name, target); err != nil {
 			return err
@@ -298,11 +292,11 @@ func loadFlags(args []string, lookup LookupEnv, cfg *Config) error {
 }
 
 func (c Config) Validate() error {
-	if c.ResetLocalAdmin && (!c.LocalAuth || c.MigrateOnly || c.ProvisionWorkspace || c.BootstrapLocalAdmin || c.TelemetryRetentionOnly) {
-		return errors.New("administrator password reset requires Local auth and cannot be combined with other one-shot commands")
+	if c.ResetLocalAdmin && (c.MigrateOnly || c.ProvisionWorkspace || c.BootstrapLocalAdmin || c.TelemetryRetentionOnly) {
+		return errors.New("administrator password reset cannot be combined with other one-shot commands")
 	}
-	if c.BootstrapLocalAdmin && (!c.LocalAuth || c.MigrateOnly || c.LocalBootstrapUsername == "" || c.LocalBootstrapWorkspace == "") {
-		return errors.New("bootstrap requires Local auth, username and workspace ID, and cannot be combined with other one-shot commands")
+	if c.BootstrapLocalAdmin && (c.MigrateOnly || c.LocalBootstrapUsername == "" || c.LocalBootstrapWorkspace == "") {
+		return errors.New("bootstrap requires a username and workspace ID, and cannot be combined with other one-shot commands")
 	}
 	if c.ProvisionWorkspace && (c.MigrateOnly || c.BootstrapLocalAdmin) {
 		return errors.New("workspace provisioning cannot be combined with other one-shot commands")
@@ -355,13 +349,10 @@ func (c Config) Validate() error {
 	if c.Environment == "production" && (!c.TelemetryRetentionOnly || c.PublicOrigin != "") && !strings.HasPrefix(publicOrigin, "https://") {
 		return errors.New("OCSERV_PUBLIC_ORIGIN must be an HTTPS origin in production")
 	}
-	if c.LocalAuth || len(c.SessionKey) != 0 {
+	if (c.Environment == "production" && !c.TelemetryRetentionOnly) || c.BootstrapLocalAdmin || c.ResetLocalAdmin || len(c.SessionKey) != 0 {
 		if len(c.SessionKey) != 32 || c.SessionTTL < time.Minute || c.SessionTTL > 24*time.Hour {
 			return errors.New("browser sessions require a 32-byte session key and a session TTL from 1m to 24h")
 		}
-	}
-	if c.Environment == "production" && !c.TelemetryRetentionOnly && !c.LocalAuth {
-		return errors.New("Local authentication is required in production")
 	}
 	if len(c.AuditCheckpointKey) != 0 && len(c.AuditCheckpointKey) != 32 {
 		return errors.New("audit checkpoint key must be 32 bytes")
@@ -391,12 +382,6 @@ func (c Config) Validate() error {
 	}
 	if c.Environment == "production" && !oneShotDatabaseCommand && (!c.TransportIdentitySet || c.TransportUID == uint32(os.Geteuid())) {
 		return errors.New("production transport UDS requires an explicit, distinct transport UID/GID")
-	}
-	if c.BreakGlassEnabled && len(c.BreakGlassTokenHash) != 32 {
-		return errors.New("enabled break-glass requires a 32-byte token SHA-256 hash")
-	}
-	if !c.BreakGlassEnabled && len(c.BreakGlassTokenHash) != 0 {
-		return errors.New("break-glass token hash requires explicit enablement")
 	}
 	if c.BodyLimit < 1 || c.RequestTimeout <= 0 || c.ShutdownTimeout <= 0 {
 		return errors.New("limits and timeouts must be positive")

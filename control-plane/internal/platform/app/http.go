@@ -23,8 +23,8 @@ func newHTTPServer(life *lifecycle, cfg config.Config, build BuildInfo, backend 
 		return nil, fmt.Errorf("configure SSE admission: %w", err)
 	}
 	var authService *auth.Service
-	if cfg.LocalAuth || cfg.BreakGlassEnabled || len(cfg.SessionKey) == 32 {
-		authConfig := auth.Config{LocalEnabled: cfg.LocalAuth, SessionKey: cfg.SessionKey, SessionTTL: cfg.SessionTTL, BreakGlassEnabled: cfg.BreakGlassEnabled, BreakGlassTokenHash: cfg.BreakGlassTokenHash}
+	if len(cfg.SessionKey) != 0 {
+		authConfig := auth.Config{SessionKey: cfg.SessionKey, SessionTTL: cfg.SessionTTL}
 		authService, err = auth.New(backend, authConfig)
 		if err != nil {
 			return nil, fmt.Errorf("configure authentication: %w", err)

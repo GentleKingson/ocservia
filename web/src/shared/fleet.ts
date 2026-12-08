@@ -27,7 +27,7 @@ import {
   type SessionListQuery,
 } from "../api/nodes";
 import { eventStreamPath, listEvents } from "../api/events";
-import { probeAuthentication } from "../api/platform";
+import { refreshSession } from "../api/workspace";
 import { upgradeNodeAgent } from "../api/agents";
 
 import { createReadRequest } from "./read-request";
@@ -435,7 +435,7 @@ export const useFleetStore = defineStore("fleet", () => {
         source = undefined;
         streamConnected.value = false;
         foregroundRefresh.reschedule();
-        void probeAuthentication().catch(() => undefined);
+        void refreshSession().catch(() => undefined);
       };
     } catch {
       // Snapshot polling continues if the stream cannot be opened.

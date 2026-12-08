@@ -18,17 +18,17 @@ func UUIDBytes() []byte {
 	return id[:]
 }
 
-// InsertWorkspaceAdminSession inserts an identity, workspace admin membership,
+// InsertWorkspaceAdminSession inserts the bound local administrator identity
 // and active auth session using PostgreSQL wall-clock timestamps.
-func InsertWorkspaceAdminSession(t testing.TB, ctx context.Context, pool *pgxpool.Pool, workspaceID uuid.UUID, issuer string) (identityID, sessionID uuid.UUID) {
+func InsertWorkspaceAdminSession(t testing.TB, ctx context.Context, pool *pgxpool.Pool, workspaceID uuid.UUID) (identityID, sessionID uuid.UUID) {
 	t.Helper()
 	identityID, sessionID = uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
 	for _, stmt := range []struct {
 		query string
 		args  []any
 	}{
-		{`INSERT INTO identities(id,issuer,subject,created_at,updated_at) VALUES($1,$2,$3,now(),now())`, []any{identityID, issuer, issuer + "-" + identityID.String()}},
-		{`INSERT INTO workspace_admins(workspace_id,identity_id,created_at) VALUES($1,$2,now()-interval '1 minute')`, []any{workspaceID, identityID}},
+		{`INSERT INTO identities(id,issuer,subject,created_at,updated_at) VALUES($1,'local',$2,now(),now())`, []any{identityID, "admin-" + identityID.String()}},
+		{`INSERT INTO local_auth_bootstrap(workspace_id,identity_id,created_at) VALUES($1,$2,now()-interval '1 minute')`, []any{workspaceID, identityID}},
 		{`INSERT INTO auth_sessions(id,identity_id,expires_at,created_at) VALUES($1,$2,now()+interval '1 hour',now())`, []any{sessionID, identityID}},
 	} {
 		testutil.Exec(t, ctx, pool, stmt.query, stmt.args...)

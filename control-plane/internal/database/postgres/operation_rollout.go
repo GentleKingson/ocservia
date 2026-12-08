@@ -47,11 +47,6 @@ func (s OperationStore) RolloutNodes(ctx context.Context, id uuid.UUID) ([]opera
 	}, id)
 }
 
-func (s OperationStore) RolloutWorkspace(ctx context.Context, id uuid.UUID) (workspace uuid.UUID, err error) {
-	err = s.QueryRow(ctx, `SELECT workspace_id FROM agent_rollouts WHERE id=$1`, id).Scan(&workspace)
-	return
-}
-
 func (s OperationStore) LockRolloutIntent(ctx context.Context, workspace uuid.UUID, key string) error {
 	_, err := s.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('ocservia/rollout/' || $1::uuid::text || '/' || $2::text, 0))`, workspace, key)
 	return err

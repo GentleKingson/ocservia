@@ -26,7 +26,7 @@ func (s *Server) registerAuthRoutes(routes *methodRegistrar) {
 	routes.HandleFunc("POST /api/v1/auth/login", s.localLogin)
 	routes.HandleFunc("POST /api/v1/auth/logout", s.requireOperationAuth(s.logout))
 	routes.HandleFunc("POST /api/v1/auth/change-password", s.requireOperationAuth(s.changeLocalPassword))
-	routes.HandleFunc("POST /api/v1/auth/break-glass", s.breakGlass)
+	routes.HandleFunc("GET /api/v1/auth/session", s.requireOperationAuth(s.getSession))
 }
 
 func (s *Server) registerDevelopmentRoutes(routes *methodRegistrar) {
@@ -100,5 +100,4 @@ func (s *Server) registerAuthorizationRoutes(routes *methodRegistrar) {
 	routes.HandleFunc("GET /api/v1/audit/vpn", s.requireOperationAuth(s.listVpnAuditRecords))
 	routes.HandleFunc("GET /api/v1/audit/events", s.requireOperationAuth(s.listAuditEvents))
 	routes.HandleFunc("POST /api/v1/audit:verify", s.requireOperationAuth(s.verifyAudit))
-	routes.HandleFunc("GET /api/v1/workspaces", s.requireOperationAuth(s.listWorkspaces))
 }

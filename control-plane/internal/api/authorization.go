@@ -9,6 +9,7 @@ import (
 
 	"github.com/GentleKingson/ocservia/control-plane/internal/auth"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database"
+	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	platformconfig "github.com/GentleKingson/ocservia/control-plane/internal/platform/config"
 	"github.com/google/uuid"
 )
@@ -22,7 +23,7 @@ type routeAuthorization struct {
 
 func (s *Server) authenticate(r *http.Request) (auth.Principal, error) {
 	if s.hasOperationPrincipal(r) {
-		return auth.Principal{Subject: "developer", Issuer: "development", BreakGlass: true}, nil
+		return auth.Principal{Subject: "developer", Issuer: "development"}, nil
 	}
 	if s.auth == nil {
 		return auth.Principal{}, auth.ErrUnauthenticated
@@ -35,14 +36,14 @@ func (s *Server) authenticate(r *http.Request) (auth.Principal, error) {
 }
 
 func (s *Server) authorizeRoute(r *http.Request, principal auth.Principal) (routeAuthorization, error) {
-	scope := routeAuthorization{principal: principal}
-	if r.URL.Path == "/api/v1/auth/change-password" {
-		if s.auth == nil || principal.Issuer != auth.LocalIssuer || principal.BreakGlass || principal.IdentityID == uuid.Nil || principal.SessionID == uuid.Nil {
+	scope := routeAuthorization{principal: principal, workspace: principal.Workspace.ID}
+	switch r.URL.Path {
+	case "/api/v1/auth/change-password":
+		if principal.Issuer != auth.LocalIssuer {
 			return scope, auth.ErrForbidden
 		}
 		return scope, nil
-	}
-	if r.URL.Path == "/api/v1/auth/logout" || r.URL.Path == "/api/v1/workspaces" {
+	case "/api/v1/auth/logout", "/api/v1/auth/session":
 		return scope, nil
 	}
 	if principal.Issuer == "development" {
@@ -50,19 +51,19 @@ func (s *Server) authorizeRoute(r *http.Request, principal auth.Principal) (rout
 			return scope, nil
 		}
 		workspaceID, parseErr := uuid.Parse(strings.TrimSpace(r.URL.Query().Get("workspace_id")))
-		if parseErr != nil || workspaceID.Version() != 7 || s.auth == nil {
+		if parseErr != nil || workspaceID.Version() != 7 || s.backend == nil {
 			return scope, auth.ErrForbidden
 		}
-		if err := s.auth.WorkspaceExists(r.Context(), workspaceID); err != nil {
+		if err := postgres.Within(r.Context(), s.backend, database.ReadCommitted, func(tx *postgres.Tx) error {
+			return tx.AuthenticationStore().WorkspaceExists(r.Context(), workspaceID)
+		}); err != nil {
 			return scope, err
 		}
 		scope.workspace = workspaceID
 		return scope, nil
 	}
-	if s.auth == nil {
-		return scope, auth.ErrForbidden
-	}
-
+	// Keep ownership lookups for domains that cannot yet preserve the same
+	// not-found boundary themselves. Authentication already established authority.
 	var workspaceID uuid.UUID
 	var err error
 	switch {
@@ -79,11 +80,8 @@ func (s *Server) authorizeRoute(r *http.Request, principal auth.Principal) (rout
 		}
 		workspaceID, err = s.auth.OperationWorkspace(r.Context(), operationID)
 	case r.PathValue("rollout_id") != "":
-		rolloutID, parseErr := parseUUIDv7(r.PathValue("rollout_id"))
-		if parseErr != nil || s.operations == nil {
-			return scope, database.ErrNotFound
-		}
-		workspaceID, err = s.operations.RolloutWorkspace(r.Context(), rolloutID)
+		// Rollout reads and resume check scope on the row they already load.
+		return scope, nil
 	case r.PathValue("plan_id") != "":
 		planID, parseErr := parseUUIDv7(r.PathValue("plan_id"))
 		if parseErr != nil || s.configPlans == nil {
@@ -111,34 +109,28 @@ func (s *Server) authorizeRoute(r *http.Request, principal auth.Principal) (rout
 		}
 		workspaceID, err = s.certificates.SecretRefResource(r.Context(), secretID)
 	default:
-		scope.workspace, err = s.selectWorkspace(r, principal)
-		return scope, err
+		return scope, validateWorkspaceHint(r, scope.workspace)
 	}
 	if err != nil {
 		return scope, err
 	}
-	if err := s.auth.AuthorizeWorkspace(r.Context(), principal, workspaceID); err != nil {
-		// Report a resource in an unauthorized workspace as 404 so a 403
-		// never confirms that an invisible resource exists.
-		if errors.Is(err, auth.ErrForbidden) {
-			return scope, database.ErrNotFound
-		}
-		return scope, err
+	if workspaceID != scope.workspace {
+		return scope, database.ErrNotFound
 	}
-	scope.workspace = workspaceID
 	return scope, nil
 }
 
-func (s *Server) selectWorkspace(r *http.Request, principal auth.Principal) (uuid.UUID, error) {
+// Legacy collection hints may assert scope but can never select a workspace.
+func validateWorkspaceHint(r *http.Request, workspace uuid.UUID) error {
 	workspaceText := strings.TrimSpace(r.Header.Get("X-Workspace-ID"))
 	if workspaceText == "" && r.URL.Path == "/api/v1/events/stream" {
 		workspaceText = strings.TrimSpace(r.URL.Query().Get("workspace_id"))
 	}
 	workspaceID, ok := parseOptionalUUIDv7(workspaceText)
-	if !ok {
-		return uuid.Nil, auth.ErrForbidden
+	if !ok || (workspaceID != uuid.Nil && workspaceID != workspace) {
+		return auth.ErrForbidden
 	}
-	return s.auth.SelectWorkspace(r.Context(), principal, workspaceID)
+	return nil
 }
 
 func principal(r *http.Request) auth.Principal {
@@ -187,7 +179,7 @@ func (s *Server) requireOperationAuth(next http.HandlerFunc) http.HandlerFunc {
 var errCrossOrigin = errors.New("the request Origin does not match the trusted browser origin")
 
 // validateBrowserMutation enforces the browser trust boundary for state
-// changing requests: a session cookie established through Local or break-glass
+// changing requests: a local session cookie
 // may only be spent by the exact public browser origin, so a sibling origin
 // on the same site, an unknown site, or a missing Origin cannot drive a
 // mutation. Development bearer principals are non-browser credentials and

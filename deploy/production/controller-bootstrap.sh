@@ -316,7 +316,6 @@ collect_inputs() {
         install_ui_prompt OCSERV_RELAY_URL_A 'Dedicated Relay HTTPS URL'
         install_ui_prompt OCSERV_CERTIFICATE_SIGNER_URL 'Signer HTTPS URL'
       fi
-      export OCSERV_LOCAL_AUTH_ENABLED=true
       install_ui_prompt OCSERV_CONTROLLER_ENDPOINT_ID 'Controller EndpointID (64 lowercase hex)'
       install_ui_prompt OCSERV_AUDIT_EVENT_KEY_ID 'Audit event key ID' audit-event-v1
       install_ui_prompt OCSERV_SECRET_DIR 'Prepared production secret directory'
@@ -353,7 +352,6 @@ validate_manual_inputs() {
       done ;;
     *) fail "deployment must be standalone or integrated" ;;
   esac
-  [[ "${OCSERV_LOCAL_AUTH_ENABLED:-false}" == true ]] || fail "Local authentication must be enabled"
   [[ "${OCSERV_SECRET_DIR}" == /* && -d "${OCSERV_SECRET_DIR}" && ! -L "${OCSERV_SECRET_DIR}" && "${OCSERV_BACKUP_DIR}" == /* ]] || fail "prepare an absolute secret directory and backup path"
 }
 
@@ -421,7 +419,6 @@ if [[ "${INTERACTIVE}" == true ]]; then
   echo "Release: ${VERSION}; runtime: ${TARGET}; root lifecycle: ${ROOT_LIFECYCLE}; Quick: ${QUICK}"
   if [[ "${QUICK}" == false ]]; then
     echo "Controller: ${OCSERV_PUBLIC_HOST}; deployment: ${OCSERV_DEPLOYMENT_MODE:-standalone}; database: postgres/${OCSERV_DATABASE_DEPLOYMENT:-bundled}"
-    echo "Local login: ${OCSERV_LOCAL_AUTH_ENABLED:-false}"
     echo "Configuration will be saved to ${CONFIG_FILE} (protected file paths only)."
   fi
   echo 'Existing deployments are never upgraded by this installer.'

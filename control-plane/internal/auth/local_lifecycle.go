@@ -16,15 +16,12 @@ import (
 var (
 	ErrLocalInitialized      = errors.New("Local authentication is already initialized")
 	ErrLocalInvalid          = errors.New("invalid Local user request")
-	ErrLocalWorkspaceMissing = errors.New("management workspace does not exist; provision it through the protected administrative database connection before initialization")
+	ErrLocalWorkspaceMissing = errors.New("specified workspace is not the only management workspace; verify provisioning through the protected administrative database connection")
 	ErrLocalAdminUnavailable = errors.New("no active bootstrapped Local administrator with a management workspace binding")
 )
 
 // BootstrapLocalAdmin is an explicit, atomic one-shot for creating the single Local administrator.
 func (s *Service) BootstrapLocalAdmin(ctx context.Context, username, password string, workspaceID uuid.UUID) (uuid.UUID, error) {
-	if !s.localEnabled {
-		return uuid.Nil, ErrLocalDisabled
-	}
 	username, err := normalizeLocalUsername(username)
 	if err != nil || workspaceID == uuid.Nil {
 		return uuid.Nil, ErrLocalInvalid
@@ -38,7 +35,7 @@ func (s *Service) BootstrapLocalAdmin(ctx context.Context, username, password st
 		if err := store.LockManagement(ctx); err != nil {
 			return err
 		}
-		if err := store.WorkspaceExists(ctx, workspaceID); err != nil {
+		if err := store.LockOnlyWorkspace(ctx, workspaceID); err != nil {
 			if errors.Is(err, database.ErrNotFound) {
 				return ErrLocalWorkspaceMissing
 			}
@@ -55,9 +52,6 @@ func (s *Service) BootstrapLocalAdmin(ctx context.Context, username, password st
 		if err := store.InsertCredential(ctx, id, username, hash, now); err != nil {
 			return err
 		}
-		if err := store.BindWorkspaceAdmin(ctx, workspaceID, id, now); err != nil {
-			return err
-		}
 		if err := store.InsertBootstrap(ctx, id, workspaceID, now); err != nil {
 			return err
 		}
@@ -72,9 +66,6 @@ func (s *Service) BootstrapLocalAdmin(ctx context.Context, username, password st
 // ResetLocalAdminPassword generates a credential for the original administrator.
 // Only the trusted, interactive Controller command calls this method.
 func (s *Service) ResetLocalAdminPassword(ctx context.Context) (string, string, error) {
-	if !s.localEnabled {
-		return "", "", ErrLocalDisabled
-	}
 	var random [24]byte
 	if _, err := rand.Read(random[:]); err != nil {
 		return "", "", fmt.Errorf("generate administrator password: %w", err)

@@ -19,9 +19,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// ErrUnmanagedWorkspaces means workspaces exist but none is the provisioned
-// management workspace; the operator must select one explicitly.
-var ErrUnmanagedWorkspaces = errors.New("workspaces exist without the administration workspace; select the management workspace explicitly")
+// ErrUnmanagedWorkspaces means automatic provisioning cannot establish one workspace.
+var ErrUnmanagedWorkspaces = errors.New("workspace records do not match a single administration workspace; reconcile them or explicitly bootstrap the sole existing workspace")
 
 type Options struct {
 	Environment, URL, CAFile string
@@ -142,18 +141,18 @@ func (c *Connection) ProvisionManagementWorkspace(ctx context.Context) (id uuid.
 		defer cancel()
 		_ = tx.Rollback(cleanup)
 	}()
-	err = tx.QueryRow(ctx, `SELECT id FROM workspaces WHERE slug='administration'`).Scan(&id)
+	err = tx.QueryRow(ctx, `SELECT w.id FROM workspaces w WHERE w.slug='administration' AND NOT EXISTS (SELECT 1 FROM workspaces WHERE id<>w.id)`).Scan(&id)
 	if err == nil {
 		return id, false, tx.Commit(ctx)
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return uuid.Nil, false, err
 	}
-	var existing int64
-	if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM workspaces`).Scan(&existing); err != nil {
+	var existing bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM workspaces)`).Scan(&existing); err != nil {
 		return uuid.Nil, false, err
 	}
-	if existing != 0 {
+	if existing {
 		return uuid.Nil, false, ErrUnmanagedWorkspaces
 	}
 	var at time.Time

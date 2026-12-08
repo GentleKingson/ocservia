@@ -1,13 +1,10 @@
 package auth
 
 import (
-	"bytes"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
-	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -16,7 +13,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/GentleKingson/ocservia/control-plane/internal/audit"
+	"github.com/GentleKingson/ocservia/control-plane/internal/authstore"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	"github.com/google/uuid"
@@ -25,31 +22,22 @@ import (
 const SessionCookieName = "__Host-ocservia_session"
 
 var (
-	ErrUnauthenticated       = errors.New("principal is not authenticated")
-	ErrForbidden             = errors.New("authorization denied")
-	ErrLocalDisabled         = errors.New("local authentication is disabled")
-	ErrBreakGlassDisabled    = errors.New("break-glass is disabled")
-	ErrBreakGlassRotationDue = errors.New("break-glass credential rotation is required")
+	ErrUnauthenticated = errors.New("principal is not authenticated")
+	ErrForbidden       = errors.New("authorization denied")
 )
 
 type Config struct {
-	LocalEnabled        bool
-	SessionKey          []byte
-	SessionTTL          time.Duration
-	BreakGlassEnabled   bool
-	BreakGlassTokenHash []byte
+	SessionKey []byte
+	SessionTTL time.Duration
 }
 
 type Service struct {
-	backend             postgres.Database
-	localEnabled        bool
-	aead                cipher.AEAD
-	accountLogKey       []byte
-	sessionTTL          time.Duration
-	breakGlassEnabled   bool
-	breakGlassTokenHash []byte
-	now                 func() time.Time
-	random              io.Reader
+	backend       postgres.Database
+	aead          cipher.AEAD
+	accountLogKey []byte
+	sessionTTL    time.Duration
+	now           func() time.Time
+	random        io.Reader
 }
 
 type Principal struct {
@@ -57,7 +45,7 @@ type Principal struct {
 	SessionID  uuid.UUID
 	Subject    string
 	Issuer     string
-	BreakGlass bool
+	Workspace  authstore.Workspace
 	ExpiresAt  time.Time
 }
 
@@ -80,19 +68,14 @@ func New(backend postgres.Database, cfg Config) (*Service, error) {
 		return nil, fmt.Errorf("configure session encryption: %w", err)
 	}
 	return &Service{
-		localEnabled:        cfg.LocalEnabled,
-		accountLogKey:       deriveAccountLogKey(cfg.SessionKey),
-		backend:             backend,
-		aead:                aead,
-		sessionTTL:          cfg.SessionTTL,
-		breakGlassEnabled:   cfg.BreakGlassEnabled,
-		breakGlassTokenHash: bytes.Clone(cfg.BreakGlassTokenHash),
-		now:                 func() time.Time { return time.Now().UTC() },
-		random:              rand.Reader,
+		accountLogKey: deriveAccountLogKey(cfg.SessionKey),
+		backend:       backend,
+		aead:          aead,
+		sessionTTL:    cfg.SessionTTL,
+		now:           func() time.Time { return time.Now().UTC() },
+		random:        rand.Reader,
 	}, nil
 }
-
-func (s *Service) LocalEnabled() bool { return s.localEnabled }
 
 func (s *Service) Authenticate(ctx context.Context, cookie *http.Cookie) (Principal, error) {
 	var envelope sessionEnvelope
@@ -107,27 +90,21 @@ func (s *Service) Authenticate(ctx context.Context, cookie *http.Cookie) (Princi
 	if err != nil {
 		return Principal{}, ErrUnauthenticated
 	}
-	principal := Principal{SessionID: sessionID, IdentityID: identityID}
+	principal := Principal{SessionID: sessionID, IdentityID: identityID, Issuer: LocalIssuer}
 	err = s.withAuthentication(ctx, func(_ *postgres.Tx, store postgres.AuthenticationStore) error {
 		session, err := store.Session(ctx, sessionID, identityID)
 		if err != nil {
 			return err
 		}
-		principal.Issuer, principal.Subject, principal.BreakGlass = session.Issuer, session.Subject, session.BreakGlass
-		principal.ExpiresAt = envelope.ExpiresAt
-		if session.ExpiresAt.IsZero() {
-			return ErrUnauthenticated
-		}
-		if session.ExpiresAt.Before(principal.ExpiresAt) {
-			principal.ExpiresAt = session.ExpiresAt
+		principal.Subject, principal.Workspace = session.Subject, session.Workspace
+		principal.ExpiresAt = session.ExpiresAt
+		if envelope.ExpiresAt.Before(principal.ExpiresAt) {
+			principal.ExpiresAt = envelope.ExpiresAt
 		}
 		return nil
 	})
 	if err != nil {
 		return Principal{}, ErrUnauthenticated
-	}
-	if envelope.ExpiresAt.Before(principal.ExpiresAt) {
-		principal.ExpiresAt = envelope.ExpiresAt
 	}
 	return principal, nil
 }
@@ -138,79 +115,13 @@ func (s *Service) Logout(ctx context.Context, principal Principal) error {
 	})
 }
 
-// ValidBreakGlassToken checks the configured break-glass digest in constant time.
-// BreakGlass must still enforce single-use rotation and commit the audited session.
-func (s *Service) ValidBreakGlassToken(token string) bool {
-	if !s.breakGlassEnabled || len(s.breakGlassTokenHash) != sha256.Size {
-		return false
-	}
-	digest := sha256.Sum256([]byte(token))
-	return subtle.ConstantTimeCompare(digest[:], s.breakGlassTokenHash) == 1
-}
-
-func (s *Service) BreakGlass(ctx context.Context, token string, requestID string) (*http.Cookie, Principal, error) {
-	if !s.breakGlassEnabled || len(s.breakGlassTokenHash) != sha256.Size {
-		return nil, Principal{}, ErrBreakGlassDisabled
-	}
-	if !s.ValidBreakGlassToken(token) {
-		return nil, Principal{}, ErrUnauthenticated
-	}
-	identityID := uuid.Must(uuid.NewV7())
+func (s *Service) createSession(ctx context.Context, subject string, local localCredential) (*http.Cookie, Principal, error) {
 	sessionID := uuid.Must(uuid.NewV7())
-	var expires time.Time
-	err := s.withAuthentication(ctx, func(tx *postgres.Tx, store postgres.AuthenticationStore) error {
-		used, err := store.BreakGlassUsed(ctx, s.breakGlassTokenHash)
-		if err != nil {
-			return err
-		}
-		if used {
-			return ErrBreakGlassRotationDue
-		}
-		now := s.now()
-		expires = now.Add(15 * time.Minute)
-		identityID, err = store.BreakGlassIdentity(ctx, identityID, now)
-		if err != nil {
-			return err
-		}
-		if err = store.InsertSession(ctx, sessionID, identityID, expires, true, now); err != nil {
-			return err
-		}
-		if err = store.RecordBreakGlass(ctx, s.breakGlassTokenHash, identityID, sessionID, uuid.Must(uuid.NewV7()), now); err != nil {
-			return err
-		}
-		workspaces, err := store.Workspaces(ctx)
-		if err != nil {
-			return err
-		}
-		for _, workspaceID := range workspaces {
-			if err := audit.AppendChainTx(ctx, tx, audit.ChainRecord{WorkspaceID: workspaceID, ActorType: "break_glass", ActorID: identityID.String(), SessionID: &sessionID, Action: "break_glass.use", ResourceType: "platform", RequestID: requestID, Result: "succeeded", Reason: "emergency offline access", At: now}); err != nil {
-				return fmt.Errorf("append break-glass audit: %w", err)
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, Principal{}, err
-	}
-	value, err := s.seal(sessionEnvelope{SessionID: sessionID.String(), IdentityID: identityID.String(), ExpiresAt: expires})
-	if err != nil {
-		return nil, Principal{}, err
-	}
-	return secureCookie(SessionCookieName, value, expires), Principal{IdentityID: identityID, SessionID: sessionID, Subject: "offline", Issuer: "break-glass", BreakGlass: true, ExpiresAt: expires}, nil
-}
-
-func (s *Service) createSession(ctx context.Context, issuer, subject string, local *localCredential) (*http.Cookie, Principal, error) {
-	sessionID := uuid.Must(uuid.NewV7())
-	var identityID uuid.UUID
-	var expires time.Time
+	identityID := local.identityID
+	now := s.now()
+	expires := now.Add(s.sessionTTL)
 	err := s.withAuthentication(ctx, func(_ *postgres.Tx, store postgres.AuthenticationStore) error {
-		if local == nil {
-			return ErrUnauthenticated
-		}
-		now := s.now()
-		expires = now.Add(s.sessionTTL)
-		var err error
-		identityID, err = store.LockCredential(ctx, local.identityID, issuer, subject, local.passwordHash)
+		err := store.LockCredential(ctx, identityID, subject, local.passwordHash)
 		if errors.Is(err, database.ErrNotFound) {
 			return ErrUnauthenticated
 		}
@@ -224,7 +135,7 @@ func (s *Service) createSession(ctx context.Context, issuer, subject string, loc
 		if !cleared {
 			return ErrUnauthenticated
 		}
-		return store.InsertSession(ctx, sessionID, identityID, expires, false, now)
+		return store.InsertSession(ctx, sessionID, identityID, expires, now)
 	})
 	if err != nil {
 		return nil, Principal{}, err
@@ -233,7 +144,7 @@ func (s *Service) createSession(ctx context.Context, issuer, subject string, loc
 	if err != nil {
 		return nil, Principal{}, err
 	}
-	return secureCookie(SessionCookieName, value, expires), Principal{IdentityID: identityID, SessionID: sessionID, Subject: subject, Issuer: issuer, BreakGlass: false, ExpiresAt: expires}, nil
+	return secureCookie(SessionCookieName, value, expires), Principal{IdentityID: identityID, SessionID: sessionID, Subject: subject, Issuer: LocalIssuer, ExpiresAt: expires}, nil
 }
 
 func (s *Service) withAuthentication(ctx context.Context, change func(*postgres.Tx, postgres.AuthenticationStore) error) error {

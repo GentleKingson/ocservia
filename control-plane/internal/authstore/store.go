@@ -24,9 +24,9 @@ type Credential struct {
 }
 
 type Session struct {
-	Issuer, Subject string
-	BreakGlass      bool
-	ExpiresAt       time.Time
+	Subject   string
+	ExpiresAt time.Time
+	Workspace Workspace
 }
 
 type Workspace struct {

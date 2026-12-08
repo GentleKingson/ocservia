@@ -24,8 +24,7 @@ type mutationAuthentication struct {
 	sessionErr        error
 	identity, session uuid.UUID
 	workspace         uuid.UUID
-	breakGlass        bool
-	queried           bool
+	retiredSession    bool
 }
 
 type mutationRow func([]any) error
@@ -35,13 +34,13 @@ func (r mutationRow) Scan(dest ...any) error { return r(dest) }
 func (a *mutationAuthentication) QueryRow(_ context.Context, sql string, args ...any) pgx.Row {
 	return mutationRow(func(dest []any) error {
 		switch {
-		case strings.Contains(sql, "FROM identities") && args[0] == a.identity && args[1] == false:
+		case strings.Contains(sql, "FROM local_auth_bootstrap") && args[0] == a.identity:
+			*dest[0].(*uuid.UUID) = a.workspace
 			return nil
-		case strings.Contains(sql, "FROM workspace_admins"):
-			a.queried = true
-			*dest[0].(*bool) = args[2] == a.session && a.breakGlass || args[1] == a.identity && args[0] == a.workspace
-			return nil
-		case strings.Contains(sql, "FROM auth_sessions") && args[0] == a.session && args[1] == a.identity && args[2] == false:
+		case strings.Contains(sql, "FROM auth_sessions") && args[0] == a.session && args[1] == a.identity:
+			if a.retiredSession && strings.Contains(sql, "NOT s.break_glass") {
+				return pgx.ErrNoRows
+			}
 			return a.sessionErr
 		default:
 			return pgx.ErrNoRows
@@ -55,16 +54,16 @@ func TestSingleAdminMutationAuthorization(t *testing.T) {
 		name           string
 		sessionErr     error
 		crossWorkspace bool
-		breakGlass     bool
+		retiredSession bool
 		allowed        bool
 	}{
 		{name: "workspace-admin", allowed: true},
-		{name: "break-glass", crossWorkspace: true, breakGlass: true, allowed: true},
+		{name: "retired-emergency-session", retiredSession: true},
 		{name: "disabled-or-revoked-session", sessionErr: database.ErrNotFound},
 		{name: "different-workspace", crossWorkspace: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			authStore := &mutationAuthentication{identity: identity, session: session, workspace: workspace, sessionErr: tc.sessionErr, breakGlass: tc.breakGlass}
+			authStore := &mutationAuthentication{identity: identity, session: session, workspace: workspace, sessionErr: tc.sessionErr, retiredSession: tc.retiredSession}
 			target := workspace
 			if tc.crossWorkspace {
 				target = uuid.Must(uuid.NewV7())
@@ -79,9 +78,6 @@ func TestSingleAdminMutationAuthorization(t *testing.T) {
 			}
 			if !tc.allowed && !errors.Is(err, ErrForbidden) {
 				t.Fatalf("expected denial, got %v", err)
-			}
-			if tc.sessionErr != nil && authStore.queried {
-				t.Fatal("queried workspace authority after invalid session")
 			}
 		})
 	}

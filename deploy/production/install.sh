@@ -181,7 +181,7 @@ quick_install() {
       [[ -z "${acme_directory}" ]] || printf 'OCSERV_ACME_DIRECTORY_URL=%s\n' "${acme_directory}"
       [[ -z "${acme_ca}" ]] || printf 'OCSERV_ACME_CA_FILE=%s\n' "${acme_ca}"
       printf '%s\n' "OCSERV_PUBLIC_HOST=${controller_domain}" "OCSERV_RELAY_PUBLIC_HOST=${relay_domain}" \
-        OCSERV_LOCAL_AUTH_ENABLED=true "OCSERV_SECRET_DIR=${secret_dir}" "OCSERV_RELAY_SECRET_DIR=${relay_dir}" \
+        "OCSERV_SECRET_DIR=${secret_dir}" "OCSERV_RELAY_SECRET_DIR=${relay_dir}" \
         "OCSERV_SIGNER_SECRET_DIR=${signer_dir}" "OCSERV_SIGNER_STATE_DIR=${signer_state}" \
         "OCSERV_BACKUP_DIR=${backup_dir}" "OCSERV_AUDIT_EVENT_KEY_ID=quick-$(date -u +%Y%m%d)" \
         "OCSERV_CONTROLLER_ENDPOINT_ID=${endpoint_id}"

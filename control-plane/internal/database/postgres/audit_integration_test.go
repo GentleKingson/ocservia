@@ -30,9 +30,6 @@ func TestAuditControllerIntegration(t *testing.T) {
 	if _, err := pool.Exec(ctx, `INSERT INTO identities(id,issuer,subject,email,display_name,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$6)`, actor, "audit-test", actor.String(), "", "audit", now); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `INSERT INTO workspace_admins(workspace_id,identity_id,created_at) VALUES($1,$2,$3)`, workspace, actor, now); err != nil {
-		t.Fatal(err)
-	}
 	runAuditControllerTest(t, postgres.WrapPool(pool), workspace, actor)
 }
 

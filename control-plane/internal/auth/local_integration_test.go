@@ -18,7 +18,7 @@ import (
 func TestLocalAuthenticationAndResetIntegration(t *testing.T) {
 	ctx := context.Background()
 	runtime, owner := testfixture.OpenIsolated(t, t, "local_auth")
-	s, err := New(postgres.WrapPool(runtime), Config{LocalEnabled: true, SessionKey: make([]byte, 32), SessionTTL: time.Hour})
+	s, err := New(postgres.WrapPool(runtime), Config{SessionKey: make([]byte, 32), SessionTTL: time.Hour})
 	testutil.NoError(t, err)
 
 	workspace := uuid.Must(uuid.NewV7())

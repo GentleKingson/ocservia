@@ -4,13 +4,17 @@ test("local-only login restores return path and initializes the shell without st
   page,
 }) => {
   let authenticated = false;
-  await page.route("**/api/v1/workspaces", (route) =>
+  await page.route("**/api/v1/auth/session", (route) =>
     authenticated
       ? route.fulfill({
           json: {
-            items: [
-              { id: "workspace-a", name: "Alpha", slug: "alpha", version: 1 },
-            ],
+            username: "alice",
+            workspace: {
+              id: "workspace-a",
+              name: "Alpha",
+              slug: "alpha",
+              version: 1,
+            },
           },
         })
       : route.fulfill({ status: 401, json: {} }),
@@ -107,7 +111,7 @@ test("signed-out visits never render the console shell before login", async ({
       subtree: true,
     });
   });
-  await page.route("**/api/v1/workspaces", (route) =>
+  await page.route("**/api/v1/auth/session", (route) =>
     route.fulfill({ status: 401, json: {} }),
   );
   await page.route("**/api/v1/readyz", (route) => route.fulfill({ json: {} }));

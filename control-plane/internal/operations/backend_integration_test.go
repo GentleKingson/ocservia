@@ -46,8 +46,8 @@ func newOutboxFixture(t *testing.T) *outboxFixture {
 	testutil.NoError(t, err)
 	at := time.Now().UTC()
 	f.exec(t, `INSERT INTO workspaces(id,name,slug,created_at,updated_at) VALUES($1,'Outbox test',$2,$3,$4)`, f.workspace, f.workspace.String(), at, at)
-	f.exec(t, `INSERT INTO identities(id,issuer,subject,created_at,updated_at) VALUES($1,'outbox-test',$2,$3,$3)`, outboxIdentityID, outboxIdentityID.String(), at)
-	f.exec(t, `INSERT INTO workspace_admins(workspace_id,identity_id,created_at) VALUES($1,$2,$3)`, f.workspace, outboxIdentityID, at)
+	f.exec(t, `INSERT INTO identities(id,issuer,subject,created_at,updated_at) VALUES($1,'local',$2,$3,$3)`, outboxIdentityID, outboxIdentityID.String(), at)
+	f.exec(t, `INSERT INTO local_auth_bootstrap(workspace_id,identity_id,created_at) VALUES($1,$2,$3)`, f.workspace, outboxIdentityID, at)
 	f.exec(t, `INSERT INTO auth_sessions(id,identity_id,expires_at,created_at) VALUES($1,$2,now()+interval '1 hour',$3)`, outboxSessionID, outboxIdentityID, at)
 	return f
 }

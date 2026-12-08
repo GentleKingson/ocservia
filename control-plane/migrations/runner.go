@@ -193,8 +193,9 @@ func GrantRuntimePrivileges(ctx context.Context, pool *pgxpool.Pool, role string
 		"GRANT SELECT, INSERT ON audit_events TO " + identifier,
 		"GRANT SELECT, INSERT, UPDATE ON identities, auth_sessions, local_credentials TO " + identifier,
 		"GRANT SELECT, INSERT, UPDATE, DELETE ON local_auth_attempts TO " + identifier,
-		"GRANT SELECT, INSERT ON local_auth_bootstrap, workspace_admins TO " + identifier,
-		"GRANT SELECT, INSERT ON audit_checkpoints, break_glass_uses TO " + identifier,
+		"GRANT SELECT, INSERT ON local_auth_bootstrap, audit_checkpoints TO " + identifier,
+		"REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON break_glass_uses FROM " + identifier,
+		"GRANT SELECT ON break_glass_uses TO " + identifier,
 		"GRANT SELECT, INSERT, UPDATE ON security_alerts TO " + identifier,
 		"GRANT SELECT, INSERT, UPDATE, DELETE ON local_slice_jobs TO " + identifier,
 		"GRANT SELECT, INSERT, UPDATE, DELETE ON commands, outbox_events, command_attempts, node_command_leases, operation_events TO " + identifier,
@@ -245,6 +246,12 @@ func GrantRuntimePrivileges(ctx context.Context, pool *pgxpool.Pool, role string
 		}
 	}
 	var unsafe bool
+	if err := pool.QueryRow(ctx, `SELECT has_table_privilege($1,'break_glass_uses','INSERT,UPDATE,DELETE,TRUNCATE')`, role).Scan(&unsafe); err != nil {
+		return err
+	}
+	if unsafe {
+		return errors.New("runtime inherits write access to historical emergency access evidence; remove the inherited grant")
+	}
 	if err := pool.QueryRow(ctx, `SELECT has_table_privilege($1,'telemetry_rollups_5m','DELETE,TRUNCATE') OR has_table_privilege($1,'telemetry_rollups_1h','DELETE,TRUNCATE')`, role).Scan(&unsafe); err != nil {
 		return err
 	}

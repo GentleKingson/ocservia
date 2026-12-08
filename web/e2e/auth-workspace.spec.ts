@@ -18,13 +18,19 @@ async function mockAuthRoutes(
     route.fulfill({ status: 200, json: { version: "dev", commit: "fixture" } }),
   );
   const state = { authenticated: initialAuthenticated, logins: 0 };
-  await page.route("**/api/v1/workspaces", (route) =>
+  await page.route("**/api/v1/auth/session", (route) =>
     state.authenticated
       ? route.fulfill({
           status: 200,
           contentType: "application/json",
           body: JSON.stringify({
-            items: [{ id: alphaId, name: "Alpha", slug: "alpha", version: 1 }],
+            username: "admin",
+            workspace: {
+              id: alphaId,
+              name: "Alpha",
+              slug: "alpha",
+              version: 1,
+            },
           }),
         })
       : route.fulfill({

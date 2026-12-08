@@ -21,7 +21,7 @@ reverse database migrations.
 
 ## Authentication outage
 
-Deployments use local single-administrator authentication (`OCSERV_LOCAL_AUTH_ENABLED=true`) without external OIDC identity providers:
+Deployments use local single-administrator authentication without external OIDC identity providers:
 
 - Keep local account, rate-limit, session, and workspace checks enabled across all incidents; never disable password verification or bypass session checks.
 - Established sessions follow their normal expiration, revocation, and account-state rules; do not extend session lifetimes during an outage.
@@ -104,16 +104,6 @@ Log the offline recovery in the incident and change record, confirm that the
 administrator login and direct authorized operations work, and rotate any
 exposed credentials through standard rotation flows. Preserve the Bootstrap
 marker so the incident and initialization history remains verifiable.
-
-### Break-glass credential after use
-
-A break-glass login consumes the configured token digest, so the credential
-cannot be used again until the operator rotates the offline secret and updates
-the digest. The session rules are in
-[Break-glass](../reference/stable-contracts.md#break-glass). Generate the
-replacement secret and configure its digest as described in
-[Break-glass and deployment checks](authentication.md#break-glass-and-deployment-checks),
-and record who holds custody.
 
 ## Signer unavailable
 
@@ -600,7 +590,7 @@ any restored database:
    connection, revoke every unrevoked session with the statement shown in
    [Lost Local administration authority](#lost-local-administration-authority).
    Keep the rows and their audit links.
-2. Reapply every identity disable and workspace-administrator change or password rotation
+2. Reapply every identity disable or password rotation
    made after the snapshot using change records and audit evidence outside the
    restored database. Leave the bootstrapped administrator intact.
 3. Reapply post-snapshot node and `privd` attestation-key revocations from
@@ -610,15 +600,12 @@ any restored database:
    received the revoked trust state before reconnecting nodes. Updating only
    `nodes.status` is insufficient. Keep affected nodes and receipt processing
    isolated when the revocation history cannot be established.
-4. Reconcile `local_auth_bootstrap` completion, administrator `identities`,
-   `workspace_admins`, `local_credentials`, and `break_glass_uses` consumption
-   and `rotation_required` markers against records outside the snapshot.
-   Keep initialization and consumption evidence intact; do not delete markers or
-   reopen bootstrap to regain access. Rotate any break-glass credential
-   consumed after the snapshot, or whose usage cannot be established, in the
-   external protected configuration before cutover. Follow
+4. Reconcile `local_auth_bootstrap`, the administrator identity, and
+   `local_credentials` against records outside the snapshot. Preserve historical
+   emergency-access evidence such as `break_glass_uses`, but do not restore its
+   authentication path. Never delete the bootstrap binding to regain access. Follow
    [Lost Local administration authority](#lost-local-administration-authority)
-   for recovery and keep local and break-glass access closed until reconciled.
+   for recovery and keep administrative access closed until reconciled.
 5. Keep the current Signer ledger; never roll it back to match an older
    Controller database. If the ledger itself must be restored, follow the
    [Signer backup and restore](#signer-backup-and-restore)

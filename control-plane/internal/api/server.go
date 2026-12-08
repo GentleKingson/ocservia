@@ -58,7 +58,6 @@ type Server struct {
 	releaseCatalog      *releasecatalog.Catalog
 	auth                *auth.Service
 	authProxies         []netip.Prefix
-	breakGlassBudget    *authAdmission
 	localLoginBudget    *authAdmission
 	privdRegisterBudget *authAdmission
 	authLogs            authLogState
@@ -148,7 +147,6 @@ func NewServer(config HTTPConfig, backend postgres.Database, build BuildInfo, lo
 			logger.Warn("ignoring unparseable browser origin", "origin_length", len(config.BrowserOrigin))
 		}
 	}
-	s.breakGlassBudget = newAuthAdmission(5, 0, 4)
 	s.localLoginBudget = newAuthAdmission(5, 120, 4)
 	s.privdRegisterBudget = newAuthAdmission(30, 120, 4)
 	if err := s.initEventStreams(config.EventStreams); err != nil {

@@ -53,7 +53,6 @@ func TestDatabaseCoreSmoke(t *testing.T) {
 			"OCSERV_TEST_AUDIT_EVENT_KEY_HEX": strings.Repeat("11", 32),
 			"OCSERV_AUDIT_CHECKPOINT_KEY":     strings.Repeat("22", 32),
 			"OCSERV_SESSION_KEY":              strings.Repeat("33", 32),
-			"OCSERV_LOCAL_AUTH_ENABLED":       "true",
 			"OCSERV_RUNTIME_DATABASE_ROLE":    "ocservia_app",
 		}
 		for k, v := range extra {
@@ -152,14 +151,14 @@ func TestDatabaseCoreSmoke(t *testing.T) {
 	if resp.StatusCode != http.StatusNoContent || len(resp.Cookies()) != 1 {
 		t.Fatalf("smoke login status=%d", resp.StatusCode)
 	}
-	wsReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/v1/workspaces", nil)
+	wsReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/v1/auth/session", nil)
 	wsReq.AddCookie(resp.Cookies()[0])
 	wsResp, err := client.Do(wsReq)
 	testutil.NoError(t, err)
 	body, _ := io.ReadAll(wsResp.Body)
 	_ = wsResp.Body.Close()
-	if wsResp.StatusCode != http.StatusOK || !bytes.Contains(body, []byte("committed workspace")) {
-		t.Fatalf("smoke workspace readback: %d %s", wsResp.StatusCode, body)
+	if wsResp.StatusCode != http.StatusOK || !bytes.Contains(body, []byte("committed workspace")) || !bytes.Contains(body, []byte("process-admin")) {
+		t.Fatalf("smoke session readback: %d %s", wsResp.StatusCode, body)
 	}
 }
 

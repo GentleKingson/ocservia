@@ -22,7 +22,7 @@ func TestAuthenticationBackendHTTPIntegration(t *testing.T) {
 	runtime, owner := testfixture.OpenIsolated(t, t, "api_http")
 	backend := postgres.WrapPool(runtime)
 	ctx := context.Background()
-	service, err := auth.New(backend, auth.Config{LocalEnabled: true, SessionKey: make([]byte, 32), SessionTTL: time.Hour})
+	service, err := auth.New(backend, auth.Config{SessionKey: make([]byte, 32), SessionTTL: time.Hour})
 	testutil.NoError(t, err)
 
 	name := "http-" + uuid.NewString()
