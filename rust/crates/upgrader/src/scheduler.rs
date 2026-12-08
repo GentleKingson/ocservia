@@ -38,6 +38,11 @@ const BOUNDARY_MISMATCH: UpgradeStoreError = UpgradeStoreError::Unsafe(
     "active operation and result index boundary disagree; run ocservia-upgrader --repair-indexes",
 );
 
+struct IndexHeaders {
+    active: Option<Uuid>,
+    count: Option<u64>,
+}
+
 /// privd-facing durable scheduling boundary: commit-first, then a fixed
 /// best-effort unit start. Never executes any package lifecycle itself.
 #[derive(Clone, Debug)]
@@ -146,13 +151,7 @@ impl UpgradeScheduler {
             {
                 return Err(REPAIR_REQUIRED);
             }
-            let (active, count) = if let Some((active, count)) = self.index_headers()? {
-                (active, count.ok_or(COUNT_MISSING)?)
-            } else {
-                self.record_result_count(0)?;
-                self.record_active_operation(None)?;
-                (None, 0)
-            };
+            let (active, count) = self.indexes_for_scheduling()?;
             let pending = self.check_result_boundary(active, count)?;
             let latest = count
                 .checked_sub(1)
@@ -421,12 +420,24 @@ pub struct DurableUpgradeResult {
 }
 
 impl UpgradeScheduler {
-    // No tuple means pristine storage or an interrupted first initialization.
-    // Within a tuple, an absent count is never equivalent to zero.
-    fn index_headers(&self) -> Result<Option<(Option<Uuid>, Option<u64>)>, UpgradeStoreError> {
+    fn indexes_for_scheduling(&self) -> Result<(Option<Uuid>, u64), UpgradeStoreError> {
+        if let Some(IndexHeaders { active, count }) = self.index_headers()? {
+            return Ok((active, count.ok_or(COUNT_MISSING)?));
+        }
+        self.record_result_count(0)?;
+        self.record_active_operation(None)?;
+        Ok((None, 0))
+    }
+
+    // No headers means pristine storage or an interrupted first initialization.
+    // When the active pointer exists, an absent count is never equivalent to zero.
+    fn index_headers(&self) -> Result<Option<IndexHeaders>, UpgradeStoreError> {
         let active = index_record(&self.operations_dir.join(ACTIVE), 64)?;
         if let Some(active) = active {
-            return Ok(Some((parse_active(&active)?, self.result_count()?)));
+            return Ok(Some(IndexHeaders {
+                active: parse_active(&active)?,
+                count: self.result_count()?,
+            }));
         }
         if self.result_count()?.is_some_and(|count| count != 0) {
             return Err(ACTIVE_MISSING);
@@ -543,7 +554,7 @@ impl UpgradeScheduler {
             return Ok((Vec::new(), 0));
         }
         let _schedule = UpgradeLock::acquire_schedule(&self.operations_dir)?;
-        let Some((active, count)) = self.index_headers()? else {
+        let Some(IndexHeaders { active, count }) = self.index_headers()? else {
             return Ok((Vec::new(), 0));
         };
         let Some(count) = count else {
