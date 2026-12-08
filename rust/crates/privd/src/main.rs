@@ -207,9 +207,7 @@ fn parse_upgrade_dir(value: &str) -> io::Result<PathBuf> {
     Ok(path)
 }
 
-fn parse_args_from(
-    raw: impl Iterator<Item = impl Into<OsString>>,
-) -> Result<(ServerConfig, FixedResources, Limits), io::Error> {
+fn parse_cli(raw: impl Iterator<Item = impl Into<OsString>>) -> Result<Args, io::Error> {
     let mut invalid_utf8 = None;
     let mut raw = raw.map_while(|arg| {
         arg.into()
@@ -256,6 +254,13 @@ fn parse_args_from(
     if let Some(error) = syntax_error {
         return Err(error);
     }
+    Ok(args)
+}
+
+fn parse_args_from(
+    raw: impl Iterator<Item = impl Into<OsString>>,
+) -> Result<(ServerConfig, FixedResources, Limits), io::Error> {
+    let args = parse_cli(raw)?;
     // Required options are checked at their original points relative to key I/O.
     if args.command_key_files.is_empty() {
         return Err(invalid("--controller-command-key-file is required"));
