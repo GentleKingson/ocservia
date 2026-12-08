@@ -6,6 +6,7 @@ use ocservia_contracts::generated::ocserv::platform::agent::v1::{
 use ocservia_test_support::PrivateTempDir;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 
 struct Fixture {
     directory: PrivateTempDir,
@@ -178,7 +179,7 @@ impl Fixture {
     async fn apply(&self) -> CompleteConfigApply {
         let result = self
             .adapter
-            .complete_config_plan(&self.plan)
+            .plan_complete_config(&self.plan)
             .await
             .expect("plan");
         assert!(result.current_unchanged && result.staging_cleaned && result.warnings.is_empty());
@@ -207,7 +208,7 @@ async fn complete_plan_apply_and_durable_replay() {
     let apply = fixture.apply().await;
     let outcome = fixture
         .adapter
-        .complete_config_apply(&apply, super::super::tests::test_effect())
+        .apply_complete_config(&apply, super::super::tests::test_effect())
         .await
         .expect("apply");
     assert!(outcome.healthy && !outcome.rolled_back && !outcome.failed_critical);
@@ -227,7 +228,7 @@ async fn complete_plan_apply_and_durable_replay() {
     );
     let restarted = Adapter::new(fixture.adapter.resources.clone(), Limits::default());
     let replay = restarted
-        .complete_config_apply(&apply, super::super::tests::test_effect())
+        .apply_complete_config(&apply, super::super::tests::test_effect())
         .await
         .expect("replay");
     assert_eq!(replay.observed_hash, apply.materialized_hash);
@@ -242,7 +243,7 @@ async fn complete_apply_rejects_binding_change_and_rolls_back_on_reload_failure(
     assert!(
         fixture
             .adapter
-            .complete_config_apply(&bad_binding, super::super::tests::test_effect())
+            .apply_complete_config(&bad_binding, super::super::tests::test_effect())
             .await
             .is_err()
     );
@@ -257,7 +258,7 @@ async fn complete_apply_rejects_binding_change_and_rolls_back_on_reload_failure(
     );
     let outcome = fixture
         .adapter
-        .complete_config_apply(&apply, super::super::tests::test_effect())
+        .apply_complete_config(&apply, super::super::tests::test_effect())
         .await
         .expect("rollback");
     assert!(outcome.healthy && outcome.rolled_back && !outcome.failed_critical);
@@ -268,17 +269,20 @@ async fn complete_apply_rejects_binding_change_and_rolls_back_on_reload_failure(
 
     let fixture = Fixture::new();
     let apply = fixture.apply().await;
-    fixture.adapter.inject_config_apply_fault(4);
+    fixture
+        .adapter
+        .fail_after_config_publish
+        .store(true, Ordering::SeqCst);
     assert!(
         fixture
             .adapter
-            .complete_config_apply(&apply, super::super::tests::test_effect())
+            .apply_complete_config(&apply, super::super::tests::test_effect())
             .await
             .is_err()
     );
     let restarted = Adapter::new(fixture.adapter.resources.clone(), Limits::default());
     let recovered = restarted
-        .complete_config_apply(&apply, super::super::tests::test_effect())
+        .apply_complete_config(&apply, super::super::tests::test_effect())
         .await
         .expect("recover");
     assert!(recovered.healthy && !recovered.rolled_back);

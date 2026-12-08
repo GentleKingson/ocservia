@@ -26,7 +26,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 #[cfg(test)]
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ocservia_agent_protocol::{
@@ -349,11 +349,11 @@ impl FixedResources {
 #[derive(Clone, Copy, Debug)]
 pub struct EffectIdentity<'a> {
     /// Stable controller command UUID bytes.
-    pub command_id: &'a [u8],
+    pub command_id: &'a [u8; 16],
     /// Stable idempotency UUID bytes.
-    pub idempotency_key: &'a [u8],
+    pub idempotency_key: &'a [u8; 16],
     /// Canonical semantic payload SHA-256.
-    pub semantic_payload_sha256: &'a [u8],
+    pub semantic_payload_sha256: &'a [u8; 32],
     /// Command expiry after which evidence may be safely garbage-collected.
     pub expires_at_unix_seconds: i64,
 }
@@ -363,11 +363,11 @@ pub struct EffectIdentity<'a> {
 /// independent Agent assertion.
 #[derive(Clone, Copy, Debug)]
 pub struct AuthorizedEffectIdentity<'a> {
-    pub node_id: &'a [u8],
-    pub command_id: &'a [u8],
-    pub operation_id: &'a [u8],
-    pub idempotency_key: &'a [u8],
-    pub semantic_payload_sha256: &'a [u8],
+    pub node_id: &'a [u8; 16],
+    pub command_id: &'a [u8; 16],
+    pub operation_id: &'a [u8; 16],
+    pub idempotency_key: &'a [u8; 16],
+    pub semantic_payload_sha256: &'a [u8; 32],
     pub action: &'a str,
     pub authorization_revision: u64,
     pub effect_kind: &'a str,
@@ -382,8 +382,8 @@ pub struct AuthorizedEffectIdentity<'a> {
 /// input.
 #[derive(Clone, Copy, Debug)]
 pub struct OwnerFenceIdentity<'a> {
-    pub node_id: &'a [u8],
-    pub endpoint_id: &'a [u8],
+    pub node_id: &'a [u8; 16],
+    pub endpoint_id: &'a [u8; 32],
     pub owner_epoch: u64,
 }
 
@@ -391,13 +391,13 @@ pub struct OwnerFenceIdentity<'a> {
 /// root-owned artifact lifecycle store.
 #[derive(Clone, Copy, Debug)]
 pub struct ArtifactLeaseIdentity<'a> {
-    pub artifact_id: &'a [u8],
-    pub certificate_id: &'a [u8],
+    pub artifact_id: &'a [u8; 16],
+    pub certificate_id: &'a [u8; 16],
     pub certificate_version: u64,
-    pub operation_id: &'a [u8],
+    pub operation_id: &'a [u8; 16],
     pub authorized_subject: &'a str,
     pub max_bytes: u64,
-    pub grant_id: &'a [u8],
+    pub grant_id: &'a [u8; 16],
     pub expires_at_unix_seconds: i64,
     pub owner_fence: OwnerFenceIdentity<'a>,
 }
@@ -438,7 +438,7 @@ pub struct Adapter {
     certificate_artifact_lock: Arc<Mutex<()>>,
     effect_store: Arc<std::sync::Mutex<Option<EffectStore>>>,
     #[cfg(test)]
-    config_apply_fault: Arc<AtomicU8>,
+    fail_after_config_publish: Arc<AtomicBool>,
 }
 
 impl Adapter {
@@ -453,7 +453,7 @@ impl Adapter {
             certificate_artifact_lock: Arc::new(Mutex::new(())),
             effect_store: Arc::new(std::sync::Mutex::new(None)),
             #[cfg(test)]
-            config_apply_fault: Arc::new(AtomicU8::new(0)),
+            fail_after_config_publish: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -562,18 +562,6 @@ impl Adapter {
         identity: AuthorizedEffectIdentity<'_>,
     ) -> Result<Option<Vec<u8>>, AdapterError> {
         self.with_effect_store(false, |store| store.replay_authorized(identity))
-    }
-
-    #[cfg(test)]
-    fn inject_config_apply_fault(&self, point: u8) {
-        self.config_apply_fault.store(point, Ordering::SeqCst);
-    }
-
-    #[cfg(test)]
-    fn take_config_apply_fault(&self, point: u8) -> bool {
-        self.config_apply_fault
-            .compare_exchange(point, 0, Ordering::SeqCst, Ordering::SeqCst)
-            .is_ok()
     }
 
     /// Checks the host's read-only startup snapshot before enrollment.

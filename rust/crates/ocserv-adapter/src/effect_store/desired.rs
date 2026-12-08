@@ -46,14 +46,6 @@ struct EffectRecord {
     record_hmac: [u8; 32],
 }
 
-#[derive(Clone, Copy)]
-pub(crate) struct ValidatedEffectIdentity<'a> {
-    pub(crate) command_id: &'a [u8; 16],
-    pub(crate) idempotency_key: &'a [u8; 16],
-    pub(crate) payload_sha256: &'a [u8; 32],
-    pub(crate) expires_at: i64,
-}
-
 impl EffectStore {
     pub(crate) fn prepare(
         &mut self,
@@ -150,7 +142,7 @@ impl EffectStore {
                 "INSERT INTO desired_effects(mutation_kind,resource_key,revision,command_id,idempotency_key,payload_sha256,expires_at,state,before_hmac,after_hmac,record_hmac,updated_at)
                  VALUES(?1,?2,?3,?4,?5,?6,?7,'prepared',?8,?9,?10,?11)
                  ON CONFLICT(mutation_kind,resource_key) DO UPDATE SET revision=excluded.revision,command_id=excluded.command_id,idempotency_key=excluded.idempotency_key,payload_sha256=excluded.payload_sha256,expires_at=excluded.expires_at,state=excluded.state,before_hmac=excluded.before_hmac,after_hmac=excluded.after_hmac,record_hmac=excluded.record_hmac,updated_at=excluded.updated_at",
-                params![mutation_kind, resource_key, i64::try_from(revision).map_err(|_| AdapterError::InvalidRequest)?, identity.command_id.as_slice(), identity.idempotency_key.as_slice(), identity.payload_sha256.as_slice(), identity.expires_at, before_hmac.as_slice(), after_hmac.as_slice(), record_hmac.as_slice(), now],
+                params![mutation_kind, resource_key, i64::try_from(revision).map_err(|_| AdapterError::InvalidRequest)?, identity.command_id.as_slice(), identity.idempotency_key.as_slice(), identity.semantic_payload_sha256.as_slice(), identity.expires_at_unix_seconds, before_hmac.as_slice(), after_hmac.as_slice(), record_hmac.as_slice(), now],
             )
             .map_err(sqlite_io)?;
         transaction.commit().map_err(sqlite_io)?;
@@ -279,32 +271,15 @@ pub(crate) fn validate_effect_context<'a>(
     revision: u64,
     identity: EffectIdentity<'a>,
     now: i64,
-) -> Result<ValidatedEffectIdentity<'a>, AdapterError> {
+) -> Result<EffectIdentity<'a>, AdapterError> {
     validate_effect_identity(mutation_kind, resource_key, revision)?;
-    let command_id: &'a [u8; 16] = identity
-        .command_id
-        .try_into()
-        .map_err(|_| AdapterError::InvalidRequest)?;
-    let idempotency_key: &'a [u8; 16] = identity
-        .idempotency_key
-        .try_into()
-        .map_err(|_| AdapterError::InvalidRequest)?;
-    let payload_sha256: &'a [u8; 32] = identity
-        .semantic_payload_sha256
-        .try_into()
-        .map_err(|_| AdapterError::InvalidRequest)?;
-    if Uuid::from_bytes(*command_id).get_version_num() != 7
-        || Uuid::from_bytes(*idempotency_key).get_version_num() != 7
+    if Uuid::from_bytes(*identity.command_id).get_version_num() != 7
+        || Uuid::from_bytes(*identity.idempotency_key).get_version_num() != 7
         || identity.expires_at_unix_seconds <= now
     {
         return Err(AdapterError::InvalidRequest);
     }
-    Ok(ValidatedEffectIdentity {
-        command_id,
-        idempotency_key,
-        payload_sha256,
-        expires_at: identity.expires_at_unix_seconds,
-    })
+    Ok(identity)
 }
 
 fn decode_effect_row(
@@ -368,11 +343,11 @@ fn query_prepared_effects(
 
 fn validate_same_effect(
     record: &EffectRecord,
-    identity: ValidatedEffectIdentity<'_>,
+    identity: EffectIdentity<'_>,
 ) -> Result<(), AdapterError> {
     if record.command_id != *identity.command_id
         || record.idempotency_key != *identity.idempotency_key
-        || record.payload_sha256 != *identity.payload_sha256
+        || record.payload_sha256 != *identity.semantic_payload_sha256
     {
         return Err(AdapterError::InvalidRequest);
     }
@@ -380,11 +355,11 @@ fn validate_same_effect(
 }
 
 fn validate_effect_record(key: &[u8; 32], record: &EffectRecord) -> Result<(), AdapterError> {
-    let identity = ValidatedEffectIdentity {
+    let identity = EffectIdentity {
         command_id: &record.command_id,
         idempotency_key: &record.idempotency_key,
-        payload_sha256: &record.payload_sha256,
-        expires_at: record.expires_at,
+        semantic_payload_sha256: &record.payload_sha256,
+        expires_at_unix_seconds: record.expires_at,
     };
     let expected = authenticate_record(
         key,
@@ -410,11 +385,11 @@ fn update_effect_state(
     now: i64,
 ) -> Result<(), AdapterError> {
     record.state = state;
-    let identity = ValidatedEffectIdentity {
+    let identity = EffectIdentity {
         command_id: &record.command_id,
         idempotency_key: &record.idempotency_key,
-        payload_sha256: &record.payload_sha256,
-        expires_at: record.expires_at,
+        semantic_payload_sha256: &record.payload_sha256,
+        expires_at_unix_seconds: record.expires_at,
     };
     let record_hmac = authenticate_record(
         key,

@@ -26,20 +26,10 @@ pub(crate) struct AuthorizedEffectRecord {
     pub(crate) record_hmac: [u8; 32],
 }
 
-#[derive(Clone, Copy)]
-struct ValidatedAuthorizedEffect<'a> {
-    command_id: &'a [u8; 16],
-    idempotency_key: &'a [u8; 16],
-    node_id: &'a [u8; 16],
-    operation_id: &'a [u8; 16],
-    payload_sha256: &'a [u8; 32],
-    action: &'a str,
-    authorization_revision: u64,
-    effect_kind: &'a str,
-    resource_key: &'a str,
-    effect_revision: u64,
-    expires_at: i64,
-    delivery_mode: i64,
+impl AuthorizedEffectIdentity<'_> {
+    fn delivery_mode(self) -> i64 {
+        if self.retry_if_absent { 3 } else { 1 }
+    }
 }
 
 impl EffectStore {
@@ -67,14 +57,14 @@ impl EffectStore {
                 transaction.commit().map_err(sqlite_io)?;
                 return Ok(AuthorizedEffectDecision::Replay(response));
             }
-            if identity.delivery_mode == 3 && existing.delivery_mode == 1 {
+            if identity.retry_if_absent && existing.delivery_mode == 1 {
                 existing.delivery_mode = 3;
-                existing.expires_at = identity.expires_at;
+                existing.expires_at = identity.expires_at_unix_seconds;
                 existing.record_hmac = authenticate_authorized_record(&self.hmac_key, &existing);
                 let changed = transaction
                     .execute(
                         "UPDATE authorized_effects SET expires_at=?2,delivery_mode=3,record_hmac=?3,updated_at=?4 WHERE command_id=?1 AND state='prepared' AND delivery_mode=1",
-                        params![identity.command_id.as_slice(), identity.expires_at, existing.record_hmac.as_slice(), now],
+                        params![identity.command_id.as_slice(), identity.expires_at_unix_seconds, existing.record_hmac.as_slice(), now],
                     )
                     .map_err(sqlite_io)?;
                 if changed != 1 {
@@ -117,14 +107,14 @@ impl EffectStore {
                     identity.idempotency_key.as_slice(),
                     identity.node_id.as_slice(),
                     identity.operation_id.as_slice(),
-                    identity.payload_sha256.as_slice(),
+                    identity.semantic_payload_sha256.as_slice(),
                     identity.action,
                     i64::try_from(identity.authorization_revision).map_err(|_| AdapterError::InvalidRequest)?,
                     identity.effect_kind,
                     identity.resource_key,
                     i64::try_from(identity.effect_revision).map_err(|_| AdapterError::InvalidRequest)?,
-                    identity.expires_at,
-                    identity.delivery_mode,
+                    identity.expires_at_unix_seconds,
+                    identity.delivery_mode(),
                     record_hmac.as_slice(),
                     now,
                 ],
@@ -192,13 +182,13 @@ impl EffectStore {
         }
         existing.state = "applied";
         existing.response = response.to_vec();
-        existing.expires_at = identity.expires_at;
-        existing.delivery_mode = identity.delivery_mode;
+        existing.expires_at = identity.expires_at_unix_seconds;
+        existing.delivery_mode = identity.delivery_mode();
         existing.record_hmac = authenticate_authorized_record(&self.hmac_key, &existing);
         let changed = transaction
             .execute(
                 "UPDATE authorized_effects SET expires_at=?2,state='applied',delivery_mode=?3,response=?4,record_hmac=?5,updated_at=?6 WHERE command_id=?1 AND state='prepared'",
-                params![identity.command_id.as_slice(), identity.expires_at, identity.delivery_mode, response, existing.record_hmac.as_slice(), now],
+                params![identity.command_id.as_slice(), identity.expires_at_unix_seconds, identity.delivery_mode(), response, existing.record_hmac.as_slice(), now],
             )
             .map_err(sqlite_io)?;
         if changed != 1 {
@@ -280,30 +270,15 @@ impl EffectStore {
 fn validate_authorized_effect(
     identity: AuthorizedEffectIdentity<'_>,
     now: i64,
-) -> Result<ValidatedAuthorizedEffect<'_>, AdapterError> {
-    let command_id: &[u8; 16] = identity
-        .command_id
-        .try_into()
-        .map_err(|_| AdapterError::InvalidRequest)?;
-    let idempotency_key: &[u8; 16] = identity
-        .idempotency_key
-        .try_into()
-        .map_err(|_| AdapterError::InvalidRequest)?;
-    let node_id: &[u8; 16] = identity
-        .node_id
-        .try_into()
-        .map_err(|_| AdapterError::InvalidRequest)?;
-    let operation_id: &[u8; 16] = identity
-        .operation_id
-        .try_into()
-        .map_err(|_| AdapterError::InvalidRequest)?;
-    let payload_sha256: &[u8; 32] = identity
-        .semantic_payload_sha256
-        .try_into()
-        .map_err(|_| AdapterError::InvalidRequest)?;
-    if [command_id, idempotency_key, node_id, operation_id]
-        .into_iter()
-        .any(|value| Uuid::from_bytes(*value).get_version_num() != 7)
+) -> Result<AuthorizedEffectIdentity<'_>, AdapterError> {
+    if [
+        identity.command_id,
+        identity.idempotency_key,
+        identity.node_id,
+        identity.operation_id,
+    ]
+    .into_iter()
+    .any(|value| Uuid::from_bytes(*value).get_version_num() != 7)
         || identity.authorization_revision == 0
         || identity.effect_revision == 0
         || identity.expires_at_unix_seconds <= now
@@ -313,20 +288,7 @@ fn validate_authorized_effect(
     {
         return Err(AdapterError::InvalidRequest);
     }
-    Ok(ValidatedAuthorizedEffect {
-        command_id,
-        idempotency_key,
-        node_id,
-        operation_id,
-        payload_sha256,
-        action: identity.action,
-        authorization_revision: identity.authorization_revision,
-        effect_kind: identity.effect_kind,
-        resource_key: identity.resource_key,
-        effect_revision: identity.effect_revision,
-        expires_at: identity.expires_at_unix_seconds,
-        delivery_mode: if identity.retry_if_absent { 3 } else { 1 },
-    })
+    Ok(identity)
 }
 
 fn valid_effect_label(value: &str, maximum: usize) -> bool {
@@ -346,7 +308,7 @@ fn valid_effect_resource(value: &str) -> bool {
 }
 
 fn authorized_record(
-    identity: ValidatedAuthorizedEffect<'_>,
+    identity: AuthorizedEffectIdentity<'_>,
     state: &'static str,
     response: Vec<u8>,
     record_hmac: [u8; 32],
@@ -356,15 +318,15 @@ fn authorized_record(
         idempotency_key: *identity.idempotency_key,
         node_id: *identity.node_id,
         operation_id: *identity.operation_id,
-        payload_sha256: *identity.payload_sha256,
+        payload_sha256: *identity.semantic_payload_sha256,
         action: identity.action.to_owned(),
         authorization_revision: identity.authorization_revision,
         effect_kind: identity.effect_kind.to_owned(),
         resource_key: identity.resource_key.to_owned(),
         effect_revision: identity.effect_revision,
-        expires_at: identity.expires_at,
+        expires_at: identity.expires_at_unix_seconds,
         state,
-        delivery_mode: identity.delivery_mode,
+        delivery_mode: identity.delivery_mode(),
         response,
         record_hmac,
     }
@@ -427,13 +389,13 @@ fn prune_expired_authorized_effects(connection: &Connection, now: i64) -> Result
 
 fn validate_same_authorized_effect(
     record: &AuthorizedEffectRecord,
-    identity: ValidatedAuthorizedEffect<'_>,
+    identity: AuthorizedEffectIdentity<'_>,
 ) -> Result<(), AdapterError> {
     if record.command_id != *identity.command_id
         || record.idempotency_key != *identity.idempotency_key
         || record.node_id != *identity.node_id
         || record.operation_id != *identity.operation_id
-        || record.payload_sha256 != *identity.payload_sha256
+        || record.payload_sha256 != *identity.semantic_payload_sha256
         || record.action != identity.action
         || record.authorization_revision != identity.authorization_revision
         || record.effect_kind != identity.effect_kind

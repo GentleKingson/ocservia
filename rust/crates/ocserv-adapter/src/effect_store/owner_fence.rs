@@ -12,13 +12,6 @@ pub(crate) struct OwnerFenceRecord {
     pub(crate) record_hmac: [u8; 32],
 }
 
-#[derive(Clone, Copy)]
-pub(crate) struct ValidatedOwnerFence<'a> {
-    pub(crate) node_id: &'a [u8; 16],
-    pub(crate) endpoint_id: &'a [u8; 32],
-    pub(crate) owner_epoch: u64,
-}
-
 impl EffectStore {
     pub(crate) fn accept_owner_fence(
         &mut self,
@@ -37,32 +30,20 @@ impl EffectStore {
 
 pub(crate) fn validate_owner_fence(
     identity: OwnerFenceIdentity<'_>,
-) -> Result<ValidatedOwnerFence<'_>, AdapterError> {
-    let node_id: &[u8; 16] = identity
-        .node_id
-        .try_into()
-        .map_err(|_| AdapterError::InvalidRequest)?;
-    let endpoint_id: &[u8; 32] = identity
-        .endpoint_id
-        .try_into()
-        .map_err(|_| AdapterError::InvalidRequest)?;
-    if Uuid::from_bytes(*node_id).get_version_num() != 7
+) -> Result<OwnerFenceIdentity<'_>, AdapterError> {
+    if Uuid::from_bytes(*identity.node_id).get_version_num() != 7
         || identity.owner_epoch == 0
         || i64::try_from(identity.owner_epoch).is_err()
     {
         return Err(AdapterError::InvalidRequest);
     }
-    Ok(ValidatedOwnerFence {
-        node_id,
-        endpoint_id,
-        owner_epoch: identity.owner_epoch,
-    })
+    Ok(identity)
 }
 
 pub(crate) fn enforce_owner_fence(
     transaction: &rusqlite::Transaction<'_>,
     hmac_key: &[u8; 32],
-    identity: ValidatedOwnerFence<'_>,
+    identity: OwnerFenceIdentity<'_>,
     now: i64,
 ) -> Result<(), AdapterError> {
     let existing = transaction

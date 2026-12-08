@@ -521,8 +521,7 @@ impl Adapter {
     ) -> Result<MutationResult, AdapterError> {
         let _guard = self.certificate_artifact_lock.lock().await;
         self.with_effect_store(true, |store| store.consume_artifact(identity, sha256, size))?;
-        let artifact =
-            Uuid::from_slice(identity.artifact_id).map_err(|_| AdapterError::InvalidRequest)?;
+        let artifact = Uuid::from_bytes(*identity.artifact_id);
         let path = self
             .resources
             .certificate_key_dir

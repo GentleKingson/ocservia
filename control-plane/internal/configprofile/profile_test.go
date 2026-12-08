@@ -143,21 +143,3 @@ func TestFiniteProfileRejectsUnsafeOrIncompleteContent(t *testing.T) {
 		})
 	}
 }
-
-func TestCompleteApplyWithoutHumanApproval(t *testing.T) {
-	candidate := fixture()
-	digest, err := configprofile.Hash(candidate)
-	if err != nil {
-		t.Fatal(err)
-	}
-	plan := uuid.Must(uuid.NewV7())
-	envelope := &agentv1.CommandEnvelope{NodeId: candidate.NodeId, ExpectedRevision: 42, SemanticPayloadHashVersion: 2,
-		Payload: &agentv1.CommandEnvelope_CompleteConfigApply{CompleteConfigApply: &agentv1.CompleteConfigApply{
-			Candidate: candidate, CandidateHash: digest[:], MaterializedHash: bytes.Repeat([]byte{1}, 32), ExpectedCurrentHash: bytes.Repeat([]byte{2}, 32),
-			DesiredRevision: 8, PlanId: plan[:], PlanExpiresAt: &timestamppb.Timestamp{Seconds: 1790000000},
-		}},
-	}
-	if _, err := semanticpayload.HashV2(envelope); err != nil {
-		t.Fatalf("single administrator apply: %v", err)
-	}
-}

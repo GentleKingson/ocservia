@@ -400,15 +400,6 @@ impl Adapter {
         self.plan_complete_config(request).await
     }
 
-    #[cfg(test)]
-    async fn complete_config_plan(
-        &self,
-        request: &CompleteConfigPlan,
-    ) -> Result<ConfigPlanResult, AdapterError> {
-        validate_test_candidate(request.candidate.as_ref(), &request.candidate_hash)?;
-        self.plan_complete_config(request).await
-    }
-
     async fn plan_complete_config(
         &self,
         request: &CompleteConfigPlan,
@@ -481,16 +472,6 @@ impl Adapter {
         self.apply_complete_config(request, effect).await
     }
 
-    #[cfg(test)]
-    async fn complete_config_apply(
-        &self,
-        request: &CompleteConfigApply,
-        effect: EffectIdentity<'_>,
-    ) -> Result<ConfigApplyResult, AdapterError> {
-        validate_test_candidate(request.candidate.as_ref(), &request.candidate_hash)?;
-        self.apply_complete_config(request, effect).await
-    }
-
     async fn apply_complete_config(
         &self,
         request: &CompleteConfigApply,
@@ -531,21 +512,6 @@ impl Adapter {
             .await?;
         result.candidate_hash.clone_from(&request.candidate_hash);
         Ok(result)
-    }
-}
-
-#[cfg(test)]
-fn validate_test_candidate(
-    candidate: Option<&CompleteConfigCandidate>,
-    digest: &[u8],
-) -> Result<(), AdapterError> {
-    let candidate = candidate.ok_or(AdapterError::InvalidRequest)?;
-    let canonical = ocservia_contracts::config_profile::canonical(candidate)
-        .map_err(|_| AdapterError::InvalidRequest)?;
-    if Sha256::digest(canonical).as_slice() == digest {
-        Ok(())
-    } else {
-        Err(AdapterError::InvalidRequest)
     }
 }
 

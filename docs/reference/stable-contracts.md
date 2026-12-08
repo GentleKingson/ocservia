@@ -871,14 +871,7 @@ Internal transport or relay behavior can shift across patch releases without
 altering the Go gRPC contract, so any Iroh patch update must still pass direct, relay, ALPN-rejection, path-event, shutdown,
 dependency, audit, and license checks.
 
-The standalone `iroh-relay` build is pinned separately under `iroh` in
-`toolchains.lock`: `scripts/build-relay.sh` verifies the upstream crate archive
-and compiles the unmodified CLI against `deploy/production/relay.Cargo.lock` for
-the production Relay image (`deploy/production/relay.Dockerfile`). The Rust base
-image tag reflects the Rust compiler version, not an Iroh endpoint or Relay
-protocol version. Never substitute an unpinned `cargo install --version` build,
-because the standalone binary must use the reviewed lock separately from the
-endpoint workspace.
+The standalone Relay has a separately reviewed lock and archive checksum; see [Relay build](../architecture.md#relay-build). The Rust base image tag identifies the compiler, not the endpoint or Relay protocol version.
 
 Rolling back to an older protocol-compatible binary is not automatically safe
 from a security standpoint: older Iroh releases reintroduce the oversized Relay

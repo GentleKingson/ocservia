@@ -38,6 +38,15 @@ func Hash(domain string, value any) ([32]byte, error) {
 	return sha256.Sum256(raw), nil
 }
 
+// NonNil encodes absent repeated fields as empty CBOR bytes/arrays, not null.
+// Callers select these fields explicitly; optional values retain null semantics.
+func NonNil[T any](value []T) []T {
+	if len(value) == 0 {
+		return []T{}
+	}
+	return value
+}
+
 // IntentDigest encodes normalized HTTP mutation intents.
 type IntentDigest struct {
 	Current [32]byte

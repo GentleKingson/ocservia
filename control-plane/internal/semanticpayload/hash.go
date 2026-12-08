@@ -118,20 +118,6 @@ type cborAgentUpgrade struct {
 	PackageSHA256 []byte `cbor:"package_sha256"`
 }
 
-func nonNilBytes(b []byte) []byte {
-	if len(b) == 0 {
-		return []byte{}
-	}
-	return b
-}
-
-func nonNilStrings(s []string) []string {
-	if len(s) == 0 {
-		return []string{}
-	}
-	return s
-}
-
 // HashV2 computes the canonical RFC 8949 Core Deterministic CBOR semantic hash
 // for a reconcilable command envelope.
 func HashV2(envelope *agentv1.CommandEnvelope) ([sha256.Size]byte, error) {
@@ -239,7 +225,7 @@ func hashV2(envelope *agentv1.CommandEnvelope, normalizedConfig bool) ([sha256.S
 		p := envelope.GetGroupApply()
 		payloadValue = cborGroupApply{
 			GroupName:       p.GetGroupName(),
-			Members:         nonNilStrings(p.GetMembers()),
+			Members:         canonicalcbor.NonNil(p.GetMembers()),
 			DesiredRevision: p.GetDesiredRevision(),
 		}
 	case *agentv1.CommandEnvelope_CertificateCsr:
@@ -251,7 +237,7 @@ func hashV2(envelope *agentv1.CommandEnvelope, normalizedConfig bool) ([sha256.S
 		payloadValue = cborCertificateCSR{
 			CertificateID: p.GetCertificateId(),
 			CommonName:    p.GetCommonName(),
-			DNSNames:      nonNilStrings(p.GetDnsNames()),
+			DNSNames:      canonicalcbor.NonNil(p.GetDnsNames()),
 			KeyBits:       p.GetKeyBits(),
 		}
 	case *agentv1.CommandEnvelope_CertificateP12:
@@ -268,7 +254,7 @@ func hashV2(envelope *agentv1.CommandEnvelope, normalizedConfig bool) ([sha256.S
 		payloadValue = cborCertificateP12{
 			CertificateID:            p.GetCertificateId(),
 			ArtifactID:               p.GetArtifactId(),
-			CertificateChainPEM:      nonNilBytes(p.GetCertificateChainPem()),
+			CertificateChainPEM:      canonicalcbor.NonNil(p.GetCertificateChainPem()),
 			SealedPassword:           secret,
 			CertificateVersion:       p.GetCertificateVersion(),
 			ArtifactExpiresAtSeconds: expires.GetSeconds(),
@@ -304,7 +290,7 @@ func hashV2(envelope *agentv1.CommandEnvelope, normalizedConfig bool) ([sha256.S
 	}
 
 	return canonicalcbor.Hash(domainSeparatorV2, cborEnvelope{
-		NodeID:           nonNilBytes(envelope.GetNodeId()),
+		NodeID:           canonicalcbor.NonNil(envelope.GetNodeId()),
 		ExpectedRevision: envelope.GetExpectedRevision(),
 		PayloadKind:      payloadKind,
 		Payload:          payloadValue,

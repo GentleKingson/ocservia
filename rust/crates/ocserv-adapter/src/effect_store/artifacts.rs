@@ -5,7 +5,7 @@ use super::super::{
     TransactionBehavior, Uuid, params,
 };
 use super::hmac::{authenticate_artifact_record, verify_mac};
-use super::owner_fence::{ValidatedOwnerFence, enforce_owner_fence, validate_owner_fence};
+use super::owner_fence::{enforce_owner_fence, validate_owner_fence};
 use super::{EffectStore, effect_now, fixed_blob, sqlite_io};
 
 #[derive(Debug)]
@@ -22,19 +22,6 @@ pub(crate) struct ArtifactRecord {
     pub(crate) active_subject: String,
     pub(crate) grant_expires_at: Option<i64>,
     pub(crate) record_hmac: [u8; 32],
-}
-
-#[derive(Clone, Copy)]
-struct ValidatedArtifactIdentity<'a> {
-    artifact_id: &'a [u8; 16],
-    certificate_id: &'a [u8; 16],
-    certificate_version: u64,
-    operation_id: &'a [u8; 16],
-    authorized_subject: &'a str,
-    max_bytes: u64,
-    grant_id: &'a [u8; 16],
-    expires_at: i64,
-    owner_fence: ValidatedOwnerFence<'a>,
 }
 
 impl EffectStore {
@@ -231,12 +218,12 @@ impl EffectStore {
         identity
             .authorized_subject
             .clone_into(&mut record.active_subject);
-        record.grant_expires_at = Some(identity.expires_at);
+        record.grant_expires_at = Some(identity.expires_at_unix_seconds);
         record.record_hmac = authenticate_artifact_record(&self.hmac_key, &record);
         let changed = transaction
             .execute(
                 "UPDATE certificate_artifacts SET state='leased',active_grant_id=?2,active_subject=?3,grant_expires_at=?4,record_hmac=?5,updated_at=?6 WHERE artifact_id=?1",
-                params![record.artifact_id.as_slice(), identity.grant_id.as_slice(), identity.authorized_subject, identity.expires_at, record.record_hmac.as_slice(), now],
+                params![record.artifact_id.as_slice(), identity.grant_id.as_slice(), identity.authorized_subject, identity.expires_at_unix_seconds, record.record_hmac.as_slice(), now],
             )
             .map_err(sqlite_io)?;
         if changed != 1 {
@@ -267,7 +254,7 @@ impl EffectStore {
         validate_artifact_record(&self.hmac_key, &record)?;
         let exact_identity = record.active_grant_id == Some(*identity.grant_id)
             && record.active_subject == identity.authorized_subject
-            && record.grant_expires_at == Some(identity.expires_at)
+            && record.grant_expires_at == Some(identity.expires_at_unix_seconds)
             && record.certificate_id == *identity.certificate_id
             && record.certificate_version == identity.certificate_version
             && record.operation_id == *identity.operation_id
@@ -323,7 +310,7 @@ impl EffectStore {
         }
         let exact_grant = record.active_grant_id == Some(*identity.grant_id)
             && record.active_subject == identity.authorized_subject
-            && record.grant_expires_at == Some(identity.expires_at);
+            && record.grant_expires_at == Some(identity.expires_at_unix_seconds);
         let consumed = match record.state {
             "consumed" if exact_grant => Ok(true),
             "leased" if exact_grant => Ok(false),
@@ -425,9 +412,9 @@ impl EffectStore {
 fn validate_artifact_identity(
     identity: ArtifactLeaseIdentity<'_>,
     now: i64,
-) -> Result<ValidatedArtifactIdentity<'_>, AdapterError> {
+) -> Result<ArtifactLeaseIdentity<'_>, AdapterError> {
     let validated = validate_artifact_identity_for_confirmation(identity)?;
-    if validated.expires_at <= now {
+    if validated.expires_at_unix_seconds <= now {
         return Err(AdapterError::InvalidRequest);
     }
     Ok(validated)
@@ -435,27 +422,16 @@ fn validate_artifact_identity(
 
 fn validate_artifact_identity_for_confirmation(
     identity: ArtifactLeaseIdentity<'_>,
-) -> Result<ValidatedArtifactIdentity<'_>, AdapterError> {
-    let artifact_id: &[u8; 16] = identity
-        .artifact_id
-        .try_into()
-        .map_err(|_| AdapterError::InvalidRequest)?;
-    let certificate_id: &[u8; 16] = identity
-        .certificate_id
-        .try_into()
-        .map_err(|_| AdapterError::InvalidRequest)?;
-    let operation_id: &[u8; 16] = identity
-        .operation_id
-        .try_into()
-        .map_err(|_| AdapterError::InvalidRequest)?;
-    let grant_id: &[u8; 16] = identity
-        .grant_id
-        .try_into()
-        .map_err(|_| AdapterError::InvalidRequest)?;
-    let owner_fence = validate_owner_fence(identity.owner_fence)?;
-    if [artifact_id, certificate_id, operation_id, grant_id]
-        .into_iter()
-        .any(|value| Uuid::from_bytes(*value).get_version_num() != 7)
+) -> Result<ArtifactLeaseIdentity<'_>, AdapterError> {
+    validate_owner_fence(identity.owner_fence)?;
+    if [
+        identity.artifact_id,
+        identity.certificate_id,
+        identity.operation_id,
+        identity.grant_id,
+    ]
+    .into_iter()
+    .any(|value| Uuid::from_bytes(*value).get_version_num() != 7)
         || identity.certificate_version == 0
         || identity.authorized_subject.is_empty()
         || identity.authorized_subject.len() > 256
@@ -465,17 +441,7 @@ fn validate_artifact_identity_for_confirmation(
     {
         return Err(AdapterError::InvalidRequest);
     }
-    Ok(ValidatedArtifactIdentity {
-        artifact_id,
-        certificate_id,
-        certificate_version: identity.certificate_version,
-        operation_id,
-        authorized_subject: identity.authorized_subject,
-        max_bytes: identity.max_bytes,
-        grant_id,
-        expires_at: identity.expires_at_unix_seconds,
-        owner_fence,
-    })
+    Ok(identity)
 }
 
 fn decode_artifact_row(row: &rusqlite::Row<'_>) -> Result<ArtifactRecord, rusqlite::Error> {

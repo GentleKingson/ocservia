@@ -5,7 +5,7 @@ use super::{
     write_new_synced,
 };
 #[cfg(test)]
-use std::io;
+use std::sync::atomic::Ordering;
 
 impl Adapter {
     /// Fingerprints the fixed Ocserv config with a strict size bound.
@@ -186,15 +186,7 @@ impl Adapter {
         let mut stage = StagingFile::new(stage_path.clone());
         let mut backup = StagingFile::new(backup_path.clone());
         let identity = file_identity(&self.resources.config).await?;
-        #[cfg(test)]
-        if self.take_config_apply_fault(1) {
-            return Err(AdapterError::Io(io::Error::from_raw_os_error(28)));
-        }
         write_new_synced(&backup_path, previous, identity).await?;
-        #[cfg(test)]
-        if self.take_config_apply_fault(2) {
-            return Err(AdapterError::Unavailable);
-        }
         write_new_synced(&stage_path, candidate, identity).await?;
         sync_directory(parent).await?;
         self.execute(
@@ -206,17 +198,13 @@ impl Adapter {
             ],
         )
         .await?;
-        #[cfg(test)]
-        if self.take_config_apply_fault(3) {
-            return Err(AdapterError::Unavailable);
-        }
         // From this point onward, cancellation may race the rename or directory fsync.
         // Retain the durable backup even when publication has not yet become observable.
         backup.disarm();
         atomic_replace(&stage_path, &self.resources.config).await?;
         stage.disarm();
         #[cfg(test)]
-        if self.take_config_apply_fault(4) {
+        if self.fail_after_config_publish.swap(false, Ordering::SeqCst) {
             return Err(AdapterError::Unavailable);
         }
 

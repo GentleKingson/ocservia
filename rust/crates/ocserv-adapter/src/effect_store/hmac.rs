@@ -1,9 +1,8 @@
 use hmac::{Hmac, Mac};
 
-use super::super::Sha256;
+use super::super::{EffectIdentity, Sha256};
 use super::artifacts::ArtifactRecord;
 use super::authorized::AuthorizedEffectRecord;
-use super::desired::ValidatedEffectIdentity;
 use super::owner_fence::OwnerFenceRecord;
 
 type HmacSha256 = Hmac<Sha256>;
@@ -69,7 +68,7 @@ pub(crate) fn authenticate_record(
     mutation_kind: &str,
     resource_key: &str,
     revision: u64,
-    identity: ValidatedEffectIdentity<'_>,
+    identity: EffectIdentity<'_>,
     state: &str,
     before_hmac: &[u8; 32],
     after_hmac: &[u8; 32],
@@ -83,8 +82,8 @@ pub(crate) fn authenticate_record(
     mac.update(&revision.to_be_bytes());
     mac.update(identity.command_id);
     mac.update(identity.idempotency_key);
-    mac.update(identity.payload_sha256);
-    mac.update(&identity.expires_at.to_be_bytes());
+    mac.update(identity.semantic_payload_sha256);
+    mac.update(&identity.expires_at_unix_seconds.to_be_bytes());
     mac.update(state.as_bytes());
     mac.update(before_hmac);
     mac.update(after_hmac);

@@ -186,7 +186,7 @@ Each domain service owns its business invariants and opens its own transaction. 
 | Consumer | Capability it consumes | Transaction owner |
 | --- | --- | --- |
 | `configplan.Service` | `operationCreator.Create` for Create and Apply | ConfigPlan owns its pre-read transactions. Operations commits command, Plan, outbox, and audit rows and revalidates mutation authority. |
-| `useroperations.Service` | `userMutator.Mutate` for monthly reset and enforcement | UserOperations owns policy, claim, and receipt state. UserState commits desired state, command, outbox, and audit rows and checks fencing. |
+| `useroperations.Service` | `userMutator.MutatePolicyEnforcement` for monthly reset and enforcement | UserOperations owns policy, claim, and receipt state. UserState commits desired state, command, outbox, and audit rows and checks fencing. |
 | `api.Server` config-plan handlers and parent authorization | `ConfigPlans` (`Create`, `Get`, `Apply`, `Resource`) | Resource authorization stays in the parent; ConfigPlan owns pre-read transactions and mutation authorization is rechecked inside the operation transaction. |
 
 - `platform/app` passes the configured service instances together with the caller's original request or scheduler context. Read-only and validation paths can run without a writer. A nil writer never falls back to another path and never lets a write succeed.
@@ -202,11 +202,8 @@ Each domain service owns its business invariants and opens its own transaction. 
 - Assembly: `api.NewServer` builds the server from validated inputs. `newHTTPServer` in `platform/app` configures the shared domain services and passes all capabilities and final HTTP settings to `NewServer` in one call. Transport events do not enable development simulation; the simulator has its own explicit setting. A concrete typed nil is treated as a disabled capability, never replaced by a fallback service.
 - Middleware order is fixed: `otelhttp -> requestContext -> limitBody -> timeout -> trackRequests -> routePaths -> ServeMux -> route wrapper -> handler`. Event streams bypass the request timeout and stay tracked for shutdown.
 - Routing: method metadata comes from the ordinary `HandleFunc` registrations, and a conflicting or unsupported pattern panics at startup. [`routes_baseline_test.go`](../control-plane/internal/api/routes_baseline_test.go) verifies live route conformance, allowed methods, and authentication fail-closed behavior directly against [`openapi/openapi.yaml`](../openapi/openapi.yaml).
-- Authorization: every protected route sits behind a guard that authenticates the caller, applies browser mutation protection, resolves the resource and its workspace, authorizes the action, and injects trusted request context. A client-supplied workspace header never establishes authority on its own.
-- Event streams: platform and operation streams share one admission manager. A single reference-counted watcher per workspace or operation polls the durable event tables and fans events out through bounded queues. The stream is an invalidation signal, and the REST collections are the authoritative source for state. Limits come from validated `OCSERV_SSE_*` settings.
-- Shutdown: the server closes stream admission and hubs, starts HTTP shutdown, closes remaining connections at the deadline, and waits for in-flight handlers. It never closes the shared database pool or domain services.
 
-Status codes, error precedence, header rules, and per-route behavior are in [HTTP contracts](reference/stable-contracts.md#http-contracts).
+Authorization, event-stream ownership, shutdown, status codes, and error precedence are defined in [HTTP contracts](reference/stable-contracts.md#http-contracts).
 
 ### Web client
 
@@ -216,10 +213,8 @@ In development, `npm run dev` proxies `/api` to `VITE_API_TARGET` and adds `VITE
 
 API ownership:
 
-- Handwritten modules under `web/src/api` use `openapi-fetch` with the generated OpenAPI types (`web/src/api/generated/schema.d.ts`) and hold no UI state. They never instantiate authentication stores, choose a workspace, navigate, or classify terminal operation states.
-- `api/transport.ts` owns the authenticated fetch wrapper, the `/api/v1` base URL, same-origin credentials, the development bearer header, and idempotency key generation. On a 401 (except `/auth/login`) it notifies the session coordinator in `shared/session.ts` (`redirectToLogin`) and throws `ResponseError` without retrying.
-- `api/workspace.ts` discovers and caches the single management workspace for display and requests that need an explicit workspace ID in their payload. The Controller resolves collection and object scope without the console attaching a workspace header. `api/platform.ts` provides an independent authentication probe that never changes workspace state.
-- Domain API modules translate parameters, workspace scope, cursors, idempotency rules, and response decoding for their endpoints. `api/events.ts` decodes audit verification evidence on both HTTP 200 and 409; `api/agents.ts` decodes rollout exclusions and preserves unfamiliar stored JSON while mapping wire responses. Components import the owning module directly, with no barrel file. The client never retries mutations automatically.
+- Handwritten `web/src/api` modules wrap `openapi-fetch` and generated OpenAPI types without owning UI state. Session, workspace discovery, authentication probes, and mutation recovery follow [Web sessions and workspaces](reference/stable-contracts.md#web-sessions-and-workspaces).
+- Domain API modules translate endpoint parameters and responses. `api/events.ts` decodes audit verification evidence on both HTTP 200 and 409; `api/agents.ts` decodes rollout exclusions and preserves unfamiliar stored JSON. Components import the owning module directly, with no barrel file.
 - Fleet, Overview, Operations, Audit, and Rollout use `shared/read-request.ts` for cancellation and stale-read fencing. Each independent read channel owns one instance; views and stores still own data, pagination, routes, workspace lifecycle, and refresh scheduling. Mutation tracking and SSE have separate lifecycles.
 - The Fleet Pinia store owns its event streams, abort controllers, and polling timers. Importing an API module starts nothing. [`foreground-refresh.ts`](../web/src/shared/foreground-refresh.ts) schedules refreshes so reads never overlap.
 - [`eslint.config.ts`](../web/eslint.config.ts) enforces static import boundaries. API modules and the configuration and certificate feature composables cannot import views, the router, or the concrete Fleet store, and API modules cannot import feature composables.
@@ -287,16 +282,11 @@ The unprivileged `ocservia-agent` owns network connectivity and the local SQLite
 
 Managed nodes generate certificate private keys locally and never send them to the Controller. The Controller stores no CA key and no node private key.
 
-- The Controller sends a CSR to the Signer only after an authorized administrator request and a verified root privd receipt that binds the certificate, CSR digest, node, command, and effect record. It locks the certificate row and rechecks the digest, request hash, and key state right before calling the Signer.
-- The Signer is a separate Go module (`signer/`) and process. It holds only the online issuing intermediate key, its HTTPS key, and a local bbolt ledger of issued certificates, node sealing-key bindings, and audit records. The offline root CA key is never mounted into it. It does not issue the Controller's HTTPS certificate and does not sign Controller commands.
-- The Controller authenticates to the Signer with a Bearer token over verified HTTPS with a private CA bundle. Issuance and revocation commit to the ledger before the Signer replies and are idempotent by certificate ID. An unreachable Signer moves issuance to `signer_unavailable` and revocation to `revocation_unknown`, and both leave the operation unfinished.
-- Sealing keys reach the Signer only through an operator-run import. The Controller exports its active node key descriptors from the database, the node exports its public keys, and `import` checks that both agree. Signer offers no HTTP registration endpoint, and a node cannot register its own keys.
-- Secrets are sealed with RSA-OAEP-SHA256 to a node public key held by the Signer, with a separate key per purpose (`user_password` and `certificate_p12_password`). The Web console fetches the user-password key through the Controller and encrypts in the browser with WebCrypto, so the Controller and API receive only ciphertext.
-- P12 export generates a random password and an artifact token that the Controller returns once and never stores. privd decrypts the sealed password locally and keeps the artifact in a root-owned spool. A download needs normal authorization, the artifact token, and a Controller-signed grant that both the Agent and privd verify. A separate finalize request consumes the grant after the Controller verifies size and digest. Revocation invalidates outstanding grants and deletes the mapped files.
-- Secret provider records hold only the provider name, key path, version, and lifecycle state. The values stay in the external provider.
-- A recorded revocation does not terminate active VPN sessions, publish a CRL, or disable the Signer's key binding. Those stay operator tasks. The ledger needs a local filesystem that honors `fsync`, with no replication or HA. The Controller database and the Signer ledger are restored as a coordinated pair ([Signer backup and restore](operations/incident-recovery.md#signer-backup-and-restore)).
+- The Controller owns administrator authorization, CSR and privd receipt verification, and certificate lifecycle state.
+- The Signer is a separate Go module (`signer/`) and HTTPS service. It owns the online issuing intermediate key, HTTPS key, and bbolt ledger; the offline root CA stays with the operator. It neither issues the Controller's HTTPS certificate nor signs Controller commands.
+- Nodes own certificate and purpose-specific sealing private keys. Public-key import is an operator procedure, and the browser seals user passwords before sending them to the Controller.
 
-Signer payload limits, policy, and file paths are in [Certificates and Signer](reference/stable-contracts.md#certificates-and-signer).
+Issuance, revocation, P12 grants, sealing, idempotency, and ledger contracts live in [Certificates and Signer](reference/stable-contracts.md#certificates-and-signer). Operators follow [trusted public-key transfer](operations/production-deployment.md#trusted-public-key-transfer) and coordinated [Signer backup and restore](operations/incident-recovery.md#signer-backup-and-restore).
 
 ### Integrated deployment
 

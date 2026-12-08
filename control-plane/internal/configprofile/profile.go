@@ -97,13 +97,6 @@ func validLiteral(name, value string) bool {
 	}
 }
 
-func nonNilBytes(b []byte) []byte {
-	if len(b) == 0 {
-		return []byte{}
-	}
-	return b
-}
-
 // Canonical is a versioned RFC 8949 Core Deterministic CBOR transcript, never
 // protobuf serialization. It also rejects configurations outside the finite
 // profile before they can be signed.
@@ -155,11 +148,11 @@ func Canonical(candidate *agentv1.CompleteConfigCandidate) ([]byte, error) {
 				Name: directive.Name,
 				Kind: 1,
 				TLS: &cborTLSRef{
-					SecretRefID:       nonNilBytes(ref.SecretRefId),
+					SecretRefID:       canonicalcbor.NonNil(ref.SecretRefId),
 					Version:           ref.Version,
-					CertificateSHA256: nonNilBytes(ref.CertificateSha256),
-					SPKISHA256:        nonNilBytes(ref.SpkiSha256),
-					CASHA256:          nonNilBytes(ref.CaSha256),
+					CertificateSHA256: canonicalcbor.NonNil(ref.CertificateSha256),
+					SPKISHA256:        canonicalcbor.NonNil(ref.SpkiSha256),
+					CASHA256:          canonicalcbor.NonNil(ref.CaSha256),
 				},
 			})
 		default:
@@ -175,7 +168,7 @@ func Canonical(candidate *agentv1.CompleteConfigCandidate) ([]byte, error) {
 		return nil, ErrInvalid
 	}
 	return canonicalcbor.Marshal(canonicalDomain, cborCandidate{
-		NodeID:           nonNilBytes(candidate.NodeId),
+		NodeID:           canonicalcbor.NonNil(candidate.NodeId),
 		ExpectedRevision: candidate.ExpectedRevision,
 		Directives:       directives,
 	})

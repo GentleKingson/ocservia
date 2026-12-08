@@ -188,20 +188,6 @@ type cborAgentUpgradeScheduledResult struct {
 	PackageSHA256 []byte `cbor:"package_sha256"`
 }
 
-func nonNilBytes(b []byte) []byte {
-	if len(b) == 0 {
-		return []byte{}
-	}
-	return b
-}
-
-func nonNilStrings(s []string) []string {
-	if len(s) == 0 {
-		return []string{}
-	}
-	return s
-}
-
 // ResultPayloadCBORHash computes the canonical CBOR SHA-256 over the structured
 // command result message, independent of Protobuf wire serialization.
 func ResultPayloadCBORHash(kind agentv1.PrivilegedResultKind, raw []byte) ([sha256.Size]byte, error) {
@@ -219,13 +205,13 @@ func ResultPayloadCBORHash(kind agentv1.PrivilegedResultKind, raw []byte) ([sha2
 			return [sha256.Size]byte{}, err
 		}
 		structured = cborConfigPlanResult{
-			CandidateHash:    nonNilBytes(msg.GetCandidateHash()),
+			CandidateHash:    canonicalcbor.NonNil(msg.GetCandidateHash()),
 			DiffRedacted:     msg.GetDiffRedacted(),
-			Warnings:         nonNilStrings(msg.GetWarnings()),
+			Warnings:         canonicalcbor.NonNil(msg.GetWarnings()),
 			CurrentUnchanged: msg.GetCurrentUnchanged(),
 			StagingCleaned:   msg.GetStagingCleaned(),
-			CurrentHash:      nonNilBytes(msg.GetCurrentHash()),
-			MaterializedHash: nonNilBytes(msg.GetMaterializedHash()),
+			CurrentHash:      canonicalcbor.NonNil(msg.GetCurrentHash()),
+			MaterializedHash: canonicalcbor.NonNil(msg.GetMaterializedHash()),
 		}
 	case agentv1.PrivilegedResultKind_PRIVILEGED_RESULT_KIND_CONFIG_APPLY:
 		var msg agentv1.ConfigApplyResult
@@ -233,9 +219,9 @@ func ResultPayloadCBORHash(kind agentv1.PrivilegedResultKind, raw []byte) ([sha2
 			return [sha256.Size]byte{}, err
 		}
 		structured = cborConfigApplyResult{
-			CandidateHash:   nonNilBytes(msg.GetCandidateHash()),
-			PreviousHash:    nonNilBytes(msg.GetPreviousHash()),
-			ObservedHash:    nonNilBytes(msg.GetObservedHash()),
+			CandidateHash:   canonicalcbor.NonNil(msg.GetCandidateHash()),
+			PreviousHash:    canonicalcbor.NonNil(msg.GetPreviousHash()),
+			ObservedHash:    canonicalcbor.NonNil(msg.GetObservedHash()),
 			AppliedRevision: msg.GetAppliedRevision(),
 			Healthy:         msg.GetHealthy(),
 			RolledBack:      msg.GetRolledBack(),
@@ -248,9 +234,9 @@ func ResultPayloadCBORHash(kind agentv1.PrivilegedResultKind, raw []byte) ([sha2
 			return [sha256.Size]byte{}, err
 		}
 		structured = cborCertificateCSRResult{
-			CertificateID:   nonNilBytes(msg.GetCertificateId()),
-			CSRDer:          nonNilBytes(msg.GetCsrDer()),
-			PublicKeySHA256: nonNilBytes(msg.GetPublicKeySha256()),
+			CertificateID:   canonicalcbor.NonNil(msg.GetCertificateId()),
+			CSRDer:          canonicalcbor.NonNil(msg.GetCsrDer()),
+			PublicKeySHA256: canonicalcbor.NonNil(msg.GetPublicKeySha256()),
 		}
 	case agentv1.PrivilegedResultKind_PRIVILEGED_RESULT_KIND_CERTIFICATE_P12:
 		var msg agentv1.CertificateArtifactResult
@@ -258,9 +244,9 @@ func ResultPayloadCBORHash(kind agentv1.PrivilegedResultKind, raw []byte) ([sha2
 			return [sha256.Size]byte{}, err
 		}
 		structured = cborCertificateArtifactResult{
-			CertificateID:  nonNilBytes(msg.GetCertificateId()),
-			ArtifactID:     nonNilBytes(msg.GetArtifactId()),
-			ArtifactSHA256: nonNilBytes(msg.GetArtifactSha256()),
+			CertificateID:  canonicalcbor.NonNil(msg.GetCertificateId()),
+			ArtifactID:     canonicalcbor.NonNil(msg.GetArtifactId()),
+			ArtifactSHA256: canonicalcbor.NonNil(msg.GetArtifactSha256()),
 			ArtifactSize:   msg.GetArtifactSize(),
 		}
 	case agentv1.PrivilegedResultKind_PRIVILEGED_RESULT_KIND_CERTIFICATE_REVOKE:
@@ -269,7 +255,7 @@ func ResultPayloadCBORHash(kind agentv1.PrivilegedResultKind, raw []byte) ([sha2
 			return [sha256.Size]byte{}, err
 		}
 		structured = cborCertificateRevokeResult{
-			CertificateID: nonNilBytes(msg.GetCertificateId()),
+			CertificateID: canonicalcbor.NonNil(msg.GetCertificateId()),
 			KeyRemoved:    msg.GetKeyRemoved(),
 		}
 	case agentv1.PrivilegedResultKind_PRIVILEGED_RESULT_KIND_AGENT_UPGRADE_SCHEDULED:
@@ -278,9 +264,9 @@ func ResultPayloadCBORHash(kind agentv1.PrivilegedResultKind, raw []byte) ([sha2
 			return [sha256.Size]byte{}, err
 		}
 		structured = cborAgentUpgradeScheduledResult{
-			OperationID:   nonNilBytes(msg.GetOperationId()),
+			OperationID:   canonicalcbor.NonNil(msg.GetOperationId()),
 			TargetVersion: msg.GetTargetVersion(),
-			PackageSHA256: nonNilBytes(msg.GetPackageSha256()),
+			PackageSHA256: canonicalcbor.NonNil(msg.GetPackageSha256()),
 		}
 	default:
 		return [sha256.Size]byte{}, errors.New("unsupported privileged result kind")
@@ -518,8 +504,8 @@ func CanonicalReceiptV1(receipt *agentv1.PrivdResultReceiptV1) ([]byte, error) {
 	if binding := receipt.GetCertificate(); binding != nil {
 		cert = &cborCertificateBinding{
 			CertificateID:   binding.GetCertificateId(),
-			CSRDerSHA256:    nonNilBytes(binding.GetCsrDerSha256()),
-			PublicKeySHA256: nonNilBytes(binding.GetPublicKeySha256()),
+			CSRDerSHA256:    canonicalcbor.NonNil(binding.GetCsrDerSha256()),
+			PublicKeySHA256: canonicalcbor.NonNil(binding.GetPublicKeySha256()),
 		}
 	}
 	output, err := canonicalcbor.Marshal(receiptDomain, cborReceiptV1{
