@@ -19,10 +19,10 @@ type cachedSummary struct {
 	expires   time.Time
 }
 
-func (s *Service) Get(ctx context.Context, id uuid.UUID) (Operation, error) {
+func (s *Service) GetInWorkspace(ctx context.Context, workspaceID, id uuid.UUID) (Operation, error) {
 	var result Operation
 	err := postgres.Within(ctx, s.backend, pgx.ReadCommitted, func(tx *postgres.Tx) (err error) {
-		result, err = tx.OperationStore().Get(ctx, id)
+		result, err = tx.OperationStore().GetInWorkspace(ctx, workspaceID, id)
 		return err
 	})
 	return result, err

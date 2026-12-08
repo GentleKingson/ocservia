@@ -57,7 +57,7 @@ func (s *Service) CreateP12(ctx context.Context, request P12Request) (ArtifactGr
 		if !operations.P12Intent(create, payload).Matches(existing.RequestHash) {
 			return ArtifactGrant{}, false, operations.ErrIdempotencyConflict
 		}
-		return s.replayArtifactGrant(ctx, existing)
+		return s.replayArtifactGrant(ctx, workspaceID, existing)
 	}
 	if !errors.Is(err, database.ErrNotFound) {
 		return ArtifactGrant{}, false, err
@@ -124,8 +124,8 @@ func (s *Service) prepareP12Secrets(ctx context.Context, nodeID uuid.UUID) (stri
 	return password, token, sealed, nil
 }
 
-func (s *Service) replayArtifactGrant(ctx context.Context, existing certificatestore.Artifact) (ArtifactGrant, bool, error) {
-	op, getErr := s.operations.Get(ctx, existing.OperationID)
+func (s *Service) replayArtifactGrant(ctx context.Context, workspaceID uuid.UUID, existing certificatestore.Artifact) (ArtifactGrant, bool, error) {
+	op, getErr := s.operations.GetInWorkspace(ctx, workspaceID, existing.OperationID)
 	if getErr != nil {
 		return ArtifactGrant{}, false, getErr
 	}

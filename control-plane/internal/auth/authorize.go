@@ -19,16 +19,6 @@ func (s *Service) NodeWorkspace(ctx context.Context, nodeID uuid.UUID) (uuid.UUI
 	return workspaceID, err
 }
 
-func (s *Service) OperationWorkspace(ctx context.Context, operationID uuid.UUID) (uuid.UUID, error) {
-	var workspaceID uuid.UUID
-	err := s.withAuthentication(ctx, func(_ *postgres.Tx, store postgres.AuthenticationStore) error {
-		var err error
-		workspaceID, err = store.OperationWorkspace(ctx, operationID)
-		return err
-	})
-	return workspaceID, err
-}
-
 // AuthorizeMutationTx locks the active administrator session and checks its workspace inside tx.
 func AuthorizeMutationTx(ctx context.Context, tx *postgres.Tx, identityID, sessionID, workspaceID uuid.UUID) error {
 	if identityID == uuid.Nil || sessionID == uuid.Nil || workspaceID == uuid.Nil {

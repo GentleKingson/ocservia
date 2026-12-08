@@ -52,14 +52,8 @@ func (s *Server) authorizeRoute(r *http.Request, principal auth.Principal) (rout
 			return scope, database.ErrNotFound
 		}
 		workspaceID, err = s.auth.NodeWorkspace(r.Context(), nodeID)
-	case r.PathValue("operation_id") != "":
-		operationID, parseErr := parseUUIDv7(r.PathValue("operation_id"))
-		if parseErr != nil {
-			return scope, database.ErrNotFound
-		}
-		workspaceID, err = s.auth.OperationWorkspace(r.Context(), operationID)
-	case r.PathValue("rollout_id") != "":
-		// Rollout reads and resume check scope on the row they already load.
+	case r.PathValue("operation_id") != "", r.PathValue("rollout_id") != "":
+		// Operation reads and rollout reads/resume scope the rows they load.
 		return scope, nil
 	case r.PathValue("plan_id") != "":
 		planID, parseErr := parseUUIDv7(r.PathValue("plan_id"))

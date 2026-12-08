@@ -250,22 +250,17 @@ func expectedRevision(ifMatch string, explicit *int64) (int64, bool) {
 
 func (s *Server) getOperation(w http.ResponseWriter, r *http.Request) {
 	service := s.operations
-	if service == nil {
-		writeProblem(w, r, http.StatusNotFound, "https://ocservia.dev/problems/not-found", "Resource not found", "the requested resource does not exist")
+	id, err := parseUUIDv7(r.PathValue("operation_id"))
+	if err != nil || service == nil {
+		s.writeAuthorizationError(w, r, database.ErrNotFound)
 		return
 	}
-	id, ok := requirePathUUIDv7(w, r, "operation_id", "")
-	if !ok {
-		return
-	}
-	operation, err := service.Get(r.Context(), id)
-	if errors.Is(err, database.ErrNotFound) {
-		writeProblem(w, r, http.StatusNotFound, "https://ocservia.dev/problems/not-found", "Resource not found", "the requested operation does not exist")
-		return
-	}
+	operation, err := service.GetInWorkspace(r.Context(), workspace(r), id)
 	if err != nil {
-		s.logger.ErrorContext(r.Context(), "get operation", "error", err)
-		writeProblem(w, r, http.StatusServiceUnavailable, "https://ocservia.dev/problems/database-unavailable", "Service is unavailable", "operation state is temporarily unavailable")
+		if !errors.Is(err, database.ErrNotFound) {
+			s.logger.ErrorContext(r.Context(), "get operation", "error", err)
+		}
+		s.writeAuthorizationError(w, r, err)
 		return
 	}
 	w.Header().Set("ETag", fmt.Sprintf("\"revision-%d\"", operation.Version))

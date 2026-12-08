@@ -108,8 +108,8 @@ func scanOperation(row interface{ Scan(...any) error }, hash *[]byte) (v operati
 	return
 }
 
-func (s OperationStore) Get(ctx context.Context, id uuid.UUID) (operationstore.Operation, error) {
-	return scanOperation(s.QueryRow(ctx, `SELECT `+operationColumns+operationJoins+` WHERE o.id=$1`, id), nil)
+func (s OperationStore) GetInWorkspace(ctx context.Context, workspaceID, id uuid.UUID) (operationstore.Operation, error) {
+	return scanOperation(s.QueryRow(ctx, `SELECT `+operationColumns+operationJoins+` WHERE o.workspace_id=$1 AND o.id=$2`, workspaceID, id), nil)
 }
 
 func (s OperationStore) ListInWorkspace(ctx context.Context, workspace, after uuid.UUID, limit int, active bool) ([]operationstore.Operation, error) {

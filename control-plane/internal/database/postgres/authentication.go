@@ -25,11 +25,6 @@ func (s AuthenticationStore) NodeWorkspace(ctx context.Context, id uuid.UUID) (u
 	err := s.tx.QueryRow(ctx, `SELECT workspace_id FROM nodes WHERE id=$1`, id).Scan(&workspace)
 	return workspace, err
 }
-func (s AuthenticationStore) OperationWorkspace(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
-	var workspace uuid.UUID
-	err := s.tx.QueryRow(ctx, `SELECT workspace_id FROM operations WHERE id=$1`, id).Scan(&workspace)
-	return workspace, err
-}
 func (s AuthenticationStore) Initialized(ctx context.Context) (bool, error) {
 	var yes bool
 	err := s.tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM local_auth_bootstrap)`).Scan(&yes)
