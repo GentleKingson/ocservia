@@ -238,6 +238,13 @@ install_ruff() {
     "ruff-${ruff_platform}/ruff" 1
 }
 
+install_actionlint() {
+  local artifact="actionlint_$(version actionlint)_${go_platform/-/_}.tar.gz"
+  install_tar_binary contains "$(version actionlint)" "${TOOLS}/bin/actionlint" --version \
+    "https://github.com/rhysd/actionlint/releases/download/v$(version actionlint)/${artifact}" \
+    "${artifact}" actionlint
+}
+
 install_syft() {
   install_tar_binary contains "$(version syft)" "${TOOLS}/bin/syft" --version \
     "https://github.com/anchore/syft/releases/download/v$(version syft)/syft_$(version syft)_${syft_platform}.tar.gz" \
@@ -339,12 +346,14 @@ case "${PROFILE}" in
     verify_host_command jq
     verify_host_command shellcheck
     install_ruff
+    install_actionlint
     install_web_dependencies
     ;;
   source-style)
     verify_host_command shellcheck
     verify_host_command python3
     install_ruff
+    install_actionlint
     ;;
   contracts)
     install_node

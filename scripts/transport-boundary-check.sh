@@ -13,9 +13,14 @@ esac
 
 if [[ "${mode}" == all || "${mode}" == --go-only ]]; then
   for module in control-plane signer; do
-    if (cd "${ROOT}/${module}" && go list -deps ./...) | grep -Eiq '(^|/)iroh($|/)'; then
+    # Finish loading the graph before grep can stop reading on its first match.
+    go_deps="$(cd "${ROOT}/${module}" && go list -deps ./...)" || exit "$?"
+    if grep -Eiq '(^|/)iroh($|/)' <<<"${go_deps}"; then
       echo "Go dependency graph (${module}) must not contain Iroh" >&2
       exit 1
+    else
+      status=$?
+      [[ "${status}" == 1 ]] || exit "${status}"
     fi
   done
 fi

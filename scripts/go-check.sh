@@ -37,5 +37,7 @@ if [[ "${MODE}" != "race" ]]; then
 fi
 
 test_flags=(-count=1)
+# The explicit go vet above covers the subset that go test would repeat.
+[[ "${MODE}" == race ]] || test_flags+=(-vet=off)
 [[ "${MODE}" == standard ]] || test_flags+=(-race)
 "${ROOT}/scripts/test.sh" go "${test_flags[@]}"

@@ -33,3 +33,6 @@ c46d5e4c28e12aa4c5becfaa343ef1c7f89045b6b895f2c21d471c62db09c706  syft_1.52.0_li
 cb8a88912aa91a1864ad662c24df4514699ddfcbc52e684218aaf5ac57d7de0d  ruff-0.14.3-x86_64-unknown-linux-gnu.tar.gz
 fc4c2c153656bc4082fb6c928fbd6867d5eb932240b663b329365f3f1821fc82  ruff-0.14.3-aarch64-apple-darwin.tar.gz
 daa9edc586b669079fbe204bf5f5b48ee05c5dac862d2daf5ad72d3c2777834b  ruff-0.14.3-aarch64-unknown-linux-gnu.tar.gz
+aba9ced2dee8d27fecca3dc7feb1a7f9a52caefa1eb46f3271ea66b6e0e6953f  actionlint_1.7.12_darwin_arm64.tar.gz
+8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  actionlint_1.7.12_linux_amd64.tar.gz
+325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805afff0c6  actionlint_1.7.12_linux_arm64.tar.gz

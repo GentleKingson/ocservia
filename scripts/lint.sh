@@ -27,6 +27,7 @@ if [[ "${scope}" != contracts ]]; then
   shellcheck -x "${shell_sources[@]}"
   # E225,E226,E231,E302,E303,E305,E306 spacing rules require preview mode in the pinned Ruff release.
   ruff check --preview --select E4,E7,E9,F,E225,E226,E231,E302,E303,E305,E306 -- "${python_sources[@]}"
+  actionlint -pyflakes=''
 fi
 if [[ "${scope}" != source-style ]]; then
   (cd "${ROOT}/proto" && buf format --diff --exit-code && buf lint)

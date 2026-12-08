@@ -16,15 +16,12 @@ if [[ ! "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-rc[.][1-9][0-9]*)?$ ]] || ! [[ 
   exit 2
 fi
 case "${PACKAGE_ARCH}" in
-  amd64 | arm64) ;;
+  amd64) rpm_arch=x86_64 ;;
+  arm64) rpm_arch=aarch64 ;;
   *)
     echo "PACKAGE_ARCH must be amd64 or arm64" >&2
     exit 2
     ;;
-esac
-case "${PACKAGE_ARCH}" in
-  amd64) rpm_arch=x86_64 ;;
-  arm64) rpm_arch=aarch64 ;;
 esac
 if ! command -v nfpm >/dev/null 2>&1; then
   echo "nfpm is required on PATH (scripts/bootstrap.sh native-packages)" >&2

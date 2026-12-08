@@ -33,10 +33,13 @@ def gh(repo, path, *args):
                           stdout=subprocess.PIPE, check=True).stdout
 
 
-def list_items(repo, path, key, **params):
+def list_items(repo, path, key=None, **params):
     query = urlencode({'per_page': 100, **params})
-    data = gh(repo, f'{path}?{query}', '--paginate', '--jq', f'.{key}[]')
-    return [json.loads(line) for line in data.splitlines()]
+    pages = json.loads(gh(repo, f'{path}?{query}', '--paginate', '--slurp'))
+    require(isinstance(pages, list) and pages, f'Unexpected paginated response: {path}')
+    arrays = pages if key is None else [page[key] for page in pages]
+    require(all(isinstance(items, list) for items in arrays), f'Expected array pages: {path}')
+    return [item for items in arrays for item in items]
 
 
 def artifact_digest(data):

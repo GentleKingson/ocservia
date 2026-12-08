@@ -21,11 +21,12 @@ Pick the smallest validation target that covers what you changed. Direct `go`, `
 | Scope | Primary entrypoint | Notes |
 | --- | --- | --- |
 | Fast workspace tests | `make test` | Runs unit tests across Go (`control-plane`, `signer`), Rust (`--lib --bins`), and Web (`npm test`). `make test-go`, `make test-rust`, and `make test-web` select one stack through `scripts/test.sh [go\|rust\|web]`; Go always gets a private temporary directory. |
-| Go (`control-plane`, `signer`) | `scripts/go-check.sh standard` | Runs `gofmt`, `go vet`, and `go test -count=1`; use `full` for `-race`. |
-| Rust | `make rust-check` | Runs `cargo fmt --check`, `cargo clippy -- -D warnings`, and `cargo test --workspace --all-features --lib --bins`. |
-| Web | `scripts/web-check.sh basic` | Runs Prettier, ESLint, `vue-tsc`, Vitest, and Vite build. Local `full` adds the [desktop Playwright check](#basic-ci) and requires Chromium and its system dependencies to be installed first. |
+| Go (`control-plane`, `signer`) | `scripts/go-check.sh standard` | `gofmt` checks formatting, `go vet` finds suspicious Go constructs, and `go test -count=1` tests behavior. Use `full` for `-race`. |
+| Rust | `make rust-check` | `rustfmt` checks formatting and Clippy checks Rust code and idioms with warnings denied. The entrypoint also tests workspace libraries and binaries with all features. |
+| Web | `scripts/web-check.sh basic` | Prettier checks formatting, ESLint checks source rules, and `vue-tsc` checks TypeScript and Vue template types. The entrypoint also runs Vitest and builds with Vite. Local `full` adds the [desktop Playwright check](#basic-ci) and requires Chromium and its system dependencies. |
 | PostgreSQL 18 smoke | `scripts/database-postgres-smoke.sh` | Starts one disposable PostgreSQL container using the Controller release's pinned image and runs `go test -tags=integration` core smoke checks. |
-| Engineering | `make docs-check policy-check hygiene-check`, `scripts/lint.sh source-style` | Checks documentation, public-repository and agent policy (including service boundaries), ShellCheck/Ruff, fixed sleeps in Go and Rust unit tests, and Go PostgreSQL integration tags. Test volume is informational. `make lint` runs source style and schema lint; use the language-specific checks above for Go, Rust, and Web. |
+| Engineering | `make docs-check policy-check hygiene-check`, `scripts/lint.sh source-style` | ShellCheck checks shell files, Ruff checks Python source, and actionlint checks GitHub Actions workflows and their inline shell. The make targets check documentation, repository and process boundaries, fixed sleeps in Go and Rust unit tests, and Go PostgreSQL integration tags. Test volume is informational. |
+| Schemas | `scripts/lint.sh contracts` | Buf checks Protobuf formatting and lint rules; Redocly checks OpenAPI. `make lint` combines schema and source style checks. |
 | Full local baseline | `make verify` | Includes the Go race detector, basic Web checks, and PostgreSQL smoke. Requires a clean candidate and Docker; set `CONTRACT_BASE_REF` to a prior commit or tag if `origin/main` is not the intended baseline. |
 
 Go PostgreSQL integration tests carry `//go:build integration` so routine `go test ./...` runs stay fast and pure in-memory.

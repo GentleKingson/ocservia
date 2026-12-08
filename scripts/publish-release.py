@@ -51,8 +51,8 @@ def command(*args, **kwargs):
     return result.stdout.strip()
 
 
-def api(path, *args):
-    return json.loads(command('gh', 'api', path, *args))
+def api(path):
+    return json.loads(command('gh', 'api', path))
 
 
 def asset_files(version, directory, include_manifests=True):
@@ -134,22 +134,20 @@ def push_image(name, tag):
 def previous_rc(repo, version):
     series, number = version.rsplit('-rc.', 1)
     pattern = re.compile(r'v' + re.escape(series) + r'-rc\.([1-9][0-9]*)')
-    pages = api(f'repos/{repo}/releases?per_page=100', '--paginate', '--slurp')
     candidates = []
-    for page in pages:
-        for release in page:
-            match = pattern.fullmatch(release['tag_name'])
-            if (match and int(match[1]) < int(number) and release['draft'] is False
-                    and release['prerelease'] is True):
-                candidates.append((int(match[1]), release['tag_name']))
+    for release in release_evidence.list_items(repo, 'releases'):
+        match = pattern.fullmatch(release['tag_name'])
+        if (match and int(match[1]) < int(number) and release['draft'] is False
+                and release['prerelease'] is True):
+            candidates.append((int(match[1]), release['tag_name']))
     require(candidates, f'No published earlier RC for {version}')
     return max(candidates)[1]
 
 
 def preflight(repo, tag, images):
     # Listing with write authority includes drafts and avoids conflating GET errors with absence.
-    pages = api(f'repos/{repo}/releases?per_page=100', '--paginate', '--slurp')
-    require(not any(release['tag_name'] == tag for page in pages for release in page),
+    releases = release_evidence.list_items(repo, 'releases')
+    require(not any(release['tag_name'] == tag for release in releases),
             f'Release {tag} already exists (draft or published); use a new version')
     for name in ROLES:
         for arch in ARCHES:
@@ -164,8 +162,7 @@ def preflight(repo, tag, images):
 
 
 def verify_assets(repo, release_id, files):
-    pages = api(f'repos/{repo}/releases/{release_id}/assets?per_page=100', '--paginate', '--slurp')
-    assets = [asset for page in pages for asset in page]
+    assets = release_evidence.list_items(repo, f'releases/{release_id}/assets')
     require(sorted(asset['name'] for asset in assets) == sorted(path.name for path in files),
             'Remote release asset set is incomplete or contains duplicates/unexpected files')
     by_name = {asset['name']: asset for asset in assets}
@@ -177,8 +174,7 @@ def verify_assets(repo, release_id, files):
 
 def draft(repo, tag, sha, prerelease):
     # The by-tag endpoint only returns published releases; listing includes drafts.
-    pages = api(f'repos/{repo}/releases?per_page=100', '--paginate', '--slurp')
-    matches = [release for page in pages for release in page if release['tag_name'] == tag]
+    matches = [release for release in release_evidence.list_items(repo, 'releases') if release['tag_name'] == tag]
     require(len(matches) == 1, 'Expected a new draft for this exact build SHA')
     release = matches[0]
     require(release['tag_name'] == tag and release['draft'] is True
