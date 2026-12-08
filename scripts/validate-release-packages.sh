@@ -14,19 +14,18 @@ require_asset() {
     exit 1
   }
 }
-for asset in install-controller install-node uninstall-node install.env.example controller-bootstrap.sh managed-node-bootstrap.sh \
+entrypoints=(install-controller install-node uninstall-node install.env.example)
+for asset in "${entrypoints[@]}" \
   "controller-runtime-v$VERSION.tar.gz" "controller-runtime-v$VERSION.tar.gz.sha256"; do
   require_asset "$asset"
 done
-# Stage-1 now embeds shared helpers and all four scripts carry the exact tag.
-# Compare against a fresh preparation from this build's source, preserving the
-# old source/asset equality gate without treating the stamped bytes as source.
+# Compare the standalone entrypoints against this build's source with the
+# shared helpers embedded and the installer versions stamped.
 mkdir "$work/expected"
 "$ROOT/scripts/prepare-bootstrap-release-assets.sh" "$work/expected" "v$VERSION"
-for asset in install-controller install-node uninstall-node controller-bootstrap.sh managed-node-bootstrap.sh install.env.example; do
+for asset in "${entrypoints[@]}"; do
   cmp "$ASSET_DIR/$asset" "$work/expected/$asset"
 done
-cmp "$ASSET_DIR/install-controller" "$ASSET_DIR/controller-bootstrap.sh"
 # Reuse the installer's archive checks, reading local build assets here.
 # shellcheck source=deploy/lib/controller-runtime.sh
 source "$ROOT/deploy/lib/controller-runtime.sh"

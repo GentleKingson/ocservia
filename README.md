@@ -43,17 +43,17 @@ Download the installer from an exact GitHub Release (replace `vX.Y.Z`):
 
 ```bash
 mkdir ocservia-install && cd ocservia-install
-wget https://github.com/GentleKingson/ocservia/releases/download/vX.Y.Z/controller-bootstrap.sh -O install.sh
-bash install.sh
+wget --https-only --secure-protocol=TLSv1_2 https://github.com/GentleKingson/ocservia/releases/download/vX.Y.Z/install-controller -O install-controller &&
+  bash ./install-controller
 ```
 
-The wizard detects the platform, collects Quick or Manual settings, checks prerequisites, and asks for confirmation. It requires a TTY. For automation, run `bash install.sh --non-interactive --config ./install.env`; missing required settings fail without prompting. Release scripts embed their version, so production installation does not require Git or a source checkout.
+The wizard detects the platform, collects Quick or Manual settings, checks prerequisites, and asks for confirmation. It requires a TTY. For automation, run `bash ./install-controller --non-interactive --config ./install.env`; missing required settings fail without prompting. Release scripts embed their version, so production installation does not require Git or a source checkout. If maintaining an older deployment, see [Cut over from a Git checkout](docs/operations/production-deployment.md#cut-over-from-a-git-checkout).
 
 Operators authenticate with local credentials. Fresh installations have no default administrator account. In a manual setup, create the single local administrator with the one-shot bootstrap command in [Production authentication](docs/operations/authentication.md#bootstrap-the-first-local-admin).
 
 Standalone mode (the default) runs the Relay and Signer on separate hosts. Integrated mode runs them on the Controller host under the root lifecycle and needs additional configuration. Provision the required secrets before running bootstrap as described in [Production deployment](docs/operations/production-deployment.md#prepare-the-configuration).
 
-For a new Integrated host, the Quick preset generates the configuration, cryptographic material, and initial local administrator on stable or RC releases after v1.2.0 (see [Quick mode](docs/operations/production-deployment.md#quick-mode)).
+For a new Integrated host, the Quick preset generates the configuration, cryptographic material, and initial local administrator (see [Quick mode](docs/operations/production-deployment.md#quick-mode)).
 
 ### 2. Install a managed node
 
@@ -61,8 +61,8 @@ In the Controller's **Nodes → Install node**, generate a short-lived installat
 
 ```bash
 mkdir ocservia-node-install && cd ocservia-node-install
-wget --https-only --secure-protocol=TLSv1_2 https://github.com/GentleKingson/ocservia/releases/download/vX.Y.Z/managed-node-bootstrap.sh -O install.sh
-bash install.sh --join-token
+wget --https-only --secure-protocol=TLSv1_2 https://github.com/GentleKingson/ocservia/releases/download/vX.Y.Z/install-node -O install-node &&
+  bash ./install-node --join-token
 ```
 
 The installer fetches configuration over verified HTTPS, installs the package, registers and activates the Agent, registers its root-owned privd key, and starts the services. It reports `ONLINE` only after the Controller observes active trust and fresh telemetry. No second identity or confirmation is needed, and the host must trust the Controller's HTTPS certificate. See [Agent lifecycle](docs/operations/agent-lifecycle.md#one-token-installation) for prerequisites and recovery from interrupted runs.

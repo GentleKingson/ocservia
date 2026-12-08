@@ -4,14 +4,14 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 # shellcheck source=deploy/lib/controller-runtime.sh
 source "${ROOT}/deploy/lib/controller-runtime.sh"
-COMPOSE_LAUNCHER="${OCSERV_CONTROLLER_COMPOSE_SH:-${ROOT}/deploy/production/compose.sh}"
-SMOKE_SCRIPT="${OCSERV_CONTROLLER_SMOKE_SH:-${ROOT}/deploy/production/controller-release-smoke.sh}"
 CURRENT_RELEASE=""
 PREVIOUS_RELEASE=""
 STAGED_RELEASE=""
-SOURCE_CHECKOUT_TMP=""
+RUNTIME_TMP=""
 PURGE_DATA=false
 
+# Only rollback's smoke check may redirect to a different verified runtime.
+unset OCSERV_CONTROLLER_COMPOSE_SH
 umask 077
 
 usage() {
@@ -122,61 +122,25 @@ normalize_release_file_path() {
   RELEASE_FILE="${path}"
 }
 
-select_release_source() {
-  local manifest="$1" manifest_commit current_commit dirty source_root
+select_release_runtime() {
+  local manifest="$1" manifest_commit manifest_tag target
   manifest_commit="$(jq -er -s '.[0].source_commit' "${manifest}")"
-  if [[ -f "${ROOT}/RELEASE" ]]; then
-    local manifest_tag
-    manifest_tag="$(jq -er -s '.[0].release_tag' "${manifest}")"
-    source_root="${STATE_ROOT}/runtime-${manifest_tag}"
-    if [[ ! -e "${source_root}" && ! -L "${source_root}" ]] &&
-       [[ "$(cat "${ROOT}/RELEASE")" == "${manifest_tag} ${manifest_commit}" ]]; then
-      SOURCE_CHECKOUT_TMP="$(mktemp -d "${STATE_ROOT}/.runtime.XXXXXX")"
-      # A root lifecycle may start from a launcher-owned downloaded bundle.
-      # Retained state belongs to the lifecycle user, never the source owner.
-      cp -R --preserve=mode,timestamps "${ROOT}/." "${SOURCE_CHECKOUT_TMP}/"
-      runtime_validate "${SOURCE_CHECKOUT_TMP}" "${manifest_tag}" "${manifest_commit}"
-      mv -T -- "${SOURCE_CHECKOUT_TMP}" "${source_root}"
-      SOURCE_CHECKOUT_TMP=""
-    else
-      runtime_fetch "${source_root}" "${manifest_tag}" "${manifest_commit}"
-    fi
-    require_absolute_canonical_path "release runtime" "${source_root}"
-    validate_ancestor "${source_root}"
-    COMPOSE_LAUNCHER="${OCSERV_CONTROLLER_COMPOSE_SH:-${source_root}/deploy/production/compose.sh}"
-    SMOKE_SCRIPT="${OCSERV_CONTROLLER_SMOKE_SH:-${source_root}/deploy/production/controller-release-smoke.sh}"
-    return
+  manifest_tag="$(jq -er -s '.[0].release_tag' "${manifest}")"
+  target="${STATE_ROOT}/runtime-${manifest_tag}"
+  if [[ ! -e "${target}" && ! -L "${target}" &&
+        "$(cat "${ROOT}/RELEASE")" == "${manifest_tag} ${manifest_commit}" ]]; then
+    RUNTIME_TMP="$(mktemp -d "${STATE_ROOT}/.runtime.XXXXXX")"
+    # Retained files belong to the lifecycle user, never the download owner.
+    cp -R --preserve=mode,timestamps "${ROOT}/." "${RUNTIME_TMP}/"
+    runtime_validate "${RUNTIME_TMP}" "${manifest_tag}" "${manifest_commit}"
+    mv -T -- "${RUNTIME_TMP}" "${target}"
+    RUNTIME_TMP=""
+  else
+    runtime_fetch "${target}" "${manifest_tag}" "${manifest_commit}"
   fi
-  # Legacy checkout invocation remains available; new releases use bundles.
-  if ! current_commit="$(git -C "${ROOT}" rev-parse HEAD 2>/dev/null)"; then
-    fail "Controller release must be installed from a Git checkout"
-  fi
-  source_root="${ROOT}"
-  if [[ "${current_commit}" != "${manifest_commit}" ]]; then
-    source_root="${STATE_ROOT}/source-${manifest_commit}"
-    if [[ ! -e "${source_root}" && ! -L "${source_root}" ]]; then
-      git -C "${ROOT}" cat-file -e "${manifest_commit}^{commit}" 2>/dev/null ||
-        fail "release source_commit cannot be resolved locally"
-      SOURCE_CHECKOUT_TMP="$(mktemp -d "${STATE_ROOT}/.source.XXXXXX")" ||
-        fail "cannot allocate release source checkout"
-      # Keep target bind mounts available after this command; never rewrite
-      # an existing checkout or substitute the caller's deployment files.
-      if ! (umask 022; git clone --quiet --no-hardlinks --no-checkout "${ROOT}" "${SOURCE_CHECKOUT_TMP}" &&
-        git -C "${SOURCE_CHECKOUT_TMP}" checkout --quiet --detach "${manifest_commit}"); then
-        fail "cannot prepare release source checkout"
-      fi
-      mv -- "${SOURCE_CHECKOUT_TMP}" "${source_root}" || fail "cannot retain release source checkout"
-      SOURCE_CHECKOUT_TMP=""
-    fi
-    require_absolute_canonical_path "release source checkout" "${source_root}"
-    validate_ancestor "${source_root}"
-  fi
-  [[ "$(git -C "${source_root}" rev-parse HEAD)" == "${manifest_commit}" ]] ||
-    fail "checkout HEAD does not match release manifest source_commit"
-  dirty="$(git -C "${source_root}" status --porcelain --untracked-files=all)"
-  [[ -z "${dirty}" ]] || fail "checkout has untracked changes"
-  COMPOSE_LAUNCHER="${OCSERV_CONTROLLER_COMPOSE_SH:-${source_root}/deploy/production/compose.sh}"
-  SMOKE_SCRIPT="${OCSERV_CONTROLLER_SMOKE_SH:-${source_root}/deploy/production/controller-release-smoke.sh}"
+  validate_ancestor "${target}"
+  COMPOSE_LAUNCHER="${target}/deploy/production/compose.sh"
+  SMOKE_SCRIPT="${target}/deploy/production/controller-release-smoke.sh"
 }
 
 check_active_profile_supported() {
@@ -327,10 +291,12 @@ case "${command}" in
   *) usage ;;
 esac
 
+[[ -f "${ROOT}/RELEASE" && ! -L "${ROOT}/RELEASE" ]] ||
+  fail "run Controller lifecycle commands from a verified Release Runtime Bundle"
 prepare_state_root
 acquire_lock
 work="$(mktemp -d "${STATE_ROOT}/.lifecycle.XXXXXX")"
-trap 'rm -rf -- "${work}" ${SOURCE_CHECKOUT_TMP:+"${SOURCE_CHECKOUT_TMP}"}' EXIT
+trap 'rm -rf -- "${work}" ${RUNTIME_TMP:+"${RUNTIME_TMP}"}' EXIT
 history="${STATE_ROOT}/release-history.json"
 CURRENT_RELEASE="${work}/current.json"
 PREVIOUS_RELEASE="${work}/previous.json"
@@ -338,6 +304,8 @@ STAGED_RELEASE="${work}/target.json"
 
 # Import the last confirmed v1 state. Finish an in-flight legacy transaction
 # using its original launcher before switching to the new history format.
+[[ ! -e "${STATE_ROOT}/pending-release.json" && ! -L "${STATE_ROOT}/pending-release.json" ]] ||
+  fail "finish the pending release with its original launcher before switching to the Release Runtime Bundle"
 if [[ -e "${history}" || -L "${history}" ]]; then
   validate_state_file_path "release history" "${history}"
   jq -e '.current' "${history}" >"${CURRENT_RELEASE}"
@@ -345,8 +313,6 @@ if [[ -e "${history}" || -L "${history}" ]]; then
     jq -e '.previous' "${history}" >"${PREVIOUS_RELEASE}"
   fi
 else
-  [[ ! -e "${STATE_ROOT}/pending-release.json" && ! -L "${STATE_ROOT}/pending-release.json" ]] ||
-    fail "finish the pending release with its original launcher before upgrading"
   for slot in current previous; do
     path="${STATE_ROOT}/${slot}-release.json"
     if [[ -e "${path}" || -L "${path}" ]]; then
@@ -370,7 +336,10 @@ case "${command}" in
   *) cp -- "${CURRENT_RELEASE}" "${STAGED_RELEASE}" ;;
 esac
 runtime_validate_manifest "target release" "${STAGED_RELEASE}"
-select_release_source "${STAGED_RELEASE}"
+if [[ "${command}" == install ]]; then
+  runtime_identity "${ROOT}" "$(jq -r '.release_tag' "${STAGED_RELEASE}")" "$(jq -r '.source_commit' "${STAGED_RELEASE}")"
+fi
+select_release_runtime "${STAGED_RELEASE}"
 if [[ "${command}" == uninstall ]]; then validate_prerequisites false; else validate_prerequisites true; fi
 map_manifest_images "${STAGED_RELEASE}"
 check_manifest_platform "${STAGED_RELEASE}"
@@ -378,7 +347,7 @@ check_manifest_platform "${STAGED_RELEASE}"
 compose_launcher_path="${COMPOSE_LAUNCHER}"
 # Current runtimes expose a shell function so the protected host inputs are
 # validated once for pull/inspect/up. Older release launchers remain executable.
-if [[ -z "${OCSERV_CONTROLLER_COMPOSE_SH:-}" && ! -e "$(dirname -- "${COMPOSE_LAUNCHER}")/compose.postgres.yaml" ]]; then
+if grep -Fxq 'production_compose() {' "${COMPOSE_LAUNCHER}"; then
   # shellcheck disable=SC1090
   source "${COMPOSE_LAUNCHER}"
   COMPOSE_LAUNCHER=production_compose
@@ -449,7 +418,7 @@ checkpoint_signer
 if [[ "${command}" == rollback ]]; then
   # The target release's smoke script may still require backup health.
   OCSERV_CONTROLLER_COMPOSE_SH="${compose_launcher_path}" \
-    "${OCSERV_CONTROLLER_SMOKE_SH:-${ROOT}/deploy/production/controller-release-smoke.sh}" \
+    "${ROOT}/deploy/production/controller-release-smoke.sh" \
     --release-file "${STAGED_RELEASE}" --skip-backup
 else
   "${SMOKE_SCRIPT}" --release-file "${STAGED_RELEASE}"

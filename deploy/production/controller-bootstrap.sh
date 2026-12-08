@@ -24,7 +24,6 @@ CONTROLLER_DOMAIN=""
 RELAY_DOMAIN=""
 ACME_EMAIL=""
 QUICK_ARGS=()
-SOURCE_ROOT=""
 TARGET=""
 
 fail() {
@@ -35,8 +34,8 @@ fail() {
 usage() {
   echo "No arguments: interactive wizard (TTY required). --non-interactive: unattended, no prompts." >&2
   echo "Options: --config PATH (default ./install.env), --version vX.Y.Z (Release default embedded)." >&2
-  echo "usage: controller-bootstrap.sh --version vX.Y.Z [--root-lifecycle] [--check]" >&2
-  echo "       controller-bootstrap.sh --version vX.Y.Z --quick --controller-domain NAME [--relay-domain NAME]" >&2
+  echo "usage: install-controller [--version vX.Y.Z] [--root-lifecycle] [--check]" >&2
+  echo "       install-controller [--version vX.Y.Z] --quick --controller-domain NAME [--relay-domain NAME]" >&2
   echo "         --acme-email ADDRESS [--root-ca-passphrase-file PATH] [--root-ca-export-dir PATH] [--root-lifecycle] [--check]" >&2
   echo "         Non-interactive Quick requires --root-ca-passphrase-file PATH, including with --check." >&2
   exit 2
@@ -135,24 +134,8 @@ done
 [[ "${NON_INTERACTIVE}" == false || "${INTERACTIVE}" == false ]] || fail "conflicting installation modes"
 [[ "${INTERACTIVE}" == false ]] || install_ui_require_tty
 
-resolve_source_root() {
-  if [[ -n "${OCSERV_CONTROLLER_SOURCE_ROOT:-}" ]]; then
-    SOURCE_ROOT="${OCSERV_CONTROLLER_SOURCE_ROOT}"
-  else
-    [[ -n "${HOME:-}" ]] ||
-      fail "HOME is not set; set OCSERV_CONTROLLER_SOURCE_ROOT to an explicit durable source root"
-    SOURCE_ROOT="${HOME}/.local/share/ocservia/controller/releases"
-  fi
-}
-
-# Resolve ./install.env from the invoking directory once, under the
-# operator's own privileges, and export the effective allowlisted values.
-# --check uses this to validate the configuration before reporting
-# success; the run path uses it so the handoff environment already carries
-# the effective configuration, which releases whose installer predates the
-# install.env loader require (they never read the file themselves).
-# Explicit shell variables keep winning over the file, so install.env-aware
-# installers observe exactly the same effective values as before.
+# Resolve ./install.env under the operator's privileges and export only
+# allowlisted values. Explicit environment overrides still take precedence.
 load_config() {
   # Quick generates its own configuration and never reads ./install.env.
   [[ "${QUICK}" == false ]] || return 0
@@ -204,27 +187,26 @@ quick_preflight() {
   fi
 }
 
-# Walk the source root path top-down. Existing components are validated
+# Walk the bundle cache path top-down. Existing components are validated
 # (canonical, root/launcher-owned, not group/world-writable); with
 # create=true the missing tail is created component by component with
 # mode 0700, so the durable runtime root is launcher-owned and private
 # without ever relaxing an existing directory's permissions.
-walk_source_root() {
+walk_runtime_root() {
   local create="$1" component="" part
   local -a parts=()
-  runtime_canonical_path "${SOURCE_ROOT}" || fail "source root must be a canonical absolute path: ${SOURCE_ROOT}"
-  IFS='/' read -r -a parts <<<"${SOURCE_ROOT#/}"
+  runtime_canonical_path "${RUNTIME_ROOT}" || fail "runtime cache must be a canonical absolute path: ${RUNTIME_ROOT}"
+  IFS='/' read -r -a parts <<<"${RUNTIME_ROOT#/}"
   for part in "${parts[@]}"; do
     component="${component%/}/${part}"
     if [[ -e "${component}" || -L "${component}" ]]; then
       runtime_protected_component "${component}" "${EUID}" ||
-        fail "source root ancestry must be canonical, root- or launcher-owned, and not group/world-writable: ${component}"
+        fail "runtime cache ancestry must be canonical, root- or launcher-owned, and not group/world-writable: ${component}"
     elif [[ "${create}" == true ]]; then
       mkdir -m 0700 -- "${component}" ||
-        fail "cannot create source root component ${component}"
+        fail "cannot create runtime cache component ${component}"
     fi
   done
-  TARGET="${SOURCE_ROOT}/${VERSION}"
 }
 
 # Lifecycle selection (the host bootstrap keeps every Docker authority):
@@ -402,11 +384,13 @@ validate_manual_inputs
 if [[ "${QUICK}" == true && "${NON_INTERACTIVE}" == true && " ${QUICK_ARGS[*]} " != *" --root-ca-passphrase-file "* ]]; then
   fail "--non-interactive Quick requires --root-ca-passphrase-file"
 fi
-resolve_source_root
+[[ -n "${HOME:-}" ]] || fail "HOME is required for the Controller runtime cache"
+RUNTIME_ROOT="${HOME}/.local/share/ocservia/controller/releases"
+TARGET="${RUNTIME_ROOT}/${VERSION}"
+walk_runtime_root false
 select_lifecycle
 [[ "${QUICK}" == false ]] || quick_preflight
 if [[ "${CHECK_ONLY}" == true ]]; then
-  walk_source_root false
   check_root="$(mktemp -d)"
   trap 'rm -rf -- "${check_root}"' EXIT
   runtime_fetch "${check_root}/runtime" "${VERSION}"
@@ -425,7 +409,7 @@ if [[ "${INTERACTIVE}" == true ]]; then
   install_ui_confirm
   [[ "${QUICK}" == true ]] || install_ui_save "${CONFIG_FILE}" "${CONTROLLER_INSTALL_ENV_NAMES[@]}"
 fi
-walk_source_root true
+walk_runtime_root true
 runtime_fetch "${TARGET}" "${VERSION}"
 echo "verified runtime: ${TARGET}"
 check_release_installer

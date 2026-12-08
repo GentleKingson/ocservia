@@ -256,12 +256,13 @@ interchangeable.
 
 | Aspect | Manual installation | Quick mode |
 | --- | --- | --- |
-| Release | Any exact stable or RC release | A Release that ships `deploy/production/install.sh --quick` |
 | Host | New host or an existing deployment's lifecycle | New host only |
 | Configuration | You write `./install.env` | Ignores `./install.env`; writes `/etc/ocservia/install.env` |
 | Secrets and keys | You provision every protected file | Generated, including Signer material |
 | Choices | Any supported combination above | Integrated, bundled PostgreSQL, ACME, local authentication |
 | First administrator | One-shot local admin bootstrap | `admin` |
+
+Both paths require an exact stable or RC release with a Controller runtime bundle.
 
 ## Prepare the configuration
 
@@ -789,13 +790,14 @@ profile instead of starting without certificates.
 Download the installer from an exact Release (replace `vX.Y.Z`):
 
 ```bash
-wget https://github.com/GentleKingson/ocservia/releases/download/vX.Y.Z/controller-bootstrap.sh -O install.sh
-bash install.sh
+wget --https-only --secure-protocol=TLSv1_2 \
+  https://github.com/GentleKingson/ocservia/releases/download/vX.Y.Z/install-controller \
+  -O install-controller && bash ./install-controller
 ```
 
 No arguments opens a TTY-only wizard for Quick or Manual installation. It detects the platform, collects deployment, database, Relay and authentication settings, validates inputs and asks for confirmation. Manual mode saves public configuration and protected file paths in mode-0600 `install.env`; Quick delegates material generation to the existing Quick workflow. No TTY is an error, never an implicit installation.
 
-The script embeds its fixed Release version and downloads a checksum-verified minimal runtime bundle. Production installation and lifecycle commands require no Git checkout. Legacy arguments remain CLI calls; `--non-interactive` disables prompts, including sudo password prompts. Arrange the required root or scoped passwordless sudo access beforehand.
+The script embeds its fixed Release version and downloads a checksum-verified minimal runtime bundle. `--non-interactive` disables prompts, including sudo password prompts. Arrange the required root or scoped passwordless sudo access beforehand. Older releases retain their original assets and procedures; see [Cut over from a Git checkout](#cut-over-from-a-git-checkout) for migration.
 
 ### Lifecycle commands
 
@@ -818,7 +820,7 @@ installer. Explicit environment variables still take precedence. Without
 Run these commands as the original lifecycle user; the config flag does not
 change privileges.
 
-Install, upgrade, rollback, start, and uninstall never create or rotate secrets, certificates, or identity keys. Run commands from the retained runtime's `deploy/production/controller.sh` with the validated configuration. The lifecycle verifies the runtime's `RELEASE` version/source commit against the manifest and its full `SHA256SUMS` inventory, retaining each selected bundle under the protected state root as `runtime-<tag>`. Upgrade downloads the exact target bundle if absent; rollback, start and uninstall reuse retained bundles. Existing invalid or modified bundles fail closed. Keep these files for recovery; they are not database backups and uninstall does not remove them. Legacy clean Git checkouts remain supported for existing explicit source-based calls and are not migrated automatically.
+Install, upgrade, rollback, start, and uninstall never create or rotate secrets, certificates, or identity keys. Run commands from the verified bundle's `deploy/production/controller.sh` with the validated configuration. For each target, the lifecycle verifies `RELEASE` (tag and source commit) against the manifest and checks the complete `SHA256SUMS` file inventory. It retains the selected bundle under the protected state root as `runtime-<tag>`, fetching the exact published bundle when not available locally. An existing but invalid bundle fails closed. Keep these files for recovery; they are not database backups and uninstall does not remove them. The current launcher never runs a Git checkout.
 
 Use the [interactive administrator reset](authentication.md#reset-the-local-administrator-password)
 to generate a replacement local administrator password while the Controller is running.
@@ -828,12 +830,12 @@ to generate a replacement local administrator password while the Controller is r
 After preparing `install.env` and the protected files, run the downloaded installer:
 
 ```bash
-bash install.sh --non-interactive --config ./install.env
+bash ./install-controller --non-interactive --config ./install.env
 # Integrated deployments require the root lifecycle:
-bash install.sh --non-interactive --config ./install.env --root-lifecycle
+bash ./install-controller --non-interactive --config ./install.env --root-lifecycle
 ```
 
-Exported variables override file values. `--config` defaults to `./install.env`; an explicit `--version vX.Y.Z` overrides the embedded version. No `latest` or branch lookup occurs. The verified runtime is retained under `${OCSERV_CONTROLLER_SOURCE_ROOT:-$HOME/.local/share/ocservia/controller/releases}/vX.Y.Z`. `--check` validates inputs, platform and the downloaded runtime without installing host software; it does not establish live service readiness.
+Exported variables override file values. `--config` defaults to `./install.env`; an explicit `--version vX.Y.Z` overrides the embedded version. No `latest` or branch lookup occurs. The verified runtime is retained under `$HOME/.local/share/ocservia/controller/releases/vX.Y.Z` for the invoking user. `--check` validates inputs, platform and the downloaded runtime without installing host software; it does not establish live service readiness.
 
 Do not replace this workflow with a direct `docker compose up -d`. That skips
 release digest verification and the lifecycle checks. To validate the rendered
@@ -854,20 +856,17 @@ Run `controller.sh health` to check the current deployment. If startup fails, se
 Quick mode sets up a brand-new host with a fixed single-host preset on top of
 the standard production installer: Integrated mode, bundled PostgreSQL, ACME
 TLS, local authentication, and the root lifecycle. To use it, pass `--quick` to
-`controller-bootstrap.sh`, or to the Controller bootstrap launcher script, which accepts:
+`install-controller`:
 
 ```bash
-bash "$bootstrap_file" --quick \
+bash ./install-controller --quick \
   --controller-domain vpn.example.com \
   [--relay-domain relay.example.com] \
   --acme-email ops@example.com \
   [--version vX.Y.Z] [--root-ca-passphrase-file PATH] [--root-ca-export-dir PATH] [--check]
 ```
 
-Quick mode requires a Release that ships `deploy/production/install.sh --quick`,
-that is, a stable or RC release after v1.2.0. Releases up to v1.2.0 reject
-`--quick` before modifying the host. If you need a Standalone topology, an
-external PostgreSQL database, or manual TLS certificates,
+For Standalone, an external PostgreSQL database, or manual TLS certificates,
 use the manual workflow above.
 
 At the bootstrap launcher layer, the script validates only argument syntax:
@@ -876,17 +875,9 @@ lowercase DNS names (omitting `--relay-domain`, or passing the same value as
 well-formed email address, and absolute paths for the
 Root CA arguments (without reading the passphrase file or export
 directory). Non-interactive Quick requires `--root-ca-passphrase-file PATH`, including with `--check`. Passing `--quick` implies `--root-lifecycle`. Quick-specific flags
-are rejected unless `--quick` is set, and the node bootstrap launcher script rejects all
-of them.
+are rejected unless `--quick` is set.
 
-When `--version` is omitted (with or without `--quick`), the launcher falls back to the
-`DEFAULT_VERSION` value stamped into the Release asset by
-`scripts/prepare-bootstrap-release-assets.sh` (an unstamped copy from Git
-leaves `DEFAULT_VERSION` empty and still requires `--version`).
-The launcher prints the resolved release tag before downloading the versioned installer, and an
-explicit `--version` flag always overrides the stamped default.
-
-When the versioned installer (`controller-bootstrap.sh --quick`) starts, it ignores any local
+When `install-controller --quick` starts, it ignores any local
 `./install.env` and runs a read-only host preflight before downloading the runtime (including
 when invoked with `--check`):
 
@@ -940,7 +931,7 @@ PostgreSQL and OpenTelemetry dependencies use SHA-256 digest references. GHCR
 version tags remain publication aliases, but release manifests never depend on
 their mutable resolution.
 
-The lifecycle and standalone release smoke entrypoints share manifest validation for required roles, digest references, schema, source commit, platform and exact release tag. When upgrading a host with legacy release state, finish any pending lifecycle operation with its original launcher first. The new launcher reads the existing confirmed manifests and writes the new history on a successful activation.
+The lifecycle and standalone release smoke entrypoints share manifest validation for required roles, digest references, schema, source commit, platform and exact release tag.
 
 Formal GitHub Releases publish:
 
@@ -949,9 +940,9 @@ Formal GitHub Releases publish:
 - A byte-identical `controller-release.json` alias of the amd64 manifest for
   existing operators.
 - The minimal `controller-runtime-vX.Y.Z.tar.gz` and its published `.sha256`,
-  the stamped `install-controller` and `install-node` wrappers, and `install.env.example`.
-- The versioned installer entrypoints `controller-bootstrap.sh` and
-  `managed-node-bootstrap.sh` for HTTPS download.
+  and `install.env.example`.
+- The standalone `install-controller`, `install-node`, and `uninstall-node`
+  user entrypoints. Existing published assets are not renamed or removed.
 
 Native builds and assembled version images cover `linux/amd64` and
 `linux/arm64`, with each manifest recording its target platform and image map.
@@ -1073,6 +1064,54 @@ damage state, and the tooling does not convert historical deployments (see
 commands as root from the retained verified runtime,
 with the same configuration used for installation.
 
+### Cut over from a Git checkout
+
+Use the archived procedures and assets of the original release until cutover.
+Do not move or clean the old checkout: running containers may still bind-mount
+its files. The bundle launcher will not clone a repository or turn a checkout
+into a runtime bundle. Migrate deliberately:
+
+1. Using the same lifecycle user, state root and exact original launcher,
+   finish any pending legacy install or upgrade. Confirm the running tag,
+   source commit and readiness. If `pending-release.json` remains, recover with
+   that launcher; do not delete the marker to force the new launcher to run.
+2. Take a verified pre-upgrade database backup and preserve the original
+   launchers, checkouts (including `source-<commit>` directories), manifest files,
+   release history or separate `current-release.json` and `previous-release.json`,
+   deployment profile, and protected configuration. Keep the recovery copies
+   and required secrets private. Do not change the lifecycle user, Compose
+   project, or state-root path during the cutover. The new installer no longer
+   reads `OCSERV_CONTROLLER_SOURCE_ROOT`; previously retained verified bundles
+   and checkouts at that location should stay in place for recovery.
+3. Follow the [authentication cutover](authentication.md#upgrading-an-existing-installation)
+   and [database cutover](#database-cutover). For an in-place supported upgrade,
+   obtain the target runtime archive, its `.sha256`, and the appropriate
+   architecture manifest from the same exact Release over HTTPS. In a protected
+   directory owned by the lifecycle user, verify the published checksum before
+   extracting into a new, private directory. For example, after downloading:
+
+   ```bash
+   archive=controller-runtime-vX.Y.Z.tar.gz
+   runtime=/protected/runtime-vX.Y.Z
+   sha256sum --check --strict "$archive.sha256" &&
+     mkdir -m 0700 -- "$runtime" &&
+     tar --extract --gzip --file "$archive" --directory "$runtime" \
+       --no-same-owner --no-same-permissions &&
+     (cd "$runtime" && sha256sum --check --strict SHA256SUMS)
+   ```
+
+   Proceed only if these checks pass and `RELEASE` matches the target manifest.
+   Run the [upgrade command](#upgrade) from that bundle, not `install-controller`
+   and not the old checkout. The bundle launcher imports confirmed manifests
+   when there is no `release-history.json`, leaves the original files intact,
+   and writes the new history only after passing readiness checks.
+4. Keep the original recovery copies until the rollback window ends. If the
+   previous release lacks a published bundle, the new launcher's `rollback`
+   cannot activate it. Use the original pinned launcher and its compatible
+   recovery state under the [deployment rollback procedure](incident-recovery.md#deployment-rollback).
+   Restore a compatible database where required; never point an older binary
+   at a migrated schema or overwrite live lifecycle files to force rollback.
+
 ### Upgrade
 
 Before starting an upgrade, verify current service health, confirm that you
@@ -1083,7 +1122,7 @@ review the target release's persistent-state requirements and the
 lifecycle script checks only that the database backup service (along with
 PostgreSQL in bundled deployments) is running and healthy, so you must verify
 on your own that a recent backup file exists and is restorable. Run the upgrade
-from the retained runtime, using a protected release manifest that matches the Docker daemon architecture. The lifecycle downloads the exact target runtime when it is not already cached; versions without a runtime asset require the legacy checkout workflow and are not converted automatically.
+from the verified runtime bundle, using a protected release manifest that matches the Docker daemon architecture. The lifecycle downloads the exact target runtime when it is not already cached. See [Cut over from a Git checkout](#cut-over-from-a-git-checkout) for an existing checkout deployment.
 
 ```bash
 deploy/production/controller.sh --config /protected/install.env upgrade \
@@ -1157,7 +1196,7 @@ migrations leaves the older images running against the already-migrated
 database, which may not be compatible. Reverting database state requires the
 separate [database restore](incident-recovery.md#database-recovery) procedure.
 
-Check the backup and database compatibility of the previous release before rolling back. Retain both release runtimes. Run:
+Check the backup and database compatibility of the previous release before rolling back. Retain both release runtimes. For a previous release without a bundle, follow [Cut over from a Git checkout](#cut-over-from-a-git-checkout) instead. Run:
 
 ```bash
 deploy/production/controller.sh rollback
@@ -1188,7 +1227,7 @@ bring the services up:
 deploy/production/controller.sh start
 ```
 
-`start` resolves the image inventory and exact source from
+`start` resolves the image inventory and exact runtime bundle from
 `.current` in `release-history.json`, runs the target Compose graph with `up -d --wait` and
 release smoke verification, and leaves confirmed state unchanged. Keep the
 production environment, secrets, and backup directory available.
@@ -1500,12 +1539,7 @@ services to force a new layout to fit.
 
 ## Bootstrap launcher hosting
 
-The repository maintains two bootstrap launchers:
-
-- `deploy/production/controller-bootstrap.sh` (published as both `install-controller` and `controller-bootstrap.sh`)
-- `deploy/bootstrap/install-node`
-
-The standard installation uses fixed GitHub Release assets directly. Operators may also host exact copies of the version-stamped `install-controller`, `install-node`, and `install.env.example` assets from a selected stable Release. Example `get.ocservia.example` endpoints below are placeholders, active only when deployed by an operator. Do not resolve a Release dynamically from `latest` or a branch.
+The standard installation uses fixed GitHub Release assets directly. Operators may also host exact copies of `install-controller`, `install-node`, `uninstall-node`, and `install.env.example` from a selected stable Release. Example `get.ocservia.example` endpoints below are placeholders, active only when deployed by an operator. Do not resolve a Release dynamically from `latest` or a branch.
 
 ### Hosting requirements
 
@@ -1525,6 +1559,9 @@ scripts/verify-bootstrap-endpoint.sh \
   https://get.ocservia.example/install-node \
   "$RELEASE_ASSETS/install-node"
 scripts/verify-bootstrap-endpoint.sh \
+  https://get.ocservia.example/uninstall-node \
+  "$RELEASE_ASSETS/uninstall-node"
+scripts/verify-bootstrap-endpoint.sh \
   https://get.ocservia.example/install.env.example \
   install.env.example
 ```
@@ -1535,31 +1572,21 @@ equality against the local file, and prints the SHA-256 digest.
 ### Bootstrap launcher trust model
 
 Both installers default to the release tag embedded at build time and accept
-an explicit exact version. The Controller entrypoint collects configuration,
-downloads the pinned Controller runtime over HTTPS, verifies the release archive
-and invokes its installer. The node launcher downloads the versioned
-`managed-node-bootstrap.sh` installer over HTTPS.
+an explicit exact version. `install-controller` downloads the published runtime
+over HTTPS and verifies the archive checksum, path and file types, release
+identity, and file checksums. Those hashes detect corruption and local drift;
+they do not add a signing authority beyond HTTPS and immutable publication.
+`install-node` directly runs the node installer, which verifies the native
+package and freezes it in protected staging.
 
 Operators should download the bootstrap launcher locally, inspect its contents, and invoke it
 with its stamped release or an explicit exact version tag. Never resolve the version dynamically from
 `latest`, a branch name, or a commit hash; the only permitted default version
 is the exact release tag stamped into that Release's own scripts.
 
-### Intended entrypoints
-
-Production installation uses fixed GitHub Release assets directly; no static host or source checkout is required:
-
-```bash
-wget https://github.com/GentleKingson/ocservia/releases/download/vX.Y.Z/controller-bootstrap.sh -O install.sh
-bash install.sh
-# Managed nodes use managed-node-bootstrap.sh with --join-token-file or --resume-install; see Agent lifecycle.
-```
-
-`install-controller` is another name for the complete Controller installer. `install-node` launches the versioned node installer. With no arguments, the Controller collects configuration and the node requests a hidden installation token. Controller `--config PATH` and node `--join-token-file PATH` or `--resume-install` are the unattended inputs; node `--config` is retired. Neither stage selects `latest` or `main`.
-
-The interaction follows the explicit unattended switches and confirmation model of [Rustup](https://rust-lang.github.io/rustup/installation/index.html) and [Homebrew](https://docs.brew.sh/Installation#unattended-installation). The default configuration wizard and hidden token prompt require a TTY. Each installer delegates interactive and unattended inputs to its own single lifecycle flow.
-
-Release preparation stamps each installer with its exact version. The Controller installer downloads `controller-runtime-vX.Y.Z.tar.gz` and its published `.sha256`, verifies archive paths/types, version and checksums, and retains the bundle under the existing `OCSERV_CONTROLLER_SOURCE_ROOT` path. The bundle holds only production Compose, lifecycle scripts and public bind-mount configuration. Its `RELEASE` records the release tag and source commit; `SHA256SUMS` detects local drift. These hashes detect corruption and do not add a separate signing authority beyond HTTPS and immutable Release publication. The Agent installer continues to download the platform-native package and freeze it in protected staging.
+See [Controller installation](#install-the-controller) and
+[Agent lifecycle](agent-lifecycle.md#install-a-managed-node) for interactive
+and unattended use.
 
 ## Troubleshooting
 

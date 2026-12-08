@@ -49,10 +49,16 @@ the node:
 
 ```bash
 wget --https-only --secure-protocol=TLSv1_2 \
-  https://github.com/GentleKingson/ocservia/releases/download/vX.Y.Z/managed-node-bootstrap.sh \
-  --output-document=install.sh
-bash ./install.sh --join-token --version vX.Y.Z
+  https://github.com/GentleKingson/ocservia/releases/download/vX.Y.Z/install-node \
+  --output-document=install-node &&
+  bash ./install-node --join-token
 ```
+
+For a published older tag without `install-node`, use its unchanged
+`managed-node-bootstrap.sh` asset instead, if present, and pass the same exact
+tag with `--version`. The Web command tries both names at the same tag; it never
+changes the release pin. New `install-node` assets embed the installer and do
+not download or run a second installation script.
 
 Paste the token at the hidden prompt. No administrator cookie, second account,
 Relay secret transfer, or manual activation is required. Unattended callers use

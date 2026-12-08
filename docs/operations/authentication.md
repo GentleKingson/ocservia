@@ -8,7 +8,7 @@ when configuring authentication. The snippet below replaces only the
 authentication section of `install.env`; database, TLS, relay, signer, backup,
 and release settings keep their existing values for manual Standalone or
 Integrated PostgreSQL 18 deployments. Quick mode
-(`controller-bootstrap.sh --quick`) configures local-only authentication
+(`install-controller --quick`) configures local-only authentication
 automatically, ignores `./install.env`, and creates one local administrator.
 
 ## Configuration and secrets

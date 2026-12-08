@@ -21,29 +21,6 @@ fail() {
   exit 1
 }
 
-resolve_release_identity() {
-  local tag matching=()
-  if [[ -e "${ROOT}/RELEASE" ]]; then
-    read -r RELEASE_TAG RELEASE_COMMIT <"${ROOT}/RELEASE"
-    runtime_identity "${ROOT}" "${RELEASE_TAG}" "${RELEASE_COMMIT}"
-    echo "release identity: ${RELEASE_TAG} (${RELEASE_COMMIT})"
-    return
-  fi
-  command -v git >/dev/null 2>&1 ||
-    fail "git is required to identify the release checkout"
-  RELEASE_COMMIT="$(git -C "${ROOT}" rev-parse HEAD 2>/dev/null)" ||
-    fail "${ROOT} is not a Git checkout; install from a clean checkout of an exact vX.Y.Z release tag"
-  while IFS= read -r tag; do
-    runtime_valid_tag "${tag}" && matching+=("${tag}")
-  done < <(git -C "${ROOT}" tag --points-at HEAD)
-  ((${#matching[@]} == 1)) ||
-    fail "checkout HEAD must correspond to exactly one exact vX.Y.Z release tag (found ${#matching[@]}); check out the release tag to install, e.g. git clone --branch vX.Y.Z --depth 1 <repository>"
-  RELEASE_TAG="${matching[0]}"
-  [[ -z "$(git -C "${ROOT}" status --porcelain --untracked-files=all)" ]] ||
-    fail "the checkout at ${RELEASE_TAG} is dirty; install from a clean checkout (controller.sh enforces the same contract)"
-  echo "release identity: ${RELEASE_TAG} (${RELEASE_COMMIT})"
-}
-
 verify_fresh_host_launcher_path() {
   if (( EUID != 0 )) && ! command -v docker >/dev/null 2>&1; then
     fail "no Docker client is installed, so the host bootstrap would install Docker from scratch; a fresh Docker installation grants no non-root daemon access and this installer never modifies the Docker permission model — run 'deploy/production/install.sh --root-lifecycle' for a deliberate root Controller lifecycle on this fresh host, or install Docker separately and deliberately grant this launcher Docker daemon access per Docker's official post-install steps, then rerun install.sh as the launcher"
@@ -194,7 +171,6 @@ quick_install() {
 
   history="${STATE_ROOT}/release-history.json"
   if [[ ! -e "${history}" && ! -e "${STATE_ROOT}/current-release.json" ]]; then
-    [[ -n "${release_file}" ]] || resolve_release_identity
     install_release "${release_file}"
   fi
   [[ -e "${history}" ]] || history="${STATE_ROOT}/current-release.json"
@@ -251,6 +227,11 @@ Initial Local administrator credentials (root-only file):
 Change the initial password after the first login.
 EOF
 }
+
+[[ -f "${ROOT}/RELEASE" && ! -L "${ROOT}/RELEASE" ]] ||
+  fail "run the versioned install-controller Release asset, not this source copy"
+read -r RELEASE_TAG RELEASE_COMMIT <"${ROOT}/RELEASE"
+runtime_validate "${ROOT}" "${RELEASE_TAG}" "${RELEASE_COMMIT}"
 
 if [[ "${1:-}" == --quick ]]; then
   shift
@@ -325,6 +306,5 @@ fi
 
 
 verify_fresh_host_launcher_path
-resolve_release_identity
 run_host_bootstrap
 install_release

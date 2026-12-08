@@ -428,9 +428,6 @@ print_operator_prerequisites() {
     "OCSERV_BACKUP_DIR (${backup_env}) must be owned by uid:gid 999:999 with mode 0700" \
     "- OCSERV_BACKUP_DIR (${backup_env}) is compliant"
 
-  if [[ ! -f "${ROOT}/RELEASE" ]] && ! command -v git >/dev/null 2>&1; then
-    record_pending "git is required by controller.sh (a clean checkout matching the release manifest); install it before 'controller.sh install'"
-  fi
   record_pending "download controller-release-${ARCH_WORD}.json over HTTPS for this host architecture"
 
   if command -v ufw >/dev/null 2>&1; then

@@ -107,7 +107,7 @@ jobs:
           version: ${{ inputs.version }}
           arch: arm64
           path: ${{ runner.temp }}/agent-arm64
-      - name: Prepare bootstrap and package assets
+      - name: Prepare install, uninstall, runtime and package assets
         env:
           ASSET_DIR: ${{ runner.temp }}/assets
         run: |

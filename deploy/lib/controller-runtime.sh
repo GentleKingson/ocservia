@@ -128,7 +128,7 @@ runtime_validate() (
   cd -- "${root}" || fail "cannot enter runtime directory"
   local uid
   uid="$(id -u)"
-  [[ -z "$(find . \( -type l -o -perm /022 -o \( ! -uid 0 ! -uid "${uid}" ! -uid "${SUDO_UID:-${uid}}" \) \) -print -quit)" ]] ||
+  [[ -z "$(find . \( \( ! -type f ! -type d \) -o -perm /022 -o \( ! -uid 0 ! -uid "${uid}" ! -uid "${SUDO_UID:-${uid}}" \) \) -print -quit)" ]] ||
     fail "unsafe runtime file type, ownership or permissions"
   # Compare the complete inventory as well as bytes: extra files are drift too.
   diff -u <(awk '{print $2}' SHA256SUMS | sort) <(find . -type f ! -path ./SHA256SUMS | sed 's|^./||' | sort) >/dev/null ||
@@ -147,8 +147,10 @@ runtime_fetch() (
   trap 'rm -rf -- "${temporary}"' EXIT
   archive="controller-runtime-${tag}.tar.gz"
   base="https://github.com/GentleKingson/ocservia/releases/download/${tag}"
-  runtime_download "${base}/${archive}" "${temporary}/${archive}"
-  runtime_download "${base}/${archive}.sha256" "${temporary}/${archive}.sha256"
+  runtime_download "${base}/${archive}" "${temporary}/${archive}" ||
+    fail "cannot download the published Controller runtime for ${tag}"
+  runtime_download "${base}/${archive}.sha256" "${temporary}/${archive}.sha256" ||
+    fail "cannot download the published Controller runtime checksum for ${tag}"
   read -r hash name <"${temporary}/${archive}.sha256"
   [[ "${hash}" =~ ^[0-9a-f]{64}$ && "${name}" == "${archive}" ]] || fail "invalid runtime archive checksum"
   [[ "$(sha256sum "${temporary}/${archive}" | awk '{print $1}')" == "${hash}" ]] || fail "runtime archive checksum mismatch"
@@ -161,6 +163,6 @@ runtime_fetch() (
   tar -tvzf "${temporary}/${archive}" | awk 'substr($0,1,1) != "-" {exit 1}' || fail "runtime archive contains non-regular files"
   mkdir -m 0700 "${temporary}/payload"
   (umask 022; tar -xzf "${temporary}/${archive}" --no-same-owner --no-same-permissions -C "${temporary}/payload")
-  runtime_identity "${temporary}/payload" "${tag}" "${commit}"
+  runtime_validate "${temporary}/payload" "${tag}" "${commit}"
   mv -T -- "${temporary}/payload" "${target}"
 )

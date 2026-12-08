@@ -86,7 +86,7 @@ fail() {
 usage() {
   echo "No arguments: hidden installation-token prompt (TTY required). --non-interactive: unattended, no prompts." >&2
   echo "Options: --join-token (hidden prompt), --join-token-file PATH, --resume-install, --version vX.Y.Z, --package-sha256 HEX." >&2
-  echo "usage: deploy/managed-node/install.sh [--version vX.Y.Z] [--root-lifecycle] [--join-token | --join-token-file PATH | --resume-install]" >&2
+  echo "usage: install-node [--version vX.Y.Z] [--non-interactive] [--root-lifecycle] [--join-token | --join-token-file PATH | --resume-install]" >&2
   exit 2
 }
 
