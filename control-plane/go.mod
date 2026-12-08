@@ -1,6 +1,6 @@
 module github.com/GentleKingson/ocservia/control-plane
 
-go 1.26.11
+go 1.27.4
 
 require (
 	github.com/fxamacker/cbor/v2 v2.9.6
