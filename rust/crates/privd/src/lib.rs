@@ -413,11 +413,13 @@ fn read_attested_upgrade_results(
     attestation_key: &SigningKey,
     attestation_key_id: &str,
 ) -> Result<privd_response::Result, UpgradeStoreError> {
-    let (results, skipped) = upgrades.read_results()?;
+    let (results, skipped) = upgrades.read_results().inspect_err(|error| {
+        tracing::warn!(%error, "durable upgrade result collection refused");
+    })?;
     if skipped > 0 {
         tracing::warn!(
             skipped,
-            "skipped corrupt historical upgrade operation records while collecting attested upgrade results"
+            "skipped invalid upgrade result candidates while collecting attested upgrade results"
         );
     }
     let attested = results

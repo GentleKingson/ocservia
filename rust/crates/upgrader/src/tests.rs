@@ -122,9 +122,45 @@ fn scheduling_idempotency_conflict_and_active_slot() {
             .schedule_and_trigger(&new_intent([0x44; 32]))
             .is_err()
     );
+    // A malformed count must not take the read-only legacy fallback. A
+    // partial rebuild must not report history or admit a new intent.
+    let count = root.ops().join(".result-count");
+    write_atomic(&count, b"+1\n", TempOwner::Schedule).expect("malformed count");
+    assert!(
+        root.scheduler()
+            .read_results()
+            .expect_err("corrupt index")
+            .to_string()
+            .contains(".result-count is malformed")
+    );
+    write_atomic(
+        &root.ops().join(".active-operation"),
+        b"repair\n",
+        TempOwner::Schedule,
+    )
+    .expect("simulate interrupted rebuild");
+    assert!(
+        root.scheduler()
+            .read_results()
+            .expect_err("partial rebuild")
+            .to_string()
+            .contains("repair was interrupted")
+    );
+    assert!(
+        root.scheduler()
+            .schedule_and_trigger(&new_intent([0x44; 32]))
+            .is_err()
+    );
+    write_atomic(
+        &root.ops().join(".result-1"),
+        b"stale slot\n",
+        TempOwner::Schedule,
+    )
+    .expect("simulate interrupted rebuild with stale slot");
     root.scheduler()
         .repair_indexes()
-        .expect("import existing evidence");
+        .expect("resume rebuilding indexes from existing evidence");
+    assert!(!root.ops().join(".result-1").exists());
     assert_eq!(
         root.scheduler()
             .schedule_and_trigger(&new_intent([0x44; 32]))
@@ -332,6 +368,11 @@ fn read_recent_results_ordering_drift_and_permissions() {
     assert_eq!(
         (skipped, resilient.len(), resilient[0].operation_id),
         (1, 1, b.operation_id)
+    );
+    assert!(
+        root.scheduler()
+            .schedule_and_trigger(&new_intent([0x45; 32]))
+            .is_err()
     );
 }
 
