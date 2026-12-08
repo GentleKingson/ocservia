@@ -25,7 +25,7 @@ Pick the smallest validation target that covers what you changed. Direct `go`, `
 | Rust | `make rust-check` | Runs `cargo fmt --check`, `cargo clippy -- -D warnings`, and `cargo test --workspace --all-features --lib --bins`. |
 | Web | `scripts/web-check.sh basic` | Runs Prettier, ESLint, `vue-tsc`, Vitest, and Vite build; `full` adds desktop Playwright E2E. |
 | PostgreSQL 18 smoke | `scripts/database-postgres-smoke.sh` | Starts one disposable PostgreSQL container using the Controller release's pinned image and runs `go test -tags=integration` core smoke checks. |
-| Docs, scripts & hygiene | `make docs-check`, `scripts/lint.sh source-style`, `scripts/test-hygiene-check.sh` | Validates Markdown links, ShellCheck/Ruff, and test-to-prod line ratio/file limits. |
+| Docs, scripts & hygiene | `make docs-check`, `scripts/lint.sh source-style`, `scripts/test-hygiene-check.sh` | Checks Markdown links, ShellCheck/Ruff, fixed sleeps in Go and Rust unit tests, and Go PostgreSQL integration tags. Test and production line counts and their ratio are informational only. |
 | Full local baseline | `make verify` | Runs lint, breaking checks, Go, Rust, Web, boundary checks, generated cleanliness, and test hygiene. |
 
 Go PostgreSQL integration tests carry `//go:build integration` so routine `go test ./...` runs stay fast and pure in-memory.

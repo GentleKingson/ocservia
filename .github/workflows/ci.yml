@@ -62,7 +62,7 @@ jobs:
           CI_PROFILE: ${{ inputs.profile }}
           CI_EVENT: ${{ github.event_name }}
         run: scripts/ci-relevance.sh "${CI_EVENT}" "${BASE_SHA}" "${HEAD_SHA}" "${GITHUB_OUTPUT}" "${CI_PROFILE}"
-      - name: Check repository-wide policy and hygiene
+      - name: Check repository policy and hygiene; report test volume
         run: |
           scripts/docs-check.sh
           scripts/check-public-repository.sh
