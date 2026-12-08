@@ -252,9 +252,7 @@ fn parse_args_from(
         )
     })?;
     // `env::args` panicked on invalid UTF-8 only if parsing reached that token.
-    if let Some(arg) = invalid_utf8 {
-        panic!("called `Result::unwrap()` on an `Err` value: {arg:?}");
-    }
+    invalid_utf8.map_or(Ok(()), Err).unwrap();
     if let Some(error) = syntax_error {
         return Err(error);
     }
