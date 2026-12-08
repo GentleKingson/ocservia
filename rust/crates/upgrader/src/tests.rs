@@ -405,4 +405,30 @@ fn indexed_history_rotates_without_consuming_evidence() {
             [&newest[..], history].concat()
         );
     }
+
+    write_atomic(
+        &root.ops().join(".result-4"),
+        b"damaged\n",
+        TempOwner::Schedule,
+    )
+    .expect("damage an older slot");
+    let (results, skipped) = scheduler.read_results().expect("damaged window");
+    assert_eq!(skipped, 1);
+    assert!(results.iter().any(|result| result.operation_id == ids[5]));
+    assert!(
+        scheduler
+            .clone()
+            .schedule_and_trigger(&new_intent([0x44; 32]))
+            .is_err(),
+        "admission must remember the fault after the cursor advances"
+    );
+    let (results, skipped) = scheduler.read_results().expect("next healthy window");
+    assert_eq!(skipped, 0);
+    assert_eq!(
+        results
+            .into_iter()
+            .map(|result| result.operation_id)
+            .collect::<Vec<_>>(),
+        [&newest[..], &ids[..4]].concat()
+    );
 }

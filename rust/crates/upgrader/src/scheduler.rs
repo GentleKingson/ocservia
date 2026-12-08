@@ -3,7 +3,7 @@ use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use rustix::fs::{Mode, OFlags};
 use rustix::io::Errno;
@@ -45,6 +45,7 @@ pub struct UpgradeScheduler {
     operations_dir: PathBuf,
     trigger: UpgradeTrigger,
     history_cursor: Arc<AtomicU64>,
+    sampled_damage: Arc<AtomicBool>,
 }
 
 impl UpgradeScheduler {
@@ -54,6 +55,7 @@ impl UpgradeScheduler {
             operations_dir,
             trigger,
             history_cursor: Arc::default(),
+            sampled_damage: Arc::default(),
         }
     }
 
@@ -197,7 +199,10 @@ impl UpgradeScheduler {
                     }
                 }
             }
-            if new_intent && self.sample_results(active, count, latest.map(Ok), false).1 != 0 {
+            if new_intent
+                && (self.sampled_damage.load(Ordering::Relaxed)
+                    || self.sample_results(active, count, latest.map(Ok), false).1 != 0)
+            {
                 return Err(REPAIR_REQUIRED);
             }
             if matches!(pieces, OperationPieces::Complete { .. }) {
@@ -606,8 +611,11 @@ impl UpgradeScheduler {
                 }
             }
         }
-        // Keep a damaged window selected for the next new-upgrade admission.
-        if advance_cursor && skipped == 0 {
+        // Latch sampled damage for admission without pinning telemetry's cursor.
+        if skipped != 0 {
+            self.sampled_damage.store(true, Ordering::Relaxed);
+        }
+        if advance_cursor {
             self.history_cursor
                 .store(if end == history { 0 } else { end }, Ordering::Relaxed);
         }
