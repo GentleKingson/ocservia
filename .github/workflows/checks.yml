@@ -168,7 +168,7 @@ jobs:
     needs: ci-relevance
     if: needs.ci-relevance.outputs.run_web == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: ${{ inputs.profile == 'full' && 20 || 10 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -178,7 +178,13 @@ jobs:
         with:
           profiles: web
           cache-npm: 'true'
-      - run: scripts/web-check.sh basic
+      - name: Install Playwright Chromium and system dependencies
+        if: inputs.profile == 'full'
+        run: |
+          source scripts/env.sh
+          cd web
+          npx --no-install playwright install --with-deps chromium
+      - run: scripts/web-check.sh ${{ inputs.profile == 'full' && 'full' || 'basic' }}
 
   database-smoke:
     needs: ci-relevance

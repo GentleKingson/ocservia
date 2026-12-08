@@ -14,5 +14,6 @@ cache_action=.github/actions/build-cache-credentials/index.js
 "${ROOT}/scripts/test.sh" web
 (cd "${ROOT}/web" && npm run build)
 if [[ "${mode}" == full ]]; then
-  (cd "${ROOT}/web" && npx --no-install playwright test --project=desktop)
+  # Test the build above, not a separately managed server.
+  (cd "${ROOT}/web" && unset PLAYWRIGHT_BASE_URL && npx --no-install playwright test --project=desktop)
 fi
