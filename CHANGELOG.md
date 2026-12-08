@@ -41,8 +41,8 @@ compatibility-policy reset in v1.1.0 described below.
 
 - Deploy matched Controller and native Agent packages. Runtime sessions require
   both enrolled password sealing descriptors, and live session telemetry must
-  report its start source. The owner migration removes the inferred start flag
-  without rewriting historical observations or usage totals.
+  report its start source. Historical observations with an unknown source omit
+  the start-source flag.
 - Remove MySQL 8.4 LTS support across the Controller, SQL schema and migration
   artifacts, installation and Compose descriptors, `mysql_backup` image and
   backup/restore scripts, and CI gates. PostgreSQL 18.x (`bundled` or
@@ -50,12 +50,10 @@ compatibility-policy reset in v1.1.0 described below.
   configurations and saved `deployment-profile.json` states fail closed before
   host, container, or volume changes without silent backend switching or data
   deletion, and unverified cross-engine automatic migration is unsupported.
-- Move PostgreSQL database artifacts to epoch 2, revision 5. The sole previous
-  checkpoint is `v1.2.0@169102557cd610847c9f6ac2083336cdcf82c483`, epoch 1 /
-  revision 0. Earlier PostgreSQL databases must reach that checkpoint first;
-  the new binary cannot replay the removed migration history. Retain a verified
-  backup and the existing audit keys before upgrading. There is no reverse SQL
-  migration or general historical binary rollback guarantee. See the
+- Require a complete Goose migration history from the supported PostgreSQL
+  baseline through the applied version. When moving to the consolidated RC
+  baseline, provision a fresh database and retain the old deployment, verified
+  backup and audit keys for recovery. See the
   [database migration contract](docs/reference/stable-contracts.md#database).
 - Require `OCSERV_CONTROLLER_ENDPOINT_ID` for normal production Controller
   startup; database-only one-shot commands remain exempt.

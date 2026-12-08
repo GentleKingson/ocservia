@@ -26,7 +26,7 @@
 - **部署与存储范围**：生产仅支持单 Controller、一个 PostgreSQL 18.x 数据库、一个 Signer 和一个专用 Relay。[生产支持范围](docs/operations/production-deployment.md#support-scope)
 - **三层独立鉴权与隔离**：HTTP 入口校验会话与 `Origin`，领域服务事务内复验身份、归属与状态，节点独立验证命令签名、`SessionGrantV1` 与连接所有权 fence。保持 Go 无 Iroh、`transportd` 无数据库、`privd` 无网络/数据库/通用 Shell 表面；改一层须保留其余层校验，但**同一进程/同一信任边界内避免重复等价校验**。
 - **命令语义与加密转录**：已接受或已派发均不证明执行成功；`unknown` 先按原命令 ID `RECONCILE_ONLY` 对账，保留 Agent journal 与已签名 `privd` 回执。命令签名、语义哈希与回执转录统一使用 RFC 8949 确定性 CBOR（已移除 v1 非 CBOR 格式），禁用 Protobuf 序列化字节。[命令与恢复](docs/reference/stable-contracts.md#commands-and-recovery)
-- **数据库迁移与权限**：v2.0.0 从空库建立 Goose 基线，禁止为 pre-v2 旧数据形态新增兼容分支或双重哈希。owner 经 `--migrate-only` 在 PostgreSQL 会话咨询锁内按序执行 `control-plane/migrations/sql/` 的编号迁移。Controller 运行时以受限角色核对 `goose_db_version`。[数据库契约](docs/reference/stable-contracts.md#database)
+- **数据库迁移与权限**：按[滚动基线与升级规则](docs/reference/stable-contracts.md#database)维护 Goose 迁移。owner 经 `--migrate-only` 在 PostgreSQL 会话咨询锁内验版本，再执行 `control-plane/migrations/sql/` 的迁移。Controller 运行时以受限角色只读校验迁移历史。禁止自动清库、改写 Goose 记录或为 pre-v2 数据形态增加兼容分支或双重哈希。
 - **工程克制与启动边界**：非密码学/非完整性场景（如内部相等比较、开发模拟 ID、已比对的临时文件）禁用 SHA-256；启动与热路径避免随历史线性增长的无界 `O(N)` 全量扫描（如全表重算审计链或全账本重验签）。
 
 ## 极简测试原则（防膨胀硬纪律）

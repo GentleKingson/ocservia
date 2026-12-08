@@ -230,11 +230,11 @@ Inspect the Goose migration history.
 
 ```sql
 SELECT version_id, is_applied, tstamp
-FROM goose_db_version ORDER BY id;
+FROM public.goose_db_version ORDER BY id;
 ```
 
-The schema owner applies the embedded migrations. Controller startup requires
-the applied Goose version to match the version embedded in its binary.
+Apply the embedded migrations as the schema owner and confirm startup with the
+runtime role. See [version admission](../reference/stable-contracts.md#version-admission).
 
 PostgreSQL stores workspace IDs as `uuid` and timestamps as `timestamptz`. On
 an empty database, create the management workspace:
@@ -259,16 +259,11 @@ variant are no longer used. Verify that local login works before taking the
 old Controller offline. Use [password reset](#reset-the-local-administrator-password)
 for recovery, not the retired HTTP endpoint.
 
-Back up the database, stop the old Controller, and run the new owner migration
-before starting the matching Controller and Web console. Migration 0007
-validates the old `workspace_admins` row against `local_auth_bootstrap` before
-dropping the redundant table. It rejects multiple workspaces, ambiguous
-bindings, and unbound local credentials/identities without deleting data;
-investigate with the database owner before retrying. It revokes emergency
-sessions but preserves their historical identities, session rows, token-use
-records, alerts, and authenticated audit history. An earlier binary does not
-support the new schema; follow the [rollback policy](incident-recovery.md#deployment-rollback).
-Never delete bootstrap bindings or replay initialization to reset a password.
+Follow the [database cutover procedure](production-deployment.md#database-cutover)
+before starting the matching Controller and Web console. Preserve the Local admin
+binding and historical emergency-access evidence. Never delete bootstrap bindings
+or replay initialization to reset a password. Follow the
+[rollback policy](incident-recovery.md#deployment-rollback) if cutover fails.
 
 ### Self-service password changes
 

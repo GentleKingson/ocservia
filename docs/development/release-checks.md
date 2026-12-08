@@ -55,6 +55,16 @@ Manual `quick` and `full` runs both run every group. Quick uses Web `basic`; ful
 - **Qualification ([`release-check.yml`](../../.github/workflows/release-check.yml))**: Run manually on `main` for a version (`X.Y.Z` or `X.Y.Z-rc.N`). Supply the prior release tag or the approved baseline commit as `contract_base_ref`. Release Check directly calls the full Product Checks on the same candidate SHA; it does not dispatch or depend on a separate Basic CI run. It also requires the dependency audit, native `amd64`/`arm64` Agent package and Controller image builds, native image smoke, and package and asset verification. A successful run records the full-check contract baseline SHA, candidate SHA, version, run attempt, original artifact IDs, and product manifest or archive digests in `release-check.json`.
 - **Publication ([`release.yml`](../../.github/workflows/release.yml))**: After Release Check passes for the exact candidate and version, a human confirms and pushes the signed/approved `v*.*.*` tag for that SHA. The publication workflow revalidates eligibility and publishes only the original qualified artifacts, without rebuilding. Expired or mismatched evidence cannot qualify publication.
 
+### Database baseline qualification
+
+For a [baseline change](../reference/stable-contracts.md#rolling-baseline), use
+PostgreSQL 18 to compare fresh initialization from the candidate with the final
+state produced by the retired migration interval. Check definitions, static
+seed data, database permissions and runtime telemetry partition maintenance.
+Run the PostgreSQL smoke check. For a stable roll, also verify that an isolated
+database at the supported checkpoint skips the full initialization SQL and
+applies only pending forward migrations.
+
 ### Release security checks
 
 [`Release Dependency Audit`](../../.github/workflows/security.yml) runs only during qualification: `govulncheck` for both Go modules, `cargo audit` for the production Relay lockfile plus `cargo deny check advisories` for the Rust workspace, and `npm audit --omit=dev --audit-level=high` for production Web dependencies. Routine monitoring stays with GitHub-native Dependabot, CodeQL, and Secret scanning with Push Protection; see [Security](../../SECURITY.md) for reporting and supported versions.

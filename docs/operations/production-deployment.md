@@ -115,7 +115,7 @@ identity and monotonic revisions, and atomic database transactions all remain
 mandatory. Removing legacy deployment auto-conversion also removes the automatic
 network, configuration, and data mutations that accompanied it.
 
-The v2.0.0 database baseline initializes a fresh PostgreSQL 18 database. The owner applies numbered Goose migrations under a PostgreSQL advisory lock. The runtime checks the applied version in `goose_db_version`. Preserve a verified backup before an upgrade. For legacy databases consult the [upgrade checkpoint](../reference/stable-contracts.md#upgrade-checkpoint).
+For supported PostgreSQL upgrade sources, see the [database contract](../reference/stable-contracts.md#database).
 
 The [published 1.0 policy](https://github.com/GentleKingson/ocservia/blob/d420b22018596d6741d55fa56bd19c4a767e5817/docs/reference/support-policy.md)
 remains in git history as the record of the original 1.0 line, without
@@ -1006,7 +1006,7 @@ database admission point. What it verifies, and what normal runtime startup and
 nor `/readyz` certifies historical database compatibility. Follow the
 [upgrade checkpoint](../reference/stable-contracts.md#upgrade-checkpoint) and
 [database recovery](incident-recovery.md#database-recovery), and never edit
-receipts to force startup.
+Goose records to force startup.
 
 ### Runtime boundaries
 
@@ -1142,7 +1142,8 @@ Controller containers retain only runtime credentials. Keep your
 authentication configuration, session and audit keys, database TLS files, and
 backend/role settings intact across upgrades.
 
-The owner runs the embedded Goose migrations in ascending version order, starting with `control-plane/migrations/sql/0001_initial_schema.sql` on an empty database. The runtime requires the exact embedded head. Preserve migration history across updates.
+Preserve the full Goose journal across supported updates. See
+[version admission](../reference/stable-contracts.md#version-admission).
 
 The runtime role retains the table-level `DELETE` grant on
 `user_policy_enforcements`. The Controller uses it only for unmatched unfinished
@@ -1152,7 +1153,12 @@ privileges, rerun the owner migration entry point to restore the grant.
 
 #### Database cutover
 
-Provision a fresh PostgreSQL 18 database for the v2.0.0 baseline. Keep the old installation, audit keys and a verified backup together for recovery. Running the Goose migrator against a legacy v1 schema is unsupported. For subsequent v2 updates, stop writers, run the owner migration and verify readiness before admitting traffic.
+Check the [upgrade checkpoint](../reference/stable-contracts.md#upgrade-checkpoint)
+before stopping the old Controller. Keep its installation, audit keys and a
+verified backup together for recovery. For a fresh installation, provision a
+separate PostgreSQL 18 database and keep the old database intact. For supported
+in-place upgrades, stop writers, run the target owner migration and verify
+readiness before admitting traffic.
 
 #### Privileged command rollout
 

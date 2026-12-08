@@ -37,6 +37,7 @@ func newProvider(pool *pgxpool.Pool) (*goose.Provider, func(), error) {
 		goose.DialectPostgres,
 		db,
 		fsys,
+		goose.WithTableName("public.goose_db_version"),
 		goose.WithAllowOutofOrder(false),
 	)
 	if err != nil {
@@ -100,6 +101,9 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
 			return err
 		}
 		defer cleanup()
+		if err := admitSchemaVersion(ctx, conn, provider.ListSources(), true); err != nil {
+			return err
+		}
 		if _, err := provider.Up(ctx); err != nil {
 			return fmt.Errorf("apply PostgreSQL migrations: %w", err)
 		}
@@ -125,21 +129,129 @@ func ValidateSchemaVersion(ctx context.Context, pool *pgxpool.Pool) error {
 		return err
 	}
 	defer cleanup()
-	sources := provider.ListSources()
-	if len(sources) == 0 {
-		return errors.New("no embedded migrations found")
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		return fmt.Errorf("acquire schema validation connection: %w", err)
 	}
-	expected := sources[len(sources)-1].Version
+	defer conn.Release()
+	return admitSchemaVersion(ctx, conn.Conn(), provider.ListSources(), false)
+}
+
+func admitSchemaVersion(ctx context.Context, conn *pgx.Conn, sources []*goose.Source, owner bool) error {
+	var journalOID uint32
+	if owner {
+		// Do not ask the Provider for status: it can create its version table.
+		var table bool
+		if err := conn.QueryRow(ctx, `SELECT oid, relkind = 'r' FROM pg_catalog.pg_class
+			WHERE oid = to_regclass('public.goose_db_version')`).Scan(&journalOID, &table); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("inspect Goose version table: %w", err)
+		}
+		if journalOID != 0 && !table {
+			return errors.New("public.goose_db_version is not a PostgreSQL table")
+		}
+	}
 
 	var current int64
-	err = pool.QueryRow(ctx, `SELECT COALESCE(MAX(version_id), 0) FROM goose_db_version WHERE is_applied = true`).Scan(&current)
-	if err != nil {
-		return fmt.Errorf("read schema version from goose_db_version: %w", err)
+	if !owner || journalOID != 0 {
+		rows, err := conn.Query(ctx, `SELECT version_id, is_applied FROM public.goose_db_version ORDER BY id DESC`)
+		if err != nil {
+			return fmt.Errorf("read schema history from goose_db_version: %w", err)
+		}
+		versions := make(map[int64]bool)
+		var version int64
+		var applied bool
+		if _, err := pgx.ForEachRow(rows, []any{&version, &applied}, func() error {
+			if _, seen := versions[version]; !seen {
+				versions[version] = applied
+			} else if version == 0 {
+				return errors.New("duplicate Goose initial version 0")
+			}
+			return nil
+		}); err != nil {
+			return fmt.Errorf("read schema history from goose_db_version: %w", err)
+		}
+		current, err = appliedSchemaVersion(sources, versions)
+		if err != nil {
+			return err
+		}
 	}
-	if current != expected {
-		return fmt.Errorf("PostgreSQL schema version mismatch: database is at version %d, expected %d; run --migrate-only first", current, expected)
+
+	if !owner {
+		head := sources[len(sources)-1].Version
+		if current != head {
+			return fmt.Errorf("PostgreSQL schema version mismatch: database is at version %d, expected %d; run --migrate-only first", current, head)
+		}
+		return nil
+	}
+	if current != 0 {
+		return nil
+	}
+
+	// A default database may contain Goose's table and its owned ID sequence
+	// after an interrupted initialization. Other user schema objects block it.
+	var empty bool
+	if err := conn.QueryRow(ctx, `SELECT
+		NOT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace
+			WHERE nspname NOT IN ('public', 'information_schema') AND nspname !~ '^pg_')
+		AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend
+			WHERE refclassid = 'pg_catalog.pg_namespace'::regclass AND refobjid = 'public'::regnamespace
+			AND NOT (classid = 'pg_catalog.pg_class'::regclass AND objid IN ($1::oid,
+				CASE WHEN $1::oid = 0 THEN 0::oid ELSE COALESCE(
+					pg_get_serial_sequence('public.goose_db_version', 'id')::regclass::oid, 0::oid) END)))
+		AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_extension WHERE extname <> 'plpgsql')
+		AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_event_trigger)
+		AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_publication)`, journalOID).Scan(&empty); err != nil {
+		return fmt.Errorf("inspect PostgreSQL database before initialization: %w", err)
+	}
+	if !empty {
+		return errors.New("nonempty PostgreSQL database has no applied Goose migrations; use a supported upgrade checkpoint or provision a fresh database for RC initialization")
 	}
 	return nil
+}
+
+// versions contains the newest Goose row by ID for each version. The pinned
+// Provider considers any listed version applied when planning Up, so an effective
+// rollback in the supported interval must be rejected before calling Up.
+func appliedSchemaVersion(sources []*goose.Source, versions map[int64]bool) (int64, error) {
+	if !versions[0] {
+		return 0, errors.New("Goose history is missing the applied initial version 0")
+	}
+	baseline, head := sources[0].Version, sources[len(sources)-1].Version
+	var current int64
+	active := 0
+	for version, applied := range versions {
+		if version < 0 || (version >= baseline && !applied) {
+			return 0, fmt.Errorf("invalid Goose migration state for version %d", version)
+		}
+		if applied {
+			current = max(current, version)
+			if version >= baseline {
+				active++
+			}
+		}
+	}
+	if current == 0 && len(versions) == 1 {
+		return 0, nil
+	}
+	if current < baseline {
+		return 0, fmt.Errorf("PostgreSQL schema version %d is below baseline %d; use a supported upgrade checkpoint or provision a fresh database for RC initialization", current, baseline)
+	}
+	if current > head {
+		return 0, fmt.Errorf("PostgreSQL schema version %d is newer than embedded head %d", current, head)
+	}
+	for _, source := range sources {
+		if source.Version > current {
+			break
+		}
+		if !versions[source.Version] {
+			return 0, fmt.Errorf("Goose history is missing applied migration %d at schema version %d", source.Version, current)
+		}
+		active--
+	}
+	if active != 0 {
+		return 0, fmt.Errorf("Goose history contains a migration outside the supported branch for versions %d through %d", baseline, head)
+	}
+	return current, nil
 }
 
 func withMigrationConnection(ctx context.Context, pool *pgxpool.Pool, run func(*pgx.Conn) error) (result error) {
@@ -184,7 +296,7 @@ func GrantRuntimePrivileges(ctx context.Context, pool *pgxpool.Pool, role string
 	identifier := pgx.Identifier{role}.Sanitize()
 	statements := []string{
 		"GRANT USAGE ON SCHEMA public TO " + identifier,
-		"GRANT SELECT ON goose_db_version TO " + identifier,
+		"GRANT SELECT ON public.goose_db_version TO " + identifier,
 		"GRANT SELECT, INSERT, UPDATE, DELETE ON workspaces, nodes, operations TO " + identifier,
 		"GRANT SELECT, INSERT, UPDATE ON node_endpoint_keys, node_capabilities TO " + identifier,
 		"GRANT SELECT, INSERT, UPDATE ON node_bootstrap_tokens TO " + identifier,

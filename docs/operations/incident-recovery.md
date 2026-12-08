@@ -519,7 +519,7 @@ Neither substitutes for testing an actual production archive.
 
 - `scripts/postgres-backup-restore-smoke.sh` exercises bundled base backup and
   restore by confirming that a marker row survives recovery, without checking
-  schema receipts.
+  Goose migration history.
 - `scripts/external-postgres-backup-restore-smoke.sh` covers the external
   PostgreSQL contract. It runs a TLS server outside the Controller network,
   verifies routing and hostname rejection, applies migrations before backup,
@@ -535,10 +535,10 @@ restore on isolated PostgreSQL 18 with the matching Controller build. Run
 `--migrate-only` using the schema owner, then confirm runtime startup validates
 the applied Goose version and opens under the restricted role.
 
-The [database contract](../reference/stable-contracts.md#database) describes the
-fresh v2.0.0 baseline. Rolling back across a schema change requires a compatible
-backup paired with the matching binary. The runtime role has read-only access to
-the migration history. Never edit `goose_db_version` to bypass verification.
+Rolling back across a schema change requires a compatible backup paired with
+the matching binary. If the restored schema is below the target baseline,
+follow the [upgrade checkpoint](../reference/stable-contracts.md#upgrade-checkpoint)
+from the isolated restore. Never edit `goose_db_version` to bypass verification.
 
 ## Database recovery
 
@@ -561,12 +561,11 @@ restore verifier check is only the first step. After it, on the isolated
 instance:
 
 1. Run the matching Controller build's owner `--migrate-only` step to verify
-   receipts, checksums, and schema admission (see
+   Goose history and schema admission (see
    [Schema provenance after restore](#schema-provenance-after-restore)). This
    step may also grant privileges and provision telemetry, so it modifies state.
 2. Start an isolated Controller with the production audit keys to validate the
-   audit chain and runtime database grants. This does not re-check migration
-   receipts.
+   migration head, audit chain and runtime database grants.
 3. Inspect the restored scheduler and owner state.
 4. Reconcile all in-flight operations and commands, including any unknown
    outcomes (see [Unknown command reconciliation](#unknown-command-reconciliation)).

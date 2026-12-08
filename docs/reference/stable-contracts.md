@@ -982,9 +982,6 @@ by session ID or connection start and searches session ID, username and IP
 addresses. The node `ip-bans` resource pages by IP address and searches its
 canonical text. Continue a cursor with the same search, filters and sort;
 pagination reads live data, not a point-in-time snapshot.
-Migration 0005 indexes node name and session start pagination. It replaces the
-unused per-session observation-time index, since current observation time is
-read from the node snapshot.
 
 Historical series are queried from the node `telemetry` resource with a
 required metric name, a resolution of `raw`, `5m` (default), or `1h`, and RFC
@@ -1015,9 +1012,6 @@ The administrator can query `GET /api/v1/audit/vpn`. Results use `items` plus `p
 In node sessions and VPN audit `observations`, `start_estimated: false` means
 `connected_at` is a reported connection time; `true` means it is the Agent's
 first observation. Live session telemetry must send the flag explicitly.
-Migration 0004 retains the reported start source, including NULL for existing
-rows whose source was unknown, and removes the separate inferred value used by
-the old quota path. It does not rewrite VPN session history or usage totals.
 Unknown rows omit `start_estimated` and must not be used to calculate connection
 duration. Audit filtering and pagination still use the stored start timestamp.
 
@@ -1079,7 +1073,7 @@ The Agent atomically records each reconciled command result in its own SQLite jo
 
 ### Quota and expiry
 
-- Session samples can mark either traffic direction missing. Migration 0002 preserves missing counters as NULL in current sessions and snapshot history. A missing direction does not reset its accounting cursor. When occtl supplies no connection time, the Agent marks its first observation as estimated; a new estimated cursor establishes a baseline instead of charging an unverified lifetime total. Existing snapshots cannot retrospectively distinguish a missing reading from a measured zero.
+- Session samples can mark either traffic direction missing. Current sessions and snapshot history store missing counters as NULL. A missing direction does not reset its accounting cursor. When occtl supplies no connection time, the Agent marks its first observation as estimated; a new estimated cursor establishes a baseline instead of charging an unverified lifetime total. Older snapshots may not distinguish a missing reading from a measured zero.
 - Only a session present in the preceding complete snapshot can inherit its cursor. The Agent prefers occtl's Unix connection time to minute-resolution text and reports the non-secret `Full session` identifier when available. A changed generation, owner, VPN address or host boot distinguishes a reused numeric ID. The first-seen clock can change across an Agent restart without starting a new VPN session. A measured reset, including a fall to zero, starts a new counter epoch; a missing reading never does.
 - Policy `observed_at` covers the selected direction(s) in the current period. Combined usage has no timestamp until both directions have evidence; afterwards it uses the older of the two last observations. A measured lower bound can establish that the quota was exceeded even without complete coverage. A new month with no usage still starts at zero for monthly reset; a partially measured current-month row does not prove the user is below quota.
 
@@ -1277,31 +1271,59 @@ The Controller is a modular Go binary backed by a single PostgreSQL 18.x relatio
 
 Database migrations run in a separate one-shot process invoked with `--migrate-only`. The process uses an owner connection in `OCSERV_DATABASE_URL` and names the unprivileged runtime account in `OCSERV_RUNTIME_DATABASE_ROLE`. The long-running control plane receives only the runtime role credentials. During the one-shot run, the migrator applies schema changes, verifies audit event authentication, and only then grants ordinary data access to the runtime role, so a failed migration never reaches the grant step. A PostgreSQL session advisory lock serializes schema changes. At runtime, the service has read and append access to audit events, plus authenticated compaction of aged detail through dedicated database routines. PostgreSQL grants `SELECT`, `INSERT`, and a column-level `UPDATE(event_hash)` needed by locking reads, while immutable triggers block any actual row modification.
 
-PostgreSQL serializes owner migrations with a session advisory lock. Goose
-applies the embedded, numbered SQL migrations in version order and records
-applied versions in `goose_db_version`. The bootstrap schema lives in
-[`0001_initial_schema.sql`](../../control-plane/migrations/sql/0001_initial_schema.sql).
-Keep applied migrations intact and add forward changes in a new numbered file.
-The owner command also provisions the required UTC telemetry partitions on
-each run before granting runtime privileges.
+### Version admission
 
-[`0009_rollout_exclusions.sql`](../../control-plane/migrations/sql/0009_rollout_exclusions.sql)
-normalizes rollout exclusions to typed node and reason entries. Values that
-would lose information are stored separately as the original JSONB rendered
-to text with their original array positions. Rollout responses expose those
-values as `historical_exclusions`; the audit chain is unchanged.
+The lowest embedded Goose migration is the baseline and the highest is the
+head. Before Goose can write, the owner checks `public.goose_db_version` under
+the migration lock. It allows initialization on a fresh database, including one
+where Goose created only its applied version `0` and no application objects.
+A database with applied migrations must have a complete prefix of the embedded
+migration list starting at the baseline. The latest journal row by ID determines
+each version's applied state. The owner rejects missing or invalid history,
+versions outside the supported range, and unexpected versions or rollbacks in
+that range. Retained history below the baseline is allowed once the database
+has reached the baseline. Goose applies only the pending forward migrations.
+Each successful owner run provisions the UTC telemetry partition window.
 
-Controller startup checks the applied Goose version, verifies audit
-authenticity, and checks telemetry objects and runtime privileges. The
+Controller startup reads the journal under the runtime role and requires the
+same history rules and the exact embedded head. It also verifies audit
+authenticity and checks telemetry objects and runtime privileges. The
 `/readyz` endpoint checks core database reads and event-stream health.
+
+### Rolling baseline
+
+- During the RC phase, maintain a single complete numbered `NNNN_baseline.sql`.
+  The first consolidation uses the previous migration head plus one. Changes
+  to an undeployed baseline can keep its number; schema changes to a published
+  RC baseline require a higher number. Freeze the final RC baseline for
+  `v2.0.0`, keeping its number if the schema is unchanged.
+- Stable releases append forward-only SQL migrations. Published migrations
+  remain immutable until their interval is retired as a whole. Direct upgrades
+  support the latest Patch of the current and previous Minor lines. Major
+  releases govern long-term compatibility. Patch releases may add necessary
+  database fixes but may not roll the baseline or narrow the upgrade window.
+- Roll the baseline only at a Minor or Major release boundary, when it removes
+  meaningful migration history and older versions have left the direct upgrade
+  window. Use the highest already-applied version in the consolidated interval.
+  Preserve that version's final schema and initialization behavior so a database
+  already at that version skips the full initialization SQL. Retain retired
+  SQL in Git and historical release assets.
+- Keep a single schema migration lineage. Older Minor branches normally add no
+  independent schema changes. Before an exceptional security fix, resolve
+  numbering and forward compatibility; never assign different schemas the same
+  migration number.
 
 ### Upgrade checkpoint
 
-The v2.0.0 Goose migration baseline initializes a fresh database. The
-v1.2.0 checkpoint belongs to the legacy migration history and cannot be
-the baseline for the v2.0.0 migrator. See
-[Validation and release](../development/release-checks.md#choose-the-validation-scope)
-for release checks.
+The consolidated RC baseline requires a fresh PostgreSQL 18 database; in-place
+upgrades from earlier RC schemas or pre-v2 databases are unsupported. Preserve
+the old database for recovery. After stable release, bring a database below
+the supported baseline forward using the applicable historical Controller
+releases and their installation assets, then run the target owner migrator.
+The current release does not carry the retired migration chain. If no supported
+checkpoint applies, preserve the original database and follow
+[database recovery](../operations/incident-recovery.md#database-recovery).
+Never clear database objects or edit Goose records to force admission.
 
 ### Transactions and stores
 
@@ -1315,7 +1337,7 @@ UUIDs and logical timestamps cross the store boundary as typed Go values and are
 
 ### Database and recovery matrix
 
-Authoritative database requirements live in [Database support](../operations/production-deployment.md#database-support). The database smoke job uses the same pinned server image as the Controller release manifest. It checks empty database initialization, Controller lock/session loss, and the core operation path with separate owner and runtime roles. It does not run production Compose or qualify backups and restores.
+Authoritative database requirements live in [Database support](../operations/production-deployment.md#database-support). The database smoke job uses the same pinned server image as the Controller release manifest. It checks empty database initialization, version admission, repeat migration, Controller lock/session loss, and the core operation path with separate owner and runtime roles. When increments exist, it also checks upgrade from the embedded baseline. It does not run production Compose or qualify backups and restores.
 
 | Deployment | Checks outside the automated database smoke |
 | --- | --- |
@@ -1419,11 +1441,10 @@ Published `SimulationProbe`, `SyntheticNoop` and `SyntheticEcho` payload tags
 and canonical signing inputs are retained for compatibility and historical
 evidence, but delivery is rejected before execution. The simulator HTTP routes,
 worker, and the synthetic command creation endpoint are retired. PostgreSQL
-migration 0008 preserves operation and command IDs, terminal outcomes, audit
-and transport events, and `local_slice_jobs` as historical evidence. It expires
-proven-undispatched work and rejects ambiguous synthetic command history;
-unfinished simulator runs that may have been dispatched remain `unknown`
-and are never queued again. Agent startup removes the synthetic effect tables
+retains operation and command IDs, terminal outcomes, audit and transport events,
+and `local_slice_jobs` as historical evidence. Unfinished simulator runs that
+may have been dispatched remain `unknown` and are never queued again. Agent
+startup removes the synthetic effect tables
 only if all effect records duplicate matching terminal journal evidence and the
 counters agree; a mismatch stops startup without deleting either table.
 

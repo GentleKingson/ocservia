@@ -1,4 +1,5 @@
 -- +goose Up
+-- PostgreSQL 18 schema after applying the full RC migration chain.
 
 SET LOCAL statement_timeout = 0;
 SET LOCAL lock_timeout = 0;
@@ -6,6 +7,7 @@ SET LOCAL idle_in_transaction_session_timeout = 0;
 SET LOCAL transaction_timeout = 0;
 SET LOCAL client_encoding = 'UTF8';
 SET LOCAL standard_conforming_strings = on;
+SELECT pg_catalog.set_config('search_path', '', true);
 SET LOCAL check_function_bodies = false;
 SET LOCAL xmloption = content;
 SET LOCAL client_min_messages = warning;
@@ -137,7 +139,7 @@ CREATE FUNCTION public.telemetry_ensure_upcoming_partitions() RETURNS void
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'public'
     SET "TimeZone" TO 'UTC'
-AS $$
+    AS $$
 DECLARE
     month_start timestamptz := date_trunc('month', now());
     sample_month timestamptz;
@@ -192,7 +194,7 @@ $$;
 CREATE FUNCTION public.telemetry_queue_rollups() RETURNS trigger
     LANGUAGE plpgsql
     SET search_path TO 'pg_catalog', 'public'
-AS $$
+    AS $$
 BEGIN
     INSERT INTO public.telemetry_rollup_queue(bucket_at,node_id,metric)
     SELECT DISTINCT date_bin(interval '5 minutes',sampled_at,'2000-01-01 00:00:00+00'::timestamptz),node_id,metric
@@ -209,19 +211,19 @@ SET LOCAL default_tablespace = '';
 SET LOCAL default_table_access_method = heap;
 
 CREATE TABLE public.agent_command_results (
-    event_id uuid CONSTRAINT "agent_command_results_event_id_not_null" NOT NULL,
-    command_id uuid CONSTRAINT "agent_command_results_command_id_not_null" NOT NULL,
-    idempotency_key uuid CONSTRAINT "agent_command_results_idempotency_key_not_null" NOT NULL,
+    event_id uuid NOT NULL,
+    command_id uuid NOT NULL,
+    idempotency_key uuid NOT NULL,
     payload_sha256 bytea,
-    state text CONSTRAINT "agent_command_results_state_not_null" NOT NULL,
-    result bytea CONSTRAINT "agent_command_results_result_not_null" NOT NULL,
+    state text NOT NULL,
+    result bytea NOT NULL,
     error_code text,
     accepted_at timestamp with time zone,
-    completed_at timestamp with time zone CONSTRAINT "agent_command_results_completed_at_not_null" NOT NULL,
-    replayed boolean CONSTRAINT "agent_command_results_replayed_not_null" NOT NULL,
-    created_at timestamp with time zone CONSTRAINT "agent_command_results_created_at_not_null" NOT NULL,
-    semantic_payload_hash_version smallint DEFAULT 0 CONSTRAINT "agent_command_results_semantic_payload_hash_version_not_null" NOT NULL,
-    receipt_verification_status text DEFAULT 'legacy'::text CONSTRAINT "agent_command_results_receipt_verification_status_not_null" NOT NULL,
+    completed_at timestamp with time zone NOT NULL,
+    replayed boolean NOT NULL,
+    created_at timestamp with time zone NOT NULL,
+    semantic_payload_hash_version smallint DEFAULT 0 NOT NULL,
+    receipt_verification_status text DEFAULT 'legacy'::text NOT NULL,
     receipt_failure_reason text,
     privd_attestation_key_id text,
     effect_sequence bigint,
@@ -246,18 +248,18 @@ COMMENT ON COLUMN public.agent_command_results.semantic_payload_hash_version IS 
 COMMENT ON COLUMN public.agent_command_results.receipt_verification_status IS 'Fail-closed Controller verification outcome for privileged terminal result evidence.';
 
 CREATE TABLE public.agent_rollout_nodes (
-    rollout_id uuid CONSTRAINT "agent_rollout_nodes_rollout_id_not_null" NOT NULL,
-    node_id uuid CONSTRAINT "agent_rollout_nodes_node_id_not_null" NOT NULL,
-    ordinal integer CONSTRAINT "agent_rollout_nodes_ordinal_not_null" NOT NULL,
-    batch integer CONSTRAINT "agent_rollout_nodes_batch_not_null" NOT NULL,
-    state text DEFAULT 'pending'::text CONSTRAINT "agent_rollout_nodes_state_not_null" NOT NULL,
+    rollout_id uuid NOT NULL,
+    node_id uuid NOT NULL,
+    ordinal integer NOT NULL,
+    batch integer NOT NULL,
+    state text DEFAULT 'pending'::text NOT NULL,
     operation_id uuid,
-    from_version text DEFAULT ''::text CONSTRAINT "agent_rollout_nodes_from_version_not_null" NOT NULL,
-    failure_code text DEFAULT ''::text CONSTRAINT "agent_rollout_nodes_failure_code_not_null" NOT NULL,
+    from_version text DEFAULT ''::text NOT NULL,
+    failure_code text DEFAULT ''::text NOT NULL,
     dispatch_node_version bigint,
-    dispatch_attempt integer DEFAULT 0 CONSTRAINT "agent_rollout_nodes_dispatch_attempt_not_null" NOT NULL,
+    dispatch_attempt integer DEFAULT 0 NOT NULL,
     dispatch_lease_until timestamp with time zone,
-    updated_at timestamp with time zone CONSTRAINT "agent_rollout_nodes_updated_at_not_null" NOT NULL,
+    updated_at timestamp with time zone NOT NULL,
     CONSTRAINT agent_rollout_nodes_batch_check CHECK ((batch >= 0)),
     CONSTRAINT agent_rollout_nodes_dispatch_attempt_check CHECK ((dispatch_attempt >= 0)),
     CONSTRAINT agent_rollout_nodes_failure_code_check CHECK ((length(failure_code) <= 128)),
@@ -268,25 +270,27 @@ CREATE TABLE public.agent_rollout_nodes (
 COMMENT ON TABLE public.agent_rollout_nodes IS 'Per-node rollout projection; each upgrade reuses the reconciled single-node operation via operation_id.';
 
 CREATE TABLE public.agent_rollouts (
-    id uuid CONSTRAINT "agent_rollouts_id_not_null" NOT NULL,
-    workspace_id uuid CONSTRAINT "agent_rollouts_workspace_id_not_null" NOT NULL,
-    target_version text CONSTRAINT "agent_rollouts_target_version_not_null" NOT NULL,
-    state text DEFAULT 'queued'::text CONSTRAINT "agent_rollouts_state_not_null" NOT NULL,
-    batch_size integer CONSTRAINT "agent_rollouts_batch_size_not_null" NOT NULL,
-    stop_on_failure boolean DEFAULT true CONSTRAINT "agent_rollouts_stop_on_failure_not_null" NOT NULL,
-    reason text CONSTRAINT "agent_rollouts_reason_not_null" NOT NULL,
-    request_hash bytea CONSTRAINT "agent_rollouts_request_hash_not_null" NOT NULL,
-    created_by uuid CONSTRAINT "agent_rollouts_created_by_not_null" NOT NULL,
-    actor_session_id uuid CONSTRAINT "agent_rollouts_actor_session_id_not_null" NOT NULL,
-    current_batch integer DEFAULT 0 CONSTRAINT "agent_rollouts_current_batch_not_null" NOT NULL,
-    pause_code text DEFAULT ''::text CONSTRAINT "agent_rollouts_pause_code_not_null" NOT NULL,
-    exclusions jsonb DEFAULT '[]'::jsonb CONSTRAINT "agent_rollouts_exclusions_not_null" NOT NULL,
-    idempotency_key text CONSTRAINT "agent_rollouts_idempotency_key_not_null" NOT NULL,
-    created_at timestamp with time zone CONSTRAINT "agent_rollouts_created_at_not_null" NOT NULL,
-    updated_at timestamp with time zone CONSTRAINT "agent_rollouts_updated_at_not_null" NOT NULL,
+    id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    target_version text NOT NULL,
+    state text DEFAULT 'queued'::text NOT NULL,
+    batch_size integer NOT NULL,
+    stop_on_failure boolean DEFAULT true NOT NULL,
+    reason text NOT NULL,
+    request_hash bytea NOT NULL,
+    created_by uuid NOT NULL,
+    actor_session_id uuid NOT NULL,
+    current_batch integer DEFAULT 0 NOT NULL,
+    pause_code text DEFAULT ''::text NOT NULL,
+    exclusions jsonb DEFAULT '[]'::jsonb NOT NULL,
+    idempotency_key text NOT NULL,
+    created_at timestamp with time zone NOT NULL,
+    updated_at timestamp with time zone NOT NULL,
+    historical_exclusions jsonb DEFAULT '[]'::jsonb NOT NULL,
     CONSTRAINT agent_rollouts_batch_size_check CHECK (((batch_size >= 1) AND (batch_size <= 20))),
     CONSTRAINT agent_rollouts_current_batch_check CHECK ((current_batch >= 0)),
     CONSTRAINT agent_rollouts_exclusions_check CHECK (((jsonb_typeof(exclusions) = 'array'::text) AND (jsonb_array_length(exclusions) <= 500))),
+    CONSTRAINT agent_rollouts_historical_exclusions_check CHECK (((jsonb_typeof(historical_exclusions) = 'array'::text) AND (jsonb_array_length(historical_exclusions) <= 500))),
     CONSTRAINT agent_rollouts_idempotency_key_check CHECK (((length(idempotency_key) >= 1) AND (length(idempotency_key) <= 128))),
     CONSTRAINT agent_rollouts_pause_code_check CHECK ((length(pause_code) <= 128)),
     CONSTRAINT agent_rollouts_reason_check CHECK (((length(reason) >= 1) AND (length(reason) <= 512))),
@@ -297,18 +301,18 @@ CREATE TABLE public.agent_rollouts (
 COMMENT ON TABLE public.agent_rollouts IS 'Durable canary and rolling agent upgrade orchestration; state survives Controller restart and browser closure.';
 
 CREATE TABLE public.agent_upgrade_operations (
-    operation_id uuid CONSTRAINT "agent_upgrade_operations_operation_id_not_null" NOT NULL,
-    workspace_id uuid CONSTRAINT "agent_upgrade_operations_workspace_id_not_null" NOT NULL,
-    node_id uuid CONSTRAINT "agent_upgrade_operations_node_id_not_null" NOT NULL,
-    target_version text CONSTRAINT "agent_upgrade_operations_target_version_not_null" NOT NULL,
-    package_sha256 bytea CONSTRAINT "agent_upgrade_operations_package_sha256_not_null" NOT NULL,
-    architecture text CONSTRAINT "agent_upgrade_operations_architecture_not_null" NOT NULL,
-    from_version text DEFAULT ''::text CONSTRAINT "agent_upgrade_operations_from_version_not_null" NOT NULL,
-    state text CONSTRAINT "agent_upgrade_operations_state_not_null" NOT NULL,
+    operation_id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    node_id uuid NOT NULL,
+    target_version text NOT NULL,
+    package_sha256 bytea NOT NULL,
+    architecture text NOT NULL,
+    from_version text DEFAULT ''::text NOT NULL,
+    state text NOT NULL,
     scheduled_at timestamp with time zone,
     completed_at timestamp with time zone,
-    created_at timestamp with time zone CONSTRAINT "agent_upgrade_operations_created_at_not_null" NOT NULL,
-    updated_at timestamp with time zone CONSTRAINT "agent_upgrade_operations_updated_at_not_null" NOT NULL,
+    created_at timestamp with time zone NOT NULL,
+    updated_at timestamp with time zone NOT NULL,
     CONSTRAINT agent_upgrade_operations_architecture_check CHECK ((architecture = ANY (ARRAY['amd64'::text, 'arm64'::text]))),
     CONSTRAINT agent_upgrade_operations_package_sha256_check CHECK ((octet_length(package_sha256) = 32)),
     CONSTRAINT agent_upgrade_operations_state_check CHECK ((state = ANY (ARRAY['queued'::text, 'accepted'::text, 'running'::text, 'succeeded'::text, 'failed'::text, 'rolled_back'::text, 'unknown'::text])))
@@ -317,22 +321,22 @@ CREATE TABLE public.agent_upgrade_operations (
 COMMENT ON TABLE public.agent_upgrade_operations IS 'Per-operation projection for reconciled single-node agent upgrades; mirrors the operations lifecycle.';
 
 CREATE TABLE public.artifact_operations (
-    id uuid CONSTRAINT "artifact_operations_id_not_null" NOT NULL,
-    workspace_id uuid CONSTRAINT "artifact_operations_workspace_id_not_null" NOT NULL,
-    node_id uuid CONSTRAINT "artifact_operations_node_id_not_null" NOT NULL,
-    certificate_id uuid CONSTRAINT "artifact_operations_certificate_id_not_null" NOT NULL,
-    operation_id uuid CONSTRAINT "artifact_operations_operation_id_not_null" NOT NULL,
-    purpose text CONSTRAINT "artifact_operations_purpose_not_null" NOT NULL,
-    state text CONSTRAINT "artifact_operations_state_not_null" NOT NULL,
+    id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    node_id uuid NOT NULL,
+    certificate_id uuid NOT NULL,
+    operation_id uuid NOT NULL,
+    purpose text NOT NULL,
+    state text NOT NULL,
     content_sha256 bytea,
     content_size bigint,
-    token_sha256 bytea CONSTRAINT "artifact_operations_token_sha256_not_null" NOT NULL,
-    expires_at timestamp with time zone CONSTRAINT "artifact_operations_expires_at_not_null" NOT NULL,
+    token_sha256 bytea NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
     lease_until timestamp with time zone,
     consumed_at timestamp with time zone,
-    created_at timestamp with time zone CONSTRAINT "artifact_operations_created_at_not_null" NOT NULL,
-    updated_at timestamp with time zone CONSTRAINT "artifact_operations_updated_at_not_null" NOT NULL,
-    certificate_version bigint CONSTRAINT "artifact_operations_certificate_version_not_null" NOT NULL,
+    created_at timestamp with time zone NOT NULL,
+    updated_at timestamp with time zone NOT NULL,
+    certificate_version bigint NOT NULL,
     active_grant_id uuid,
     active_grant_subject text,
     active_grant_expires_at timestamp with time zone,
@@ -342,7 +346,7 @@ CREATE TABLE public.artifact_operations (
     consume_actor_id uuid,
     consume_session_id uuid,
     consume_request_id text,
-    requester_identity_id uuid CONSTRAINT "artifact_operations_requester_identity_id_not_null" NOT NULL,
+    requester_identity_id uuid NOT NULL,
     CONSTRAINT artifact_operations_certificate_version_check CHECK ((certificate_version > 0)),
     CONSTRAINT artifact_operations_check CHECK ((((state = 'ready'::text) AND (content_sha256 IS NOT NULL) AND (content_size IS NOT NULL)) OR (state <> 'ready'::text))),
     CONSTRAINT artifact_operations_consume_check CHECK ((((state = 'consuming'::text) AND (consume_grant IS NOT NULL) AND ((octet_length(consume_grant) >= 1) AND (octet_length(consume_grant) <= 4096)) AND (consume_sha256 IS NOT NULL) AND (octet_length(consume_sha256) = 32) AND (consume_size > 0) AND (consume_actor_id IS NOT NULL) AND (consume_session_id IS NOT NULL) AND (consume_request_id IS NOT NULL) AND ((length(consume_request_id) >= 1) AND (length(consume_request_id) <= 128))) OR (state <> 'consuming'::text))),
@@ -357,38 +361,38 @@ CREATE TABLE public.artifact_operations (
 COMMENT ON COLUMN public.artifact_operations.certificate_version IS 'Certificate version bound into the Controller-signed ArtifactGrantV1 and local artifact evidence.';
 
 CREATE TABLE public.audit_checkpoints (
-    id uuid CONSTRAINT "audit_checkpoints_id_not_null" NOT NULL,
-    workspace_id uuid CONSTRAINT "audit_checkpoints_workspace_id_not_null" NOT NULL,
-    through_event_id uuid CONSTRAINT "audit_checkpoints_through_event_id_not_null" NOT NULL,
-    through_event_hash bytea CONSTRAINT "audit_checkpoints_through_event_hash_not_null" NOT NULL,
-    signature bytea CONSTRAINT "audit_checkpoints_signature_not_null" NOT NULL,
-    created_at timestamp with time zone CONSTRAINT "audit_checkpoints_created_at_not_null" NOT NULL,
+    id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    through_event_id uuid NOT NULL,
+    through_event_hash bytea NOT NULL,
+    signature bytea NOT NULL,
+    created_at timestamp with time zone NOT NULL,
     CONSTRAINT audit_checkpoints_signature_check CHECK ((octet_length(signature) = 32)),
     CONSTRAINT audit_checkpoints_through_event_hash_check CHECK ((octet_length(through_event_hash) = 32))
 );
 
 CREATE TABLE public.audit_events (
-    id uuid CONSTRAINT "audit_events_id_not_null" NOT NULL,
-    workspace_id uuid CONSTRAINT "audit_events_workspace_id_not_null" NOT NULL,
-    occurred_at timestamp with time zone CONSTRAINT "audit_events_occurred_at_not_null" NOT NULL,
-    actor_type text CONSTRAINT "audit_events_actor_type_not_null" NOT NULL,
-    actor_id text CONSTRAINT "audit_events_actor_id_not_null" NOT NULL,
-    action text CONSTRAINT "audit_events_action_not_null" NOT NULL,
-    resource_type text CONSTRAINT "audit_events_resource_type_not_null" NOT NULL,
+    id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    occurred_at timestamp with time zone NOT NULL,
+    actor_type text NOT NULL,
+    actor_id text NOT NULL,
+    action text NOT NULL,
+    resource_type text NOT NULL,
     resource_id uuid,
-    request_id text CONSTRAINT "audit_events_request_id_not_null" NOT NULL,
+    request_id text NOT NULL,
     trace_id text,
-    result text CONSTRAINT "audit_events_result_not_null" NOT NULL,
+    result text NOT NULL,
     reason text,
     previous_event_hash bytea,
-    event_hash bytea CONSTRAINT "audit_events_event_hash_not_null" NOT NULL,
+    event_hash bytea NOT NULL,
     source_session_id uuid,
     node_id uuid,
     command_id uuid,
     before_summary jsonb,
     after_summary jsonb,
     error_type text,
-    auth_version smallint DEFAULT 0 CONSTRAINT "audit_events_auth_version_not_null" NOT NULL,
+    auth_version smallint DEFAULT 0 NOT NULL,
     event_key_id text,
     event_mac bytea,
     details_compacted_at timestamp with time zone,
@@ -411,33 +415,36 @@ COMMENT ON COLUMN public.audit_events.event_key_id IS 'Identifier of the Control
 COMMENT ON COLUMN public.audit_events.event_mac IS 'HMAC-SHA256 over the domain-separated event_hash using the Controller audit-event key.';
 
 CREATE TABLE public.auth_sessions (
-    id uuid CONSTRAINT "auth_sessions_id_not_null" NOT NULL,
-    identity_id uuid CONSTRAINT "auth_sessions_identity_id_not_null" NOT NULL,
-    expires_at timestamp with time zone CONSTRAINT "auth_sessions_expires_at_not_null" NOT NULL,
+    id uuid NOT NULL,
+    identity_id uuid NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
     revoked_at timestamp with time zone,
-    break_glass boolean DEFAULT false CONSTRAINT "auth_sessions_break_glass_not_null" NOT NULL,
-    created_at timestamp with time zone CONSTRAINT "auth_sessions_created_at_not_null" NOT NULL,
-    CONSTRAINT auth_sessions_check CHECK ((expires_at > created_at))
+    break_glass boolean DEFAULT false NOT NULL,
+    created_at timestamp with time zone NOT NULL,
+    CONSTRAINT auth_sessions_check CHECK ((expires_at > created_at)),
+    CONSTRAINT auth_sessions_retired_break_glass_check CHECK (((NOT break_glass) OR (revoked_at IS NOT NULL)))
 );
 
 CREATE TABLE public.break_glass_uses (
-    credential_fingerprint bytea CONSTRAINT "break_glass_uses_credential_fingerprint_not_null" NOT NULL,
-    identity_id uuid CONSTRAINT "break_glass_uses_identity_id_not_null" NOT NULL,
-    used_at timestamp with time zone CONSTRAINT "break_glass_uses_used_at_not_null" NOT NULL,
-    source_session_id uuid CONSTRAINT "break_glass_uses_source_session_id_not_null" NOT NULL,
-    rotation_required boolean DEFAULT true CONSTRAINT "break_glass_uses_rotation_required_not_null" NOT NULL,
+    credential_fingerprint bytea NOT NULL,
+    identity_id uuid NOT NULL,
+    used_at timestamp with time zone NOT NULL,
+    source_session_id uuid NOT NULL,
+    rotation_required boolean DEFAULT true NOT NULL,
     CONSTRAINT break_glass_uses_credential_fingerprint_check CHECK ((octet_length(credential_fingerprint) = 32))
 );
 
+COMMENT ON TABLE public.break_glass_uses IS 'Historical emergency access evidence; not consulted for authentication.';
+
 CREATE TABLE public.certificates (
-    id uuid CONSTRAINT "certificates_id_not_null" NOT NULL,
-    workspace_id uuid CONSTRAINT "certificates_workspace_id_not_null" NOT NULL,
-    node_id uuid CONSTRAINT "certificates_node_id_not_null" NOT NULL,
-    operation_id uuid CONSTRAINT "certificates_operation_id_not_null" NOT NULL,
-    common_name text CONSTRAINT "certificates_common_name_not_null" NOT NULL,
-    dns_names jsonb DEFAULT '[]'::jsonb CONSTRAINT "certificates_dns_names_not_null" NOT NULL,
-    key_bits integer CONSTRAINT "certificates_key_bits_not_null" NOT NULL,
-    state text CONSTRAINT "certificates_state_not_null" NOT NULL,
+    id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    node_id uuid NOT NULL,
+    operation_id uuid NOT NULL,
+    common_name text NOT NULL,
+    dns_names jsonb DEFAULT '[]'::jsonb NOT NULL,
+    key_bits integer NOT NULL,
+    state text NOT NULL,
     csr_der bytea,
     public_key_sha256 bytea,
     certificate_chain_pem bytea,
@@ -447,10 +454,10 @@ CREATE TABLE public.certificates (
     revoked_at timestamp with time zone,
     revocation_reason text,
     issue_actor_identity_id uuid,
-    created_at timestamp with time zone CONSTRAINT "certificates_created_at_not_null" NOT NULL,
-    updated_at timestamp with time zone CONSTRAINT "certificates_updated_at_not_null" NOT NULL,
-    version bigint DEFAULT 1 CONSTRAINT "certificates_version_not_null" NOT NULL,
-    csr_receipt_legacy boolean DEFAULT false CONSTRAINT "certificates_csr_receipt_legacy_not_null" NOT NULL,
+    created_at timestamp with time zone NOT NULL,
+    updated_at timestamp with time zone NOT NULL,
+    version bigint DEFAULT 1 NOT NULL,
+    csr_receipt_legacy boolean DEFAULT false NOT NULL,
     csr_receipt_verified_at timestamp with time zone,
     csr_receipt_sha256 bytea,
     csr_privd_attestation_key_id text,
@@ -471,13 +478,13 @@ CREATE TABLE public.certificates (
 );
 
 CREATE TABLE public.command_attempts (
-    id uuid CONSTRAINT "command_attempts_id_not_null" NOT NULL,
-    command_id uuid CONSTRAINT "command_attempts_command_id_not_null" NOT NULL,
-    outbox_event_id uuid CONSTRAINT "command_attempts_outbox_event_id_not_null" NOT NULL,
-    worker_id uuid CONSTRAINT "command_attempts_worker_id_not_null" NOT NULL,
-    attempt_number integer CONSTRAINT "command_attempts_attempt_number_not_null" NOT NULL,
-    state text CONSTRAINT "command_attempts_state_not_null" NOT NULL,
-    started_at timestamp with time zone CONSTRAINT "command_attempts_started_at_not_null" NOT NULL,
+    id uuid NOT NULL,
+    command_id uuid NOT NULL,
+    outbox_event_id uuid NOT NULL,
+    worker_id uuid NOT NULL,
+    attempt_number integer NOT NULL,
+    state text NOT NULL,
+    started_at timestamp with time zone NOT NULL,
     finished_at timestamp with time zone,
     error_code text,
     CONSTRAINT command_attempts_attempt_number_check CHECK ((attempt_number > 0)),
@@ -488,20 +495,20 @@ CREATE TABLE public.command_attempts (
 COMMENT ON TABLE public.command_attempts IS 'Immutable dispatch-attempt history; sending attempts become unknown when their lease expires.';
 
 CREATE TABLE public.commands (
-    id uuid CONSTRAINT "commands_id_not_null" NOT NULL,
-    operation_id uuid CONSTRAINT "commands_operation_id_not_null" NOT NULL,
-    workspace_id uuid CONSTRAINT "commands_workspace_id_not_null" NOT NULL,
-    node_id uuid CONSTRAINT "commands_node_id_not_null" NOT NULL,
-    state text CONSTRAINT "commands_state_not_null" NOT NULL,
-    payload_type text CONSTRAINT "commands_payload_type_not_null" NOT NULL,
-    envelope bytea CONSTRAINT "commands_envelope_not_null" NOT NULL,
-    idempotency_key text CONSTRAINT "commands_idempotency_key_not_null" NOT NULL,
-    expected_version bigint CONSTRAINT "commands_expected_version_not_null" NOT NULL,
-    sequence bigint DEFAULT 1 CONSTRAINT "commands_sequence_not_null" NOT NULL,
-    traceparent text CONSTRAINT "commands_traceparent_not_null" NOT NULL,
-    expires_at timestamp with time zone CONSTRAINT "commands_expires_at_not_null" NOT NULL,
-    created_at timestamp with time zone CONSTRAINT "commands_created_at_not_null" NOT NULL,
-    updated_at timestamp with time zone CONSTRAINT "commands_updated_at_not_null" NOT NULL,
+    id uuid NOT NULL,
+    operation_id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    node_id uuid NOT NULL,
+    state text NOT NULL,
+    payload_type text NOT NULL,
+    envelope bytea NOT NULL,
+    idempotency_key text NOT NULL,
+    expected_version bigint NOT NULL,
+    sequence bigint DEFAULT 1 NOT NULL,
+    traceparent text NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    created_at timestamp with time zone NOT NULL,
+    updated_at timestamp with time zone NOT NULL,
     resource_type text,
     resource_key text,
     details_compacted_at timestamp with time zone,
@@ -512,6 +519,7 @@ CREATE TABLE public.commands (
     CONSTRAINT commands_idempotency_key_check CHECK (((length(idempotency_key) >= 1) AND (length(idempotency_key) <= 128))),
     CONSTRAINT commands_payload_type_check CHECK ((payload_type = ANY (ARRAY['synthetic_noop'::text, 'synthetic_echo'::text, 'session_disconnect'::text, 'session_terminate'::text, 'ip_ban_remove'::text, 'service_reload'::text, 'user_create'::text, 'user_disable'::text, 'user_enable'::text, 'user_password_rotate'::text, 'group_apply'::text, 'config_plan'::text, 'config_apply'::text, 'certificate_csr'::text, 'certificate_p12'::text, 'certificate_revoke'::text, 'agent_upgrade'::text]))),
     CONSTRAINT commands_resource_identity CHECK ((((resource_type IS NULL) = (resource_key IS NULL)) AND ((resource_type IS NULL) OR (resource_type = ANY (ARRAY['user'::text, 'group'::text]))))),
+    CONSTRAINT commands_retired_synthetic_check CHECK (((payload_type <> ALL (ARRAY['synthetic_noop'::text, 'synthetic_echo'::text])) OR (state = ANY (ARRAY['succeeded'::text, 'failed'::text, 'rejected'::text, 'expired'::text, 'rolled_back'::text, 'superseded'::text])))),
     CONSTRAINT commands_sequence_check CHECK ((sequence > 0)),
     CONSTRAINT commands_state_check CHECK ((state = ANY (ARRAY['queued'::text, 'dispatched'::text, 'accepted'::text, 'running'::text, 'succeeded'::text, 'failed'::text, 'rejected'::text, 'unknown'::text, 'expired'::text, 'rolled_back'::text, 'superseded'::text]))),
     CONSTRAINT commands_traceparent_check CHECK ((traceparent ~ '^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$'::text))
@@ -524,18 +532,18 @@ COMMENT ON COLUMN public.commands.details_compacted_at IS 'Expired terminal deta
 COMMENT ON CONSTRAINT commands_payload_type_check ON public.commands IS 'Only typed command payloads are dispatchable; raw shell, file, occtl, and systemctl operations are forbidden.';
 
 CREATE TABLE public.config_apply_operations (
-    operation_id uuid CONSTRAINT "config_apply_operations_operation_id_not_null" NOT NULL,
-    workspace_id uuid CONSTRAINT "config_apply_operations_workspace_id_not_null" NOT NULL,
-    node_id uuid CONSTRAINT "config_apply_operations_node_id_not_null" NOT NULL,
-    plan_id uuid CONSTRAINT "config_apply_operations_plan_id_not_null" NOT NULL,
-    expected_revision bigint CONSTRAINT "config_apply_operations_expected_revision_not_null" NOT NULL,
-    desired_revision bigint CONSTRAINT "config_apply_operations_desired_revision_not_null" NOT NULL,
-    candidate_hash bytea CONSTRAINT "config_apply_operations_candidate_hash_not_null" NOT NULL,
-    previous_hash bytea CONSTRAINT "config_apply_operations_previous_hash_not_null" NOT NULL,
-    state text CONSTRAINT "config_apply_operations_state_not_null" NOT NULL,
+    operation_id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    node_id uuid NOT NULL,
+    plan_id uuid NOT NULL,
+    expected_revision bigint NOT NULL,
+    desired_revision bigint NOT NULL,
+    candidate_hash bytea NOT NULL,
+    previous_hash bytea NOT NULL,
+    state text NOT NULL,
     failure_code text,
-    created_at timestamp with time zone CONSTRAINT "config_apply_operations_created_at_not_null" NOT NULL,
-    updated_at timestamp with time zone CONSTRAINT "config_apply_operations_updated_at_not_null" NOT NULL,
+    created_at timestamp with time zone NOT NULL,
+    updated_at timestamp with time zone NOT NULL,
     CONSTRAINT config_apply_operations_candidate_hash_check CHECK ((octet_length(candidate_hash) = 32)),
     CONSTRAINT config_apply_operations_desired_revision_check CHECK (((expected_revision >= 0) AND (desired_revision > expected_revision))),
     CONSTRAINT config_apply_operations_expected_revision_check CHECK ((expected_revision >= 0)),
@@ -547,18 +555,18 @@ CREATE TABLE public.config_apply_operations (
 COMMENT ON TABLE public.config_apply_operations IS 'Approved configuration transactions and secret-safe apply/rollback outcomes.';
 
 CREATE TABLE public.config_plans (
-    id uuid CONSTRAINT "config_plans_id_not_null" NOT NULL,
-    workspace_id uuid CONSTRAINT "config_plans_workspace_id_not_null" NOT NULL,
-    node_id uuid CONSTRAINT "config_plans_node_id_not_null" NOT NULL,
-    operation_id uuid CONSTRAINT "config_plans_operation_id_not_null" NOT NULL,
-    template_name text CONSTRAINT "config_plans_template_name_not_null" NOT NULL,
-    expected_revision bigint CONSTRAINT "config_plans_expected_revision_not_null" NOT NULL,
-    candidate_hash bytea CONSTRAINT "config_plans_candidate_hash_not_null" NOT NULL,
-    candidate_redacted text CONSTRAINT "config_plans_candidate_redacted_not_null" NOT NULL,
-    warnings jsonb DEFAULT '[]'::jsonb CONSTRAINT "config_plans_warnings_not_null" NOT NULL,
-    expires_at timestamp with time zone CONSTRAINT "config_plans_expires_at_not_null" NOT NULL,
+    id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    node_id uuid NOT NULL,
+    operation_id uuid NOT NULL,
+    template_name text NOT NULL,
+    expected_revision bigint NOT NULL,
+    candidate_hash bytea NOT NULL,
+    candidate_redacted text NOT NULL,
+    warnings jsonb DEFAULT '[]'::jsonb NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
     created_by uuid,
-    created_at timestamp with time zone CONSTRAINT "config_plans_created_at_not_null" NOT NULL,
+    created_at timestamp with time zone NOT NULL,
     CONSTRAINT config_plans_candidate_hash_check CHECK ((octet_length(candidate_hash) = 32)),
     CONSTRAINT config_plans_candidate_redacted_check CHECK (((octet_length(candidate_redacted) >= 1) AND (octet_length(candidate_redacted) <= 262144))),
     CONSTRAINT config_plans_expected_revision_check CHECK ((expected_revision >= 0)),
@@ -571,24 +579,24 @@ COMMENT ON TABLE public.config_plans IS 'Immutable, redacted, side-effect-free c
 COMMENT ON COLUMN public.config_plans.candidate_redacted IS 'Rendered candidate with every SecretRef represented by a non-secret placeholder.';
 
 CREATE TABLE public.connection_owner_fencing (
-    node_id bytea CONSTRAINT "connection_owner_fencing_node_id_not_null" NOT NULL,
-    connection_id bytea CONSTRAINT "connection_owner_fencing_connection_id_not_null" NOT NULL,
-    session_epoch bigint CONSTRAINT "connection_owner_fencing_session_epoch_not_null" NOT NULL,
-    active boolean DEFAULT true CONSTRAINT "connection_owner_fencing_active_not_null" NOT NULL,
-    updated_at timestamp with time zone DEFAULT now() CONSTRAINT "connection_owner_fencing_updated_at_not_null" NOT NULL,
+    node_id bytea NOT NULL,
+    connection_id bytea NOT NULL,
+    session_epoch bigint NOT NULL,
+    active boolean DEFAULT true NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT connection_owner_fencing_connection_id_check CHECK ((octet_length(connection_id) = 16)),
     CONSTRAINT connection_owner_fencing_node_id_check CHECK ((octet_length(node_id) = 16)),
     CONSTRAINT connection_owner_fencing_session_epoch_check CHECK ((session_epoch >= 1))
 );
 
 CREATE TABLE public.desired_groups (
-    node_id uuid CONSTRAINT "desired_groups_node_id_not_null" NOT NULL,
-    group_name text CONSTRAINT "desired_groups_group_name_not_null" NOT NULL,
-    members text[] CONSTRAINT "desired_groups_members_not_null" NOT NULL,
-    version bigint CONSTRAINT "desired_groups_version_not_null" NOT NULL,
-    revision bigint CONSTRAINT "desired_groups_revision_not_null" NOT NULL,
-    created_at timestamp with time zone CONSTRAINT "desired_groups_created_at_not_null" NOT NULL,
-    updated_at timestamp with time zone CONSTRAINT "desired_groups_updated_at_not_null" NOT NULL,
+    node_id uuid NOT NULL,
+    group_name text NOT NULL,
+    members text[] NOT NULL,
+    version bigint NOT NULL,
+    revision bigint NOT NULL,
+    created_at timestamp with time zone NOT NULL,
+    updated_at timestamp with time zone NOT NULL,
     CONSTRAINT desired_groups_group_name_check CHECK ((group_name ~ '^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$'::text)),
     CONSTRAINT desired_groups_members_check CHECK ((cardinality(members) <= 4096)),
     CONSTRAINT desired_groups_revision_check CHECK ((revision > 0)),
@@ -596,15 +604,15 @@ CREATE TABLE public.desired_groups (
 );
 
 CREATE TABLE public.desired_user_policies (
-    node_id uuid CONSTRAINT "desired_user_policies_node_id_not_null" NOT NULL,
-    username text CONSTRAINT "desired_user_policies_username_not_null" NOT NULL,
-    quota_period text CONSTRAINT "desired_user_policies_quota_period_not_null" NOT NULL,
-    quota_direction text CONSTRAINT "desired_user_policies_quota_direction_not_null" NOT NULL,
-    quota_bytes bigint CONSTRAINT "desired_user_policies_quota_bytes_not_null" NOT NULL,
+    node_id uuid NOT NULL,
+    username text NOT NULL,
+    quota_period text NOT NULL,
+    quota_direction text NOT NULL,
+    quota_bytes bigint NOT NULL,
     expires_at timestamp with time zone,
-    version bigint CONSTRAINT "desired_user_policies_version_not_null" NOT NULL,
-    created_at timestamp with time zone CONSTRAINT "desired_user_policies_created_at_not_null" NOT NULL,
-    updated_at timestamp with time zone CONSTRAINT "desired_user_policies_updated_at_not_null" NOT NULL,
+    version bigint NOT NULL,
+    created_at timestamp with time zone NOT NULL,
+    updated_at timestamp with time zone NOT NULL,
     CONSTRAINT desired_user_policies_check CHECK (((quota_period = 'none'::text) = (quota_bytes = 0))),
     CONSTRAINT desired_user_policies_quota_bytes_check CHECK (((quota_bytes >= 0) AND (quota_bytes <= '9007199254740991'::bigint))),
     CONSTRAINT desired_user_policies_quota_direction_check CHECK ((quota_direction = ANY (ARRAY['rx'::text, 'tx'::text, 'rxtx'::text]))),
@@ -616,13 +624,13 @@ CREATE TABLE public.desired_user_policies (
 COMMENT ON COLUMN public.desired_user_policies.quota_bytes IS 'Integer bytes. Monthly periods reset at 00:00:00 UTC on the first day of each calendar month.';
 
 CREATE TABLE public.desired_users (
-    node_id uuid CONSTRAINT "desired_users_node_id_not_null" NOT NULL,
-    username text CONSTRAINT "desired_users_username_not_null" NOT NULL,
-    enabled boolean CONSTRAINT "desired_users_enabled_not_null" NOT NULL,
-    version bigint CONSTRAINT "desired_users_version_not_null" NOT NULL,
-    revision bigint CONSTRAINT "desired_users_revision_not_null" NOT NULL,
-    created_at timestamp with time zone CONSTRAINT "desired_users_created_at_not_null" NOT NULL,
-    updated_at timestamp with time zone CONSTRAINT "desired_users_updated_at_not_null" NOT NULL,
+    node_id uuid NOT NULL,
+    username text NOT NULL,
+    enabled boolean NOT NULL,
+    version bigint NOT NULL,
+    revision bigint NOT NULL,
+    created_at timestamp with time zone NOT NULL,
+    updated_at timestamp with time zone NOT NULL,
     CONSTRAINT desired_users_revision_check CHECK ((revision > 0)),
     CONSTRAINT desired_users_username_check CHECK ((username ~ '^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$'::text)),
     CONSTRAINT desired_users_version_check CHECK ((version > 0))
@@ -631,75 +639,75 @@ CREATE TABLE public.desired_users (
 COMMENT ON TABLE public.desired_users IS 'Node-scoped desired user state. Password material is never stored here.';
 
 CREATE TABLE public.identities (
-    id uuid CONSTRAINT "identities_id_not_null" NOT NULL,
-    issuer text CONSTRAINT "identities_issuer_not_null" NOT NULL,
-    subject text CONSTRAINT "identities_subject_not_null" NOT NULL,
+    id uuid NOT NULL,
+    issuer text NOT NULL,
+    subject text NOT NULL,
     email text,
     display_name text,
     disabled_at timestamp with time zone,
-    created_at timestamp with time zone CONSTRAINT "identities_created_at_not_null" NOT NULL,
-    updated_at timestamp with time zone CONSTRAINT "identities_updated_at_not_null" NOT NULL
+    created_at timestamp with time zone NOT NULL,
+    updated_at timestamp with time zone NOT NULL
 );
 
 CREATE TABLE public.local_auth_attempts (
-    username text CONSTRAINT "local_auth_attempts_username_not_null" NOT NULL,
-    failures integer DEFAULT 0 CONSTRAINT "local_auth_attempts_failures_not_null" NOT NULL,
-    window_until timestamp with time zone CONSTRAINT "local_auth_attempts_window_until_not_null" NOT NULL,
-    blocked_until timestamp with time zone DEFAULT '-infinity'::timestamp with time zone CONSTRAINT "local_auth_attempts_blocked_until_not_null" NOT NULL,
+    username text NOT NULL,
+    failures integer DEFAULT 0 NOT NULL,
+    window_until timestamp with time zone NOT NULL,
+    blocked_until timestamp with time zone DEFAULT '-infinity'::timestamp with time zone NOT NULL,
     lease_id uuid,
-    lease_until timestamp with time zone DEFAULT '-infinity'::timestamp with time zone CONSTRAINT "local_auth_attempts_lease_until_not_null" NOT NULL,
-    expires_at timestamp with time zone CONSTRAINT "local_auth_attempts_expires_at_not_null" NOT NULL,
+    lease_until timestamp with time zone DEFAULT '-infinity'::timestamp with time zone NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
     CONSTRAINT local_auth_attempts_failures_check CHECK (((failures >= 0) AND (failures <= 14))),
     CONSTRAINT local_auth_attempts_username_check CHECK (((octet_length(username) >= 1) AND (octet_length(username) <= 128) AND (((username COLLATE "C") ~ '^[a-z0-9][a-z0-9._-]*$'::text) OR ((username COLLATE "C") ~ '^password-change:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'::text))))
 );
 
 CREATE TABLE public.local_auth_bootstrap (
-    singleton boolean DEFAULT true CONSTRAINT "local_auth_bootstrap_singleton_not_null" NOT NULL,
-    identity_id uuid CONSTRAINT "local_auth_bootstrap_identity_id_not_null" NOT NULL,
-    workspace_id uuid CONSTRAINT "local_auth_bootstrap_workspace_id_not_null" NOT NULL,
-    created_at timestamp with time zone CONSTRAINT "local_auth_bootstrap_created_at_not_null" NOT NULL,
+    singleton boolean DEFAULT true NOT NULL,
+    identity_id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    created_at timestamp with time zone NOT NULL,
     CONSTRAINT local_auth_bootstrap_singleton_check CHECK (singleton)
 );
 
-COMMENT ON TABLE public.local_auth_bootstrap IS 'One-shot Local initialization marker and fixed RBAC management workspace. Never cleared by password changes or disable.';
+COMMENT ON TABLE public.local_auth_bootstrap IS 'Sole local administrator and management workspace binding. Never cleared by password changes.';
 
 CREATE TABLE public.local_credentials (
-    identity_id uuid CONSTRAINT "local_credentials_identity_id_not_null" NOT NULL,
-    username text CONSTRAINT "local_credentials_username_not_null" NOT NULL,
-    password_hash text CONSTRAINT "local_credentials_password_hash_not_null" NOT NULL,
-    created_at timestamp with time zone CONSTRAINT "local_credentials_created_at_not_null" NOT NULL,
-    updated_at timestamp with time zone CONSTRAINT "local_credentials_updated_at_not_null" NOT NULL,
-    password_changed_at timestamp with time zone CONSTRAINT "local_credentials_password_changed_at_not_null" NOT NULL,
+    identity_id uuid NOT NULL,
+    username text NOT NULL,
+    password_hash text NOT NULL,
+    created_at timestamp with time zone NOT NULL,
+    updated_at timestamp with time zone NOT NULL,
+    password_changed_at timestamp with time zone NOT NULL,
     CONSTRAINT local_credentials_password_hash_check CHECK (((octet_length(password_hash) >= 1) AND (octet_length(password_hash) <= 512))),
     CONSTRAINT local_credentials_username_check CHECK (((octet_length(username) >= 1) AND (octet_length(username) <= 128) AND ((username COLLATE "C") ~ '^[a-z0-9][a-z0-9._-]*$'::text)))
 );
 
 CREATE TABLE public.local_slice_jobs (
-    operation_id uuid CONSTRAINT "local_slice_jobs_operation_id_not_null" NOT NULL,
-    command_envelope bytea CONSTRAINT "local_slice_jobs_command_envelope_not_null" NOT NULL,
-    traceparent text CONSTRAINT "local_slice_jobs_traceparent_not_null" NOT NULL,
-    attempts integer DEFAULT 0 CONSTRAINT "local_slice_jobs_attempts_not_null" NOT NULL,
-    available_at timestamp with time zone CONSTRAINT "local_slice_jobs_available_at_not_null" NOT NULL,
-    expires_at timestamp with time zone CONSTRAINT "local_slice_jobs_expires_at_not_null" NOT NULL,
+    operation_id uuid NOT NULL,
+    command_envelope bytea NOT NULL,
+    traceparent text NOT NULL,
+    attempts integer DEFAULT 0 NOT NULL,
+    available_at timestamp with time zone NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
     dispatched_at timestamp with time zone,
     last_error text,
-    created_at timestamp with time zone CONSTRAINT "local_slice_jobs_created_at_not_null" NOT NULL,
+    created_at timestamp with time zone NOT NULL,
     CONSTRAINT local_slice_jobs_attempts_check CHECK ((attempts >= 0)),
     CONSTRAINT local_slice_jobs_command_envelope_check CHECK (((octet_length(command_envelope) >= 1) AND (octet_length(command_envelope) <= 1048576))),
     CONSTRAINT local_slice_jobs_traceparent_check CHECK ((traceparent ~ '^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$'::text))
 );
 
-COMMENT ON TABLE public.local_slice_jobs IS 'Development-only I03 simulator dispatch queue; it has no remote side effects.';
+COMMENT ON TABLE public.local_slice_jobs IS 'Historical simulator envelopes and dispatch metadata. No longer used for dispatch.';
 
 CREATE TABLE public.node_agent_upgrade_results (
-    operation_id uuid CONSTRAINT "node_agent_upgrade_results_operation_id_not_null" NOT NULL,
-    node_id uuid CONSTRAINT "node_agent_upgrade_results_node_id_not_null" NOT NULL,
-    state text CONSTRAINT "node_agent_upgrade_results_state_not_null" NOT NULL,
-    target_version text CONSTRAINT "node_agent_upgrade_results_target_version_not_null" NOT NULL,
-    detail text DEFAULT ''::text CONSTRAINT "node_agent_upgrade_results_detail_not_null" NOT NULL,
-    completed_at timestamp with time zone CONSTRAINT "node_agent_upgrade_results_completed_at_not_null" NOT NULL,
-    reported_at timestamp with time zone CONSTRAINT "node_agent_upgrade_results_reported_at_not_null" NOT NULL,
-    privileged_result_proof bytea CONSTRAINT "node_agent_upgrade_results_privileged_result_proof_not_null" NOT NULL,
+    operation_id uuid NOT NULL,
+    node_id uuid NOT NULL,
+    state text NOT NULL,
+    target_version text NOT NULL,
+    detail text DEFAULT ''::text NOT NULL,
+    completed_at timestamp with time zone NOT NULL,
+    reported_at timestamp with time zone NOT NULL,
+    privileged_result_proof bytea NOT NULL,
     CONSTRAINT node_agent_upgrade_results_detail_check CHECK ((length(detail) <= 160)),
     CONSTRAINT node_agent_upgrade_results_privileged_result_proof_check CHECK (((octet_length(privileged_result_proof) >= 1) AND (octet_length(privileged_result_proof) <= 65536))),
     CONSTRAINT node_agent_upgrade_results_state_check CHECK ((state = ANY (ARRAY['succeeded'::text, 'failed'::text, 'rolled_back'::text])))
@@ -708,17 +716,17 @@ CREATE TABLE public.node_agent_upgrade_results (
 COMMENT ON TABLE public.node_agent_upgrade_results IS 'Durable local upgrader outcomes reported read-only through agent telemetry; first report per operation wins.';
 
 CREATE TABLE public.node_bootstrap_tokens (
-    id uuid CONSTRAINT "node_bootstrap_tokens_id_not_null" NOT NULL,
-    workspace_id uuid CONSTRAINT "node_bootstrap_tokens_workspace_id_not_null" NOT NULL,
-    token_hash bytea CONSTRAINT "node_bootstrap_tokens_token_hash_not_null" NOT NULL,
-    expected_environment text CONSTRAINT "node_bootstrap_tokens_expected_environment_not_null" NOT NULL,
+    id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    token_hash bytea NOT NULL,
+    expected_environment text NOT NULL,
     expected_node_name text,
-    expires_at timestamp with time zone CONSTRAINT "node_bootstrap_tokens_expires_at_not_null" NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
     bound_endpoint_id bytea,
     consumed_node_id uuid,
     consumed_at timestamp with time zone,
-    created_by text CONSTRAINT "node_bootstrap_tokens_created_by_not_null" NOT NULL,
-    created_at timestamp with time zone CONSTRAINT "node_bootstrap_tokens_created_at_not_null" NOT NULL,
+    created_by text NOT NULL,
+    created_at timestamp with time zone NOT NULL,
     expected_endpoint_id bytea,
     CONSTRAINT node_bootstrap_tokens_bound_endpoint_id_check CHECK (((bound_endpoint_id IS NULL) OR (octet_length(bound_endpoint_id) = 32))),
     CONSTRAINT node_bootstrap_tokens_check CHECK ((expires_at > created_at)),
@@ -734,31 +742,31 @@ CREATE TABLE public.node_bootstrap_tokens (
 COMMENT ON COLUMN public.node_bootstrap_tokens.token_hash IS 'SHA-256 digest only; plaintext node bootstrap tokens must never be persisted.';
 
 CREATE TABLE public.node_capabilities (
-    node_id uuid CONSTRAINT "node_capabilities_node_id_not_null" NOT NULL,
-    capability text CONSTRAINT "node_capabilities_capability_not_null" NOT NULL,
-    approved boolean DEFAULT false CONSTRAINT "node_capabilities_approved_not_null" NOT NULL,
+    node_id uuid NOT NULL,
+    capability text NOT NULL,
+    approved boolean DEFAULT false NOT NULL,
     CONSTRAINT node_capabilities_capability_check CHECK (((length(capability) >= 1) AND (length(capability) <= 128)))
 );
 
 CREATE TABLE public.node_command_leases (
-    node_id uuid CONSTRAINT "node_command_leases_node_id_not_null" NOT NULL,
-    command_id uuid CONSTRAINT "node_command_leases_command_id_not_null" NOT NULL,
-    lease_token uuid CONSTRAINT "node_command_leases_lease_token_not_null" NOT NULL,
-    worker_id uuid CONSTRAINT "node_command_leases_worker_id_not_null" NOT NULL,
-    leased_until timestamp with time zone CONSTRAINT "node_command_leases_leased_until_not_null" NOT NULL,
-    created_at timestamp with time zone CONSTRAINT "node_command_leases_created_at_not_null" NOT NULL
+    node_id uuid NOT NULL,
+    command_id uuid NOT NULL,
+    lease_token uuid NOT NULL,
+    worker_id uuid NOT NULL,
+    leased_until timestamp with time zone NOT NULL,
+    created_at timestamp with time zone NOT NULL
 );
 
 CREATE TABLE public.node_config_state (
-    node_id uuid CONSTRAINT "node_config_state_node_id_not_null" NOT NULL,
-    revision bigint DEFAULT 0 CONSTRAINT "node_config_state_revision_not_null" NOT NULL,
+    node_id uuid NOT NULL,
+    revision bigint DEFAULT 0 NOT NULL,
     candidate_hash bytea,
-    redacted_config text DEFAULT ''::text CONSTRAINT "node_config_state_redacted_config_not_null" NOT NULL,
-    updated_at timestamp with time zone CONSTRAINT "node_config_state_updated_at_not_null" NOT NULL,
-    automation_locked boolean DEFAULT false CONSTRAINT "node_config_state_automation_locked_not_null" NOT NULL,
+    redacted_config text DEFAULT ''::text NOT NULL,
+    updated_at timestamp with time zone NOT NULL,
+    automation_locked boolean DEFAULT false NOT NULL,
     automation_lock_reason text,
     last_apply_operation_id uuid,
-    desired_revision bigint DEFAULT 0 CONSTRAINT "node_config_state_desired_revision_not_null" NOT NULL,
+    desired_revision bigint DEFAULT 0 NOT NULL,
     CONSTRAINT node_config_state_automation_lock_reason_check CHECK (((automation_lock_reason IS NULL) OR ((length(automation_lock_reason) >= 1) AND (length(automation_lock_reason) <= 128)))),
     CONSTRAINT node_config_state_candidate_hash_check CHECK (((candidate_hash IS NULL) OR (octet_length(candidate_hash) = 32))),
     CONSTRAINT node_config_state_check CHECK ((desired_revision >= revision)),
@@ -769,10 +777,10 @@ CREATE TABLE public.node_config_state (
 COMMENT ON COLUMN public.node_config_state.desired_revision IS 'Highest Controller-issued configuration effect revision, independent of the last applied revision.';
 
 CREATE TABLE public.node_endpoint_keys (
-    node_id uuid CONSTRAINT "node_endpoint_keys_node_id_not_null" NOT NULL,
-    endpoint_id bytea CONSTRAINT "node_endpoint_keys_endpoint_id_not_null" NOT NULL,
-    state text CONSTRAINT "node_endpoint_keys_state_not_null" NOT NULL,
-    bound_at timestamp with time zone CONSTRAINT "node_endpoint_keys_bound_at_not_null" NOT NULL,
+    node_id uuid NOT NULL,
+    endpoint_id bytea NOT NULL,
+    state text NOT NULL,
+    bound_at timestamp with time zone NOT NULL,
     revoked_at timestamp with time zone,
     CONSTRAINT node_endpoint_keys_check CHECK (((state = 'revoked'::text) = (revoked_at IS NOT NULL))),
     CONSTRAINT node_endpoint_keys_endpoint_id_check CHECK ((octet_length(endpoint_id) = 32)),
@@ -780,33 +788,33 @@ CREATE TABLE public.node_endpoint_keys (
 );
 
 CREATE TABLE public.node_ip_bans (
-    node_id uuid CONSTRAINT "node_ip_bans_node_id_not_null" NOT NULL,
-    ip inet CONSTRAINT "node_ip_bans_ip_not_null" NOT NULL,
+    node_id uuid NOT NULL,
+    ip inet NOT NULL,
     seconds_remaining bigint,
-    observed_at timestamp with time zone CONSTRAINT "node_ip_bans_observed_at_not_null" NOT NULL,
+    observed_at timestamp with time zone NOT NULL,
     CONSTRAINT node_ip_bans_seconds_remaining_check CHECK (((seconds_remaining IS NULL) OR (seconds_remaining >= 0)))
 );
 
 COMMENT ON TABLE public.node_ip_bans IS 'Current typed Ocserv ban observations; addresses must not be used as metric labels.';
 
 CREATE TABLE public.node_observed_snapshots (
-    node_id uuid CONSTRAINT "node_observed_snapshots_node_id_not_null" NOT NULL,
-    observed_at timestamp with time zone CONSTRAINT "node_observed_snapshots_observed_at_not_null" NOT NULL,
-    received_at timestamp with time zone DEFAULT now() CONSTRAINT "node_observed_snapshots_received_at_not_null" NOT NULL,
-    boot_id text CONSTRAINT "node_observed_snapshots_boot_id_not_null" NOT NULL,
-    agent_instance_id uuid CONSTRAINT "node_observed_snapshots_agent_instance_id_not_null" NOT NULL,
-    agent_version text CONSTRAINT "node_observed_snapshots_agent_version_not_null" NOT NULL,
-    ocserv_version text CONSTRAINT "node_observed_snapshots_ocserv_version_not_null" NOT NULL,
-    os_release text CONSTRAINT "node_observed_snapshots_os_release_not_null" NOT NULL,
-    ocserv jsonb CONSTRAINT "node_observed_snapshots_ocserv_not_null" NOT NULL,
-    system jsonb CONSTRAINT "node_observed_snapshots_system_not_null" NOT NULL,
-    path jsonb CONSTRAINT "node_observed_snapshots_path_not_null" NOT NULL,
-    last_heartbeat_at timestamp with time zone CONSTRAINT "node_observed_snapshots_last_heartbeat_at_not_null" NOT NULL,
-    dropped_security bigint DEFAULT 0 CONSTRAINT "node_observed_snapshots_dropped_security_not_null" NOT NULL,
-    dropped_health bigint DEFAULT 0 CONSTRAINT "node_observed_snapshots_dropped_health_not_null" NOT NULL,
-    dropped_aggregate bigint DEFAULT 0 CONSTRAINT "node_observed_snapshots_dropped_aggregate_not_null" NOT NULL,
-    dropped_raw bigint DEFAULT 0 CONSTRAINT "node_observed_snapshots_dropped_raw_not_null" NOT NULL,
-    architecture text DEFAULT ''::text CONSTRAINT "node_observed_snapshots_architecture_not_null" NOT NULL,
+    node_id uuid NOT NULL,
+    observed_at timestamp with time zone NOT NULL,
+    received_at timestamp with time zone DEFAULT now() NOT NULL,
+    boot_id text NOT NULL,
+    agent_instance_id uuid NOT NULL,
+    agent_version text NOT NULL,
+    ocserv_version text NOT NULL,
+    os_release text NOT NULL,
+    ocserv jsonb NOT NULL,
+    system jsonb NOT NULL,
+    path jsonb NOT NULL,
+    last_heartbeat_at timestamp with time zone NOT NULL,
+    dropped_security bigint DEFAULT 0 NOT NULL,
+    dropped_health bigint DEFAULT 0 NOT NULL,
+    dropped_aggregate bigint DEFAULT 0 NOT NULL,
+    dropped_raw bigint DEFAULT 0 NOT NULL,
+    architecture text DEFAULT ''::text NOT NULL,
     CONSTRAINT node_observed_snapshots_agent_version_check CHECK (((length(agent_version) >= 1) AND (length(agent_version) <= 128))),
     CONSTRAINT node_observed_snapshots_boot_id_check CHECK (((length(boot_id) >= 1) AND (length(boot_id) <= 128))),
     CONSTRAINT node_observed_snapshots_dropped_aggregate_check CHECK ((dropped_aggregate >= 0)),
@@ -821,14 +829,14 @@ CREATE TABLE public.node_observed_snapshots (
 );
 
 CREATE TABLE public.node_privd_attestation_keys (
-    node_id uuid CONSTRAINT "node_privd_attestation_keys_node_id_not_null" NOT NULL,
-    key_id text CONSTRAINT "node_privd_attestation_keys_key_id_not_null" NOT NULL,
-    algorithm text CONSTRAINT "node_privd_attestation_keys_algorithm_not_null" NOT NULL,
-    public_key bytea CONSTRAINT "node_privd_attestation_keys_public_key_not_null" NOT NULL,
-    state text CONSTRAINT "node_privd_attestation_keys_state_not_null" NOT NULL,
-    created_at timestamp with time zone CONSTRAINT "node_privd_attestation_keys_created_at_not_null" NOT NULL,
-    approved_at timestamp with time zone CONSTRAINT "node_privd_attestation_keys_approved_at_not_null" NOT NULL,
-    activated_at timestamp with time zone CONSTRAINT "node_privd_attestation_keys_activated_at_not_null" NOT NULL,
+    node_id uuid NOT NULL,
+    key_id text NOT NULL,
+    algorithm text NOT NULL,
+    public_key bytea NOT NULL,
+    state text NOT NULL,
+    created_at timestamp with time zone NOT NULL,
+    approved_at timestamp with time zone NOT NULL,
+    activated_at timestamp with time zone NOT NULL,
     valid_until timestamp with time zone,
     revoked_at timestamp with time zone,
     predecessor_key_id text,
@@ -846,12 +854,12 @@ CREATE TABLE public.node_privd_attestation_keys (
 COMMENT ON TABLE public.node_privd_attestation_keys IS 'Root-authenticated per-node privd Ed25519 trust anchors with bounded rotation overlap.';
 
 CREATE TABLE public.node_sealing_keys (
-    node_id uuid CONSTRAINT "node_sealing_keys_node_id_not_null" NOT NULL,
-    purpose smallint CONSTRAINT "node_sealing_keys_purpose_not_null" NOT NULL,
-    version smallint CONSTRAINT "node_sealing_keys_version_not_null" NOT NULL,
-    key_id text CONSTRAINT "node_sealing_keys_key_id_not_null" NOT NULL,
-    public_key_sha256 bytea CONSTRAINT "node_sealing_keys_public_key_sha256_not_null" NOT NULL,
-    created_at timestamp with time zone CONSTRAINT "node_sealing_keys_created_at_not_null" NOT NULL,
+    node_id uuid NOT NULL,
+    purpose smallint NOT NULL,
+    version smallint NOT NULL,
+    key_id text NOT NULL,
+    public_key_sha256 bytea NOT NULL,
+    created_at timestamp with time zone NOT NULL,
     CONSTRAINT node_sealing_keys_key_id_check CHECK ((key_id ~ '^[A-Za-z0-9_.-]{1,128}$'::text)),
     CONSTRAINT node_sealing_keys_public_key_sha256_check CHECK ((octet_length(public_key_sha256) = 32)),
     CONSTRAINT node_sealing_keys_purpose_check CHECK ((purpose = ANY (ARRAY[1, 2]))),
@@ -859,15 +867,16 @@ CREATE TABLE public.node_sealing_keys (
 );
 
 CREATE TABLE public.node_sessions (
-    node_id uuid CONSTRAINT "node_sessions_node_id_not_null" NOT NULL,
-    session_id text CONSTRAINT "node_sessions_session_id_not_null" NOT NULL,
-    username text CONSTRAINT "node_sessions_username_not_null" NOT NULL,
-    client_ip inet CONSTRAINT "node_sessions_client_ip_not_null" NOT NULL,
-    connected_at timestamp with time zone CONSTRAINT "node_sessions_connected_at_not_null" NOT NULL,
-    bytes_in bigint CONSTRAINT "node_sessions_bytes_in_not_null" NOT NULL,
-    bytes_out bigint CONSTRAINT "node_sessions_bytes_out_not_null" NOT NULL,
-    observed_at timestamp with time zone CONSTRAINT "node_sessions_observed_at_not_null" NOT NULL,
+    node_id uuid NOT NULL,
+    session_id text NOT NULL,
+    username text NOT NULL,
+    client_ip inet NOT NULL,
+    connected_at timestamp with time zone NOT NULL,
+    bytes_in bigint,
+    bytes_out bigint,
+    observed_at timestamp with time zone NOT NULL,
     vpn_ip inet,
+    start_estimated boolean,
     CONSTRAINT node_sessions_bytes_in_check CHECK ((bytes_in >= 0)),
     CONSTRAINT node_sessions_bytes_out_check CHECK ((bytes_out >= 0)),
     CONSTRAINT node_sessions_session_id_check CHECK (((length(session_id) >= 1) AND (length(session_id) <= 256))),
@@ -877,21 +886,21 @@ CREATE TABLE public.node_sessions (
 COMMENT ON TABLE public.node_sessions IS 'High-cardinality session, username, and client IP data; these fields must never become Prometheus labels.';
 
 CREATE TABLE public.node_trust_convergence (
-    node_id uuid CONSTRAINT "node_trust_convergence_node_id_not_null" NOT NULL,
-    endpoint_id bytea CONSTRAINT "node_trust_convergence_endpoint_id_not_null" NOT NULL,
-    desired_state text CONSTRAINT "node_trust_convergence_desired_state_not_null" NOT NULL,
-    revision bigint CONSTRAINT "node_trust_convergence_revision_not_null" NOT NULL,
-    reason text CONSTRAINT "node_trust_convergence_reason_not_null" NOT NULL,
-    update_applied boolean DEFAULT false CONSTRAINT "node_trust_convergence_update_applied_not_null" NOT NULL,
-    close_required boolean CONSTRAINT "node_trust_convergence_close_required_not_null" NOT NULL,
-    close_applied boolean DEFAULT false CONSTRAINT "node_trust_convergence_close_applied_not_null" NOT NULL,
-    available_at timestamp with time zone CONSTRAINT "node_trust_convergence_available_at_not_null" NOT NULL,
+    node_id uuid NOT NULL,
+    endpoint_id bytea NOT NULL,
+    desired_state text NOT NULL,
+    revision bigint NOT NULL,
+    reason text NOT NULL,
+    update_applied boolean DEFAULT false NOT NULL,
+    close_required boolean NOT NULL,
+    close_applied boolean DEFAULT false NOT NULL,
+    available_at timestamp with time zone NOT NULL,
     locked_by uuid,
     locked_until timestamp with time zone,
-    attempts integer DEFAULT 0 CONSTRAINT "node_trust_convergence_attempts_not_null" NOT NULL,
+    attempts integer DEFAULT 0 NOT NULL,
     last_error text,
-    created_at timestamp with time zone CONSTRAINT "node_trust_convergence_created_at_not_null" NOT NULL,
-    updated_at timestamp with time zone CONSTRAINT "node_trust_convergence_updated_at_not_null" NOT NULL,
+    created_at timestamp with time zone NOT NULL,
+    updated_at timestamp with time zone NOT NULL,
     CONSTRAINT node_trust_convergence_attempts_check CHECK ((attempts >= 0)),
     CONSTRAINT node_trust_convergence_check CHECK (((locked_by IS NULL) = (locked_until IS NULL))),
     CONSTRAINT node_trust_convergence_check1 CHECK (((NOT close_applied) OR close_required)),
@@ -905,16 +914,16 @@ CREATE TABLE public.node_trust_convergence (
 COMMENT ON TABLE public.node_trust_convergence IS 'Durable Controller-to-transport trust convergence; node trust changes and retry work commit atomically.';
 
 CREATE TABLE public.nodes (
-    id uuid CONSTRAINT "nodes_id_not_null" NOT NULL,
-    workspace_id uuid CONSTRAINT "nodes_workspace_id_not_null" NOT NULL,
-    name text CONSTRAINT "nodes_name_not_null" NOT NULL,
-    status text CONSTRAINT "nodes_status_not_null" NOT NULL,
-    version bigint DEFAULT 1 CONSTRAINT "nodes_version_not_null" NOT NULL,
-    created_at timestamp with time zone CONSTRAINT "nodes_created_at_not_null" NOT NULL,
-    updated_at timestamp with time zone CONSTRAINT "nodes_updated_at_not_null" NOT NULL,
-    labels jsonb DEFAULT '{}'::jsonb CONSTRAINT "nodes_labels_not_null" NOT NULL,
+    id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    name text NOT NULL,
+    status text NOT NULL,
+    version bigint DEFAULT 1 NOT NULL,
+    created_at timestamp with time zone NOT NULL,
+    updated_at timestamp with time zone NOT NULL,
+    labels jsonb DEFAULT '{}'::jsonb NOT NULL,
     policy text,
-    authorization_revision bigint DEFAULT 1 CONSTRAINT "nodes_authorization_revision_not_null" NOT NULL,
+    authorization_revision bigint DEFAULT 1 NOT NULL,
     CONSTRAINT nodes_authorization_revision_check CHECK ((authorization_revision > 0)),
     CONSTRAINT nodes_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'active'::text, 'revoked'::text, 'offline'::text]))),
     CONSTRAINT nodes_version_check CHECK ((version > 0))
@@ -923,24 +932,26 @@ CREATE TABLE public.nodes (
 COMMENT ON COLUMN public.nodes.authorization_revision IS 'Monotonic authority epoch changed only by trust or capability authorization transitions.';
 
 CREATE TABLE public.observed_groups (
-    node_id uuid CONSTRAINT "observed_groups_node_id_not_null" NOT NULL,
-    group_name text CONSTRAINT "observed_groups_group_name_not_null" NOT NULL,
-    members text[] CONSTRAINT "observed_groups_members_not_null" NOT NULL,
-    revision bigint CONSTRAINT "observed_groups_revision_not_null" NOT NULL,
-    observed_at timestamp with time zone CONSTRAINT "observed_groups_observed_at_not_null" NOT NULL,
+    node_id uuid NOT NULL,
+    group_name text NOT NULL,
+    members text[] NOT NULL,
+    revision bigint NOT NULL,
+    observed_at timestamp with time zone NOT NULL,
     CONSTRAINT observed_groups_group_name_check CHECK ((group_name ~ '^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$'::text)),
     CONSTRAINT observed_groups_members_check CHECK ((cardinality(members) <= 4096)),
     CONSTRAINT observed_groups_revision_check CHECK ((revision >= 0))
 );
 
 CREATE TABLE public.observed_user_usage (
-    node_id uuid CONSTRAINT "observed_user_usage_node_id_not_null" NOT NULL,
-    username text CONSTRAINT "observed_user_usage_username_not_null" NOT NULL,
-    period text CONSTRAINT "observed_user_usage_period_not_null" NOT NULL,
-    period_start timestamp with time zone CONSTRAINT "observed_user_usage_period_start_not_null" NOT NULL,
-    rx_bytes bigint DEFAULT 0 CONSTRAINT "observed_user_usage_rx_bytes_not_null" NOT NULL,
-    tx_bytes bigint DEFAULT 0 CONSTRAINT "observed_user_usage_tx_bytes_not_null" NOT NULL,
-    observed_at timestamp with time zone CONSTRAINT "observed_user_usage_observed_at_not_null" NOT NULL,
+    node_id uuid NOT NULL,
+    username text NOT NULL,
+    period text NOT NULL,
+    period_start timestamp with time zone NOT NULL,
+    rx_bytes bigint DEFAULT 0 NOT NULL,
+    tx_bytes bigint DEFAULT 0 NOT NULL,
+    observed_at timestamp with time zone NOT NULL,
+    rx_observed_at timestamp with time zone,
+    tx_observed_at timestamp with time zone,
     CONSTRAINT observed_user_usage_period_check CHECK ((period = ANY (ARRAY['monthly'::text, 'lifetime'::text]))),
     CONSTRAINT observed_user_usage_rx_bytes_check CHECK ((rx_bytes >= 0)),
     CONSTRAINT observed_user_usage_tx_bytes_check CHECK ((tx_bytes >= 0)),
@@ -948,11 +959,11 @@ CREATE TABLE public.observed_user_usage (
 );
 
 CREATE TABLE public.observed_users (
-    node_id uuid CONSTRAINT "observed_users_node_id_not_null" NOT NULL,
-    username text CONSTRAINT "observed_users_username_not_null" NOT NULL,
-    enabled boolean CONSTRAINT "observed_users_enabled_not_null" NOT NULL,
-    revision bigint CONSTRAINT "observed_users_revision_not_null" NOT NULL,
-    observed_at timestamp with time zone CONSTRAINT "observed_users_observed_at_not_null" NOT NULL,
+    node_id uuid NOT NULL,
+    username text NOT NULL,
+    enabled boolean NOT NULL,
+    revision bigint NOT NULL,
+    observed_at timestamp with time zone NOT NULL,
     CONSTRAINT observed_users_revision_check CHECK ((revision >= 0)),
     CONSTRAINT observed_users_username_check CHECK ((username ~ '^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$'::text))
 );
@@ -960,11 +971,11 @@ CREATE TABLE public.observed_users (
 COMMENT ON TABLE public.observed_users IS 'Agent-reported user state without password hashes or password material.';
 
 CREATE TABLE public.operation_events (
-    sequence bigint CONSTRAINT "operation_events_sequence_not_null" NOT NULL,
-    id uuid CONSTRAINT "operation_events_id_not_null" NOT NULL,
-    operation_id uuid CONSTRAINT "operation_events_operation_id_not_null" NOT NULL,
-    state text CONSTRAINT "operation_events_state_not_null" NOT NULL,
-    occurred_at timestamp with time zone CONSTRAINT "operation_events_occurred_at_not_null" NOT NULL,
+    sequence bigint NOT NULL,
+    id uuid NOT NULL,
+    operation_id uuid NOT NULL,
+    state text NOT NULL,
+    occurred_at timestamp with time zone NOT NULL,
     CONSTRAINT operation_events_state_check CHECK ((state = ANY (ARRAY['queued'::text, 'dispatched'::text, 'accepted'::text, 'running'::text, 'succeeded'::text, 'failed'::text, 'unknown'::text, 'expired'::text, 'rolled_back'::text, 'superseded'::text])))
 );
 
@@ -978,16 +989,16 @@ ALTER TABLE public.operation_events ALTER COLUMN sequence ADD GENERATED ALWAYS A
 );
 
 CREATE TABLE public.operations (
-    id uuid CONSTRAINT "operations_id_not_null" NOT NULL,
-    workspace_id uuid CONSTRAINT "operations_workspace_id_not_null" NOT NULL,
+    id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
     node_id uuid,
     command_id uuid,
-    state text CONSTRAINT "operations_state_not_null" NOT NULL,
-    version bigint DEFAULT 1 CONSTRAINT "operations_version_not_null" NOT NULL,
-    request_id text CONSTRAINT "operations_request_id_not_null" NOT NULL,
+    state text NOT NULL,
+    version bigint DEFAULT 1 NOT NULL,
+    request_id text NOT NULL,
     trace_id text,
-    created_at timestamp with time zone CONSTRAINT "operations_created_at_not_null" NOT NULL,
-    updated_at timestamp with time zone CONSTRAINT "operations_updated_at_not_null" NOT NULL,
+    created_at timestamp with time zone NOT NULL,
+    updated_at timestamp with time zone NOT NULL,
     idempotency_key text,
     request_hash bytea,
     expires_at timestamp with time zone,
@@ -999,17 +1010,17 @@ CREATE TABLE public.operations (
 );
 
 CREATE TABLE public.outbox_events (
-    id uuid CONSTRAINT "outbox_events_id_not_null" NOT NULL,
-    command_id uuid CONSTRAINT "outbox_events_command_id_not_null" NOT NULL,
-    event_type text CONSTRAINT "outbox_events_event_type_not_null" NOT NULL,
-    payload bytea CONSTRAINT "outbox_events_payload_not_null" NOT NULL,
-    available_at timestamp with time zone CONSTRAINT "outbox_events_available_at_not_null" NOT NULL,
+    id uuid NOT NULL,
+    command_id uuid NOT NULL,
+    event_type text NOT NULL,
+    payload bytea NOT NULL,
+    available_at timestamp with time zone NOT NULL,
     locked_by uuid,
     locked_until timestamp with time zone,
     published_at timestamp with time zone,
-    attempts integer DEFAULT 0 CONSTRAINT "outbox_events_attempts_not_null" NOT NULL,
+    attempts integer DEFAULT 0 NOT NULL,
     last_error text,
-    created_at timestamp with time zone CONSTRAINT "outbox_events_created_at_not_null" NOT NULL,
+    created_at timestamp with time zone NOT NULL,
     receipt_recovery_attempt_limit integer,
     CONSTRAINT outbox_events_attempts_check CHECK ((attempts >= 0)),
     CONSTRAINT outbox_events_check CHECK (((locked_by IS NULL) = (locked_until IS NULL))),
@@ -1022,15 +1033,15 @@ CREATE TABLE public.outbox_events (
 COMMENT ON TABLE public.outbox_events IS 'Transactional outbox; delivery correctness never depends on LISTEN/NOTIFY.';
 
 CREATE TABLE public.secret_provider_refs (
-    id uuid CONSTRAINT "secret_provider_refs_id_not_null" NOT NULL,
-    workspace_id uuid CONSTRAINT "secret_provider_refs_workspace_id_not_null" NOT NULL,
-    provider text CONSTRAINT "secret_provider_refs_provider_not_null" NOT NULL,
-    key_path text CONSTRAINT "secret_provider_refs_key_path_not_null" NOT NULL,
-    version text CONSTRAINT "secret_provider_refs_version_not_null" NOT NULL,
-    state text CONSTRAINT "secret_provider_refs_state_not_null" NOT NULL,
+    id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    provider text NOT NULL,
+    key_path text NOT NULL,
+    version text NOT NULL,
+    state text NOT NULL,
     rotated_at timestamp with time zone,
-    created_at timestamp with time zone CONSTRAINT "secret_provider_refs_created_at_not_null" NOT NULL,
-    updated_at timestamp with time zone CONSTRAINT "secret_provider_refs_updated_at_not_null" NOT NULL,
+    created_at timestamp with time zone NOT NULL,
+    updated_at timestamp with time zone NOT NULL,
     CONSTRAINT secret_provider_refs_key_path_check CHECK (((length(key_path) >= 1) AND (length(key_path) <= 512) AND (key_path !~ '(^|/)\.\.(/|$)'::text))),
     CONSTRAINT secret_provider_refs_provider_check CHECK ((provider ~ '^[A-Za-z0-9._-]{1,64}$'::text)),
     CONSTRAINT secret_provider_refs_state_check CHECK ((state = ANY (ARRAY['active'::text, 'rotating'::text, 'disabled'::text, 'unavailable'::text]))),
@@ -1040,13 +1051,13 @@ CREATE TABLE public.secret_provider_refs (
 COMMENT ON TABLE public.secret_provider_refs IS 'Opaque external secret references only; secret values are never stored in PostgreSQL.';
 
 CREATE TABLE public.security_alerts (
-    id uuid CONSTRAINT "security_alerts_id_not_null" NOT NULL,
+    id uuid NOT NULL,
     workspace_id uuid,
-    severity text CONSTRAINT "security_alerts_severity_not_null" NOT NULL,
-    kind text CONSTRAINT "security_alerts_kind_not_null" NOT NULL,
+    severity text NOT NULL,
+    kind text NOT NULL,
     source_session_id uuid,
     acknowledged_at timestamp with time zone,
-    created_at timestamp with time zone CONSTRAINT "security_alerts_created_at_not_null" NOT NULL,
+    created_at timestamp with time zone NOT NULL,
     node_id uuid,
     resource_type text,
     resource_id uuid,
@@ -1056,22 +1067,28 @@ CREATE TABLE public.security_alerts (
 );
 
 CREATE TABLE public.telemetry_ingest_batches (
-    batch_id uuid CONSTRAINT "telemetry_ingest_batches_batch_id_not_null" NOT NULL,
-    node_id uuid CONSTRAINT "telemetry_ingest_batches_node_id_not_null" NOT NULL,
-    sequence bigint CONSTRAINT "telemetry_ingest_batches_sequence_not_null" NOT NULL,
-    kind text CONSTRAINT "telemetry_ingest_batches_kind_not_null" NOT NULL,
-    observed_at timestamp with time zone CONSTRAINT "telemetry_ingest_batches_observed_at_not_null" NOT NULL,
-    received_at timestamp with time zone DEFAULT now() CONSTRAINT "telemetry_ingest_batches_received_at_not_null" NOT NULL,
-    payload_bytes integer CONSTRAINT "telemetry_ingest_batches_payload_bytes_not_null" NOT NULL,
+    batch_id uuid NOT NULL,
+    node_id uuid NOT NULL,
+    sequence bigint NOT NULL,
+    kind text NOT NULL,
+    observed_at timestamp with time zone NOT NULL,
+    received_at timestamp with time zone DEFAULT now() NOT NULL,
+    payload_bytes integer NOT NULL,
     CONSTRAINT telemetry_ingest_batches_kind_check CHECK ((kind = ANY (ARRAY['security'::text, 'current_health'::text, 'aggregate'::text, 'raw_history'::text]))),
     CONSTRAINT telemetry_ingest_batches_payload_bytes_check CHECK (((payload_bytes >= 0) AND (payload_bytes <= 524288))),
     CONSTRAINT telemetry_ingest_batches_sequence_check CHECK ((sequence >= 0))
 );
 
 CREATE TABLE public.telemetry_partition_retirements (
-    partition_name text PRIMARY KEY
-        CHECK (partition_name ~ '^telemetry_samples_[1-9][0-9]{3}(0[1-9]|1[0-2])$'),
-    relation_oid regclass NOT NULL UNIQUE
+    partition_name text NOT NULL,
+    relation_oid regclass NOT NULL,
+    CONSTRAINT telemetry_partition_retirements_partition_name_check CHECK ((partition_name ~ '^telemetry_samples_[1-9][0-9]{3}(0[1-9]|1[0-2])$'::text))
+);
+
+CREATE TABLE public.telemetry_rollup_queue (
+    bucket_at timestamp with time zone NOT NULL,
+    node_id uuid NOT NULL,
+    metric text NOT NULL
 );
 
 CREATE TABLE public.telemetry_rollups_1h (
@@ -1085,30 +1102,24 @@ CREATE TABLE public.telemetry_rollups_1h (
     CONSTRAINT telemetry_rollups_5m_sample_count_check CHECK ((sample_count > 0))
 );
 
+-- The 1h table also uses these names, so PostgreSQL would suffix generated names here.
 CREATE TABLE public.telemetry_rollups_5m (
-    node_id uuid CONSTRAINT "telemetry_rollups_5m_node_id_not_null" NOT NULL,
-    metric text CONSTRAINT "telemetry_rollups_5m_metric_not_null" NOT NULL,
-    bucket_at timestamp with time zone CONSTRAINT "telemetry_rollups_5m_bucket_at_not_null" NOT NULL,
-    sample_count bigint CONSTRAINT "telemetry_rollups_5m_sample_count_not_null" NOT NULL,
-    min_value double precision CONSTRAINT "telemetry_rollups_5m_min_value_not_null" NOT NULL,
-    max_value double precision CONSTRAINT "telemetry_rollups_5m_max_value_not_null" NOT NULL,
-    avg_value double precision CONSTRAINT "telemetry_rollups_5m_avg_value_not_null" NOT NULL,
+    node_id uuid CONSTRAINT telemetry_rollups_5m_node_id_not_null NOT NULL,
+    metric text CONSTRAINT telemetry_rollups_5m_metric_not_null NOT NULL,
+    bucket_at timestamp with time zone CONSTRAINT telemetry_rollups_5m_bucket_at_not_null NOT NULL,
+    sample_count bigint CONSTRAINT telemetry_rollups_5m_sample_count_not_null NOT NULL,
+    min_value double precision CONSTRAINT telemetry_rollups_5m_min_value_not_null NOT NULL,
+    max_value double precision CONSTRAINT telemetry_rollups_5m_max_value_not_null NOT NULL,
+    avg_value double precision CONSTRAINT telemetry_rollups_5m_avg_value_not_null NOT NULL,
     CONSTRAINT telemetry_rollups_5m_sample_count_check CHECK ((sample_count > 0))
 );
 
-CREATE TABLE public.telemetry_rollup_queue (
-    bucket_at timestamp with time zone NOT NULL,
-    node_id uuid NOT NULL,
-    metric text NOT NULL,
-    PRIMARY KEY (bucket_at, node_id, metric)
-);
-
 CREATE TABLE public.telemetry_samples (
-    node_id uuid CONSTRAINT "telemetry_samples_node_id_not_null" NOT NULL,
-    batch_id uuid CONSTRAINT "telemetry_samples_batch_id_not_null" NOT NULL,
-    sampled_at timestamp with time zone CONSTRAINT "telemetry_samples_sampled_at_not_null" NOT NULL,
-    metric text CONSTRAINT "telemetry_samples_metric_not_null" NOT NULL,
-    value double precision CONSTRAINT "telemetry_samples_value_not_null" NOT NULL,
+    node_id uuid NOT NULL,
+    batch_id uuid NOT NULL,
+    sampled_at timestamp with time zone NOT NULL,
+    metric text NOT NULL,
+    value double precision NOT NULL,
     CONSTRAINT telemetry_samples_metric_check CHECK ((metric = ANY (ARRAY['cpu_usage_ratio'::text, 'memory_used_bytes'::text, 'network_rx_bytes'::text, 'network_tx_bytes'::text, 'session_count'::text, 'connection_rtt_ms'::text]))),
     CONSTRAINT telemetry_samples_value_check CHECK ((value <> ALL (ARRAY['Infinity'::double precision, '-Infinity'::double precision, 'NaN'::double precision])))
 )
@@ -1117,12 +1128,12 @@ PARTITION BY RANGE (sampled_at);
 COMMENT ON TABLE public.telemetry_samples IS 'Monthly-partitioned raw telemetry retained independently from current observed state and rollups.';
 
 CREATE TABLE public.telemetry_security_events (
-    event_id uuid CONSTRAINT "telemetry_security_events_event_id_not_null" NOT NULL,
-    node_id uuid CONSTRAINT "telemetry_security_events_node_id_not_null" NOT NULL,
-    observed_at timestamp with time zone CONSTRAINT "telemetry_security_events_observed_at_not_null" NOT NULL,
-    severity text CONSTRAINT "telemetry_security_events_severity_not_null" NOT NULL,
-    event_type text CONSTRAINT "telemetry_security_events_event_type_not_null" NOT NULL,
-    detail jsonb CONSTRAINT "telemetry_security_events_detail_not_null" NOT NULL,
+    event_id uuid NOT NULL,
+    node_id uuid NOT NULL,
+    observed_at timestamp with time zone NOT NULL,
+    severity text NOT NULL,
+    event_type text NOT NULL,
+    detail jsonb NOT NULL,
     details_compacted_at timestamp with time zone,
     CONSTRAINT security_detail_evidence CHECK (((details_compacted_at IS NULL) OR (detail = '{}'::jsonb))),
     CONSTRAINT telemetry_security_events_detail_check CHECK ((jsonb_typeof(detail) = 'object'::text)),
@@ -1131,23 +1142,23 @@ CREATE TABLE public.telemetry_security_events (
 );
 
 CREATE TABLE public.transport_event_cursor (
-    singleton boolean DEFAULT true CONSTRAINT "transport_event_cursor_singleton_not_null" NOT NULL,
-    event_id uuid CONSTRAINT "transport_event_cursor_event_id_not_null" NOT NULL,
-    valid boolean DEFAULT true CONSTRAINT "transport_event_cursor_valid_not_null" NOT NULL,
-    updated_at timestamp with time zone CONSTRAINT "transport_event_cursor_updated_at_not_null" NOT NULL,
+    singleton boolean DEFAULT true NOT NULL,
+    event_id uuid NOT NULL,
+    valid boolean DEFAULT true NOT NULL,
+    updated_at timestamp with time zone NOT NULL,
     CONSTRAINT transport_event_cursor_singleton_check CHECK (singleton)
 );
 
 COMMENT ON TABLE public.transport_event_cursor IS 'Durable cursor for both accepted and quarantined transport events.';
 
 CREATE TABLE public.transport_event_quarantine (
-    event_id uuid CONSTRAINT "transport_event_quarantine_event_id_not_null" NOT NULL,
-    node_id uuid CONSTRAINT "transport_event_quarantine_node_id_not_null" NOT NULL,
-    event_type integer CONSTRAINT "transport_event_quarantine_event_type_not_null" NOT NULL,
-    payload_sha256 bytea CONSTRAINT "transport_event_quarantine_payload_sha256_not_null" NOT NULL,
-    reason_code text CONSTRAINT "transport_event_quarantine_reason_code_not_null" NOT NULL,
-    reason_detail text CONSTRAINT "transport_event_quarantine_reason_detail_not_null" NOT NULL,
-    observed_at timestamp with time zone CONSTRAINT "transport_event_quarantine_observed_at_not_null" NOT NULL,
+    event_id uuid NOT NULL,
+    node_id uuid NOT NULL,
+    event_type integer NOT NULL,
+    payload_sha256 bytea NOT NULL,
+    reason_code text NOT NULL,
+    reason_detail text NOT NULL,
+    observed_at timestamp with time zone NOT NULL,
     CONSTRAINT transport_event_quarantine_payload_sha256_check CHECK ((octet_length(payload_sha256) = 32)),
     CONSTRAINT transport_event_quarantine_reason_code_check CHECK ((reason_code ~ '^[a-z][a-z0-9_]{0,63}$'::text)),
     CONSTRAINT transport_event_quarantine_reason_detail_check CHECK (((octet_length(reason_detail) >= 1) AND (octet_length(reason_detail) <= 256)))
@@ -1156,15 +1167,15 @@ CREATE TABLE public.transport_event_quarantine (
 COMMENT ON TABLE public.transport_event_quarantine IS 'Bounded metadata for permanently invalid transport events; raw attacker payloads are never retained.';
 
 CREATE TABLE public.transport_events (
-    event_id uuid CONSTRAINT "transport_events_event_id_not_null" NOT NULL,
-    ingest_sequence bigint CONSTRAINT "transport_events_ingest_sequence_not_null" NOT NULL,
-    node_id uuid CONSTRAINT "transport_events_node_id_not_null" NOT NULL,
-    event_type text CONSTRAINT "transport_events_event_type_not_null" NOT NULL,
-    occurred_at timestamp with time zone CONSTRAINT "transport_events_occurred_at_not_null" NOT NULL,
-    traceparent text CONSTRAINT "transport_events_traceparent_not_null" NOT NULL,
-    payload bytea CONSTRAINT "transport_events_payload_not_null" NOT NULL,
-    transport_cursor_valid boolean DEFAULT true CONSTRAINT "transport_events_transport_cursor_valid_not_null" NOT NULL,
-    received_at timestamp with time zone DEFAULT now() CONSTRAINT "transport_events_received_at_not_null" NOT NULL,
+    event_id uuid NOT NULL,
+    ingest_sequence bigint NOT NULL,
+    node_id uuid NOT NULL,
+    event_type text NOT NULL,
+    occurred_at timestamp with time zone NOT NULL,
+    traceparent text NOT NULL,
+    payload bytea NOT NULL,
+    transport_cursor_valid boolean DEFAULT true NOT NULL,
+    received_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT transport_events_event_type_check CHECK ((event_type = ANY (ARRAY['connected'::text, 'disconnected'::text, 'command_result'::text, 'heartbeat'::text, 'error'::text, 'path_changed'::text, 'telemetry'::text, 'simulation_result'::text]))),
     CONSTRAINT transport_events_payload_check CHECK ((octet_length(payload) <= 1048576)),
     CONSTRAINT transport_events_traceparent_check CHECK ((traceparent ~ '^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$'::text))
@@ -1182,15 +1193,15 @@ ALTER TABLE public.transport_events ALTER COLUMN ingest_sequence ADD GENERATED A
 );
 
 CREATE TABLE public.user_policy_enforcements (
-    node_id uuid CONSTRAINT "user_policy_enforcements_node_id_not_null" NOT NULL,
-    username text CONSTRAINT "user_policy_enforcements_username_not_null" NOT NULL,
-    policy_version bigint CONSTRAINT "user_policy_enforcements_policy_version_not_null" NOT NULL,
-    cause text CONSTRAINT "user_policy_enforcements_cause_not_null" NOT NULL,
-    period_start timestamp with time zone CONSTRAINT "user_policy_enforcements_period_start_not_null" NOT NULL,
-    source_user_version bigint CONSTRAINT "user_policy_enforcements_source_user_version_not_null" NOT NULL,
+    node_id uuid NOT NULL,
+    username text NOT NULL,
+    policy_version bigint NOT NULL,
+    cause text NOT NULL,
+    period_start timestamp with time zone NOT NULL,
+    source_user_version bigint NOT NULL,
     operation_id uuid,
     resulting_user_version bigint,
-    created_at timestamp with time zone CONSTRAINT "user_policy_enforcements_created_at_not_null" NOT NULL,
+    created_at timestamp with time zone NOT NULL,
     CONSTRAINT user_policy_enforcements_cause_check CHECK ((cause = ANY (ARRAY['quota'::text, 'expiry'::text, 'quota_reset'::text]))),
     CONSTRAINT user_policy_enforcements_check CHECK (((operation_id IS NULL) = (resulting_user_version IS NULL))),
     CONSTRAINT user_policy_enforcements_policy_version_check CHECK ((policy_version > 0)),
@@ -1199,27 +1210,30 @@ CREATE TABLE public.user_policy_enforcements (
 );
 
 CREATE TABLE public.user_policy_mutations (
-    id uuid CONSTRAINT "user_policy_mutations_id_not_null" NOT NULL,
-    workspace_id uuid CONSTRAINT "user_policy_mutations_workspace_id_not_null" NOT NULL,
-    node_id uuid CONSTRAINT "user_policy_mutations_node_id_not_null" NOT NULL,
-    username text CONSTRAINT "user_policy_mutations_username_not_null" NOT NULL,
-    idempotency_key text CONSTRAINT "user_policy_mutations_idempotency_key_not_null" NOT NULL,
-    request_hash bytea CONSTRAINT "user_policy_mutations_request_hash_not_null" NOT NULL,
-    policy_version bigint CONSTRAINT "user_policy_mutations_policy_version_not_null" NOT NULL,
-    created_at timestamp with time zone CONSTRAINT "user_policy_mutations_created_at_not_null" NOT NULL,
+    id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    node_id uuid NOT NULL,
+    username text NOT NULL,
+    idempotency_key text NOT NULL,
+    request_hash bytea NOT NULL,
+    policy_version bigint NOT NULL,
+    created_at timestamp with time zone NOT NULL,
     CONSTRAINT user_policy_mutations_idempotency_key_check CHECK (((length(idempotency_key) >= 1) AND (length(idempotency_key) <= 128))),
     CONSTRAINT user_policy_mutations_policy_version_check CHECK ((policy_version > 0)),
     CONSTRAINT user_policy_mutations_request_hash_check CHECK ((octet_length(request_hash) = 32))
 );
 
 CREATE TABLE public.user_usage_cursors (
-    node_id uuid CONSTRAINT "user_usage_cursors_node_id_not_null" NOT NULL,
-    session_id text CONSTRAINT "user_usage_cursors_session_id_not_null" NOT NULL,
-    connected_at timestamp with time zone CONSTRAINT "user_usage_cursors_connected_at_not_null" NOT NULL,
-    username text CONSTRAINT "user_usage_cursors_username_not_null" NOT NULL,
-    rx_bytes bigint CONSTRAINT "user_usage_cursors_rx_bytes_not_null" NOT NULL,
-    tx_bytes bigint CONSTRAINT "user_usage_cursors_tx_bytes_not_null" NOT NULL,
-    observed_at timestamp with time zone CONSTRAINT "user_usage_cursors_observed_at_not_null" NOT NULL,
+    node_id uuid NOT NULL,
+    session_id text NOT NULL,
+    connected_at timestamp with time zone NOT NULL,
+    username text NOT NULL,
+    rx_bytes bigint,
+    tx_bytes bigint,
+    observed_at timestamp with time zone NOT NULL,
+    generation text,
+    boot_id text,
+    agent_instance_id uuid,
     CONSTRAINT user_usage_cursors_rx_bytes_check CHECK ((rx_bytes >= 0)),
     CONSTRAINT user_usage_cursors_session_id_check CHECK (((length(session_id) >= 1) AND (length(session_id) <= 256))),
     CONSTRAINT user_usage_cursors_tx_bytes_check CHECK ((tx_bytes >= 0)),
@@ -1227,70 +1241,65 @@ CREATE TABLE public.user_usage_cursors (
 );
 
 CREATE TABLE public.vpn_network_history (
-    node_id uuid CONSTRAINT "vpn_network_history_node_id_not_null" NOT NULL,
-    event_id uuid CONSTRAINT "vpn_network_history_event_id_not_null" NOT NULL,
-    session_id text CONSTRAINT "vpn_network_history_session_id_not_null" NOT NULL,
-    username text CONSTRAINT "vpn_network_history_username_not_null" NOT NULL,
-    client_ip inet CONSTRAINT "vpn_network_history_client_ip_not_null" NOT NULL,
-    vpn_ip inet CONSTRAINT "vpn_network_history_vpn_ip_not_null" NOT NULL,
+    node_id uuid NOT NULL,
+    event_id uuid NOT NULL,
+    session_id text NOT NULL,
+    username text NOT NULL,
+    client_ip inet NOT NULL,
+    vpn_ip inet NOT NULL,
     connected_at timestamp with time zone,
-    observed_at timestamp with time zone CONSTRAINT "vpn_network_history_observed_at_not_null" NOT NULL,
+    observed_at timestamp with time zone NOT NULL,
     bytes_in bigint,
     bytes_out bigint,
-    destination_ip inet CONSTRAINT "vpn_network_history_destination_ip_not_null" NOT NULL,
+    destination_ip inet NOT NULL,
     destination_port integer,
-    protocol text CONSTRAINT "vpn_network_history_protocol_not_null" NOT NULL,
-    flow_started_at timestamp with time zone CONSTRAINT "vpn_network_history_flow_started_at_not_null" NOT NULL,
+    protocol text NOT NULL,
+    flow_started_at timestamp with time zone NOT NULL,
     CONSTRAINT vpn_network_history_bytes_in_check CHECK ((bytes_in >= 0)),
     CONSTRAINT vpn_network_history_bytes_out_check CHECK ((bytes_out >= 0)),
     CONSTRAINT vpn_network_history_destination_port_check CHECK (((destination_port >= 0) AND (destination_port <= 65535)))
 );
 
 CREATE TABLE public.vpn_session_events (
-    node_id uuid CONSTRAINT "vpn_session_events_node_id_not_null" NOT NULL,
-    event_id uuid CONSTRAINT "vpn_session_events_event_id_not_null" NOT NULL,
-    session_id text CONSTRAINT "vpn_session_events_session_id_not_null" NOT NULL,
-    username text CONSTRAINT "vpn_session_events_username_not_null" NOT NULL,
-    client_ip inet CONSTRAINT "vpn_session_events_client_ip_not_null" NOT NULL,
-    vpn_ip inet CONSTRAINT "vpn_session_events_vpn_ip_not_null" NOT NULL,
+    node_id uuid NOT NULL,
+    event_id uuid NOT NULL,
+    session_id text NOT NULL,
+    username text NOT NULL,
+    client_ip inet NOT NULL,
+    vpn_ip inet NOT NULL,
     connected_at timestamp with time zone,
-    observed_at timestamp with time zone CONSTRAINT "vpn_session_events_observed_at_not_null" NOT NULL,
+    observed_at timestamp with time zone NOT NULL,
     bytes_in bigint,
     bytes_out bigint,
-    event_type text CONSTRAINT "vpn_session_events_event_type_not_null" NOT NULL,
+    event_type text NOT NULL,
     CONSTRAINT vpn_session_events_bytes_in_check CHECK ((bytes_in >= 0)),
     CONSTRAINT vpn_session_events_bytes_out_check CHECK ((bytes_out >= 0)),
     CONSTRAINT vpn_session_events_event_type_check CHECK ((event_type = ANY (ARRAY['connect'::text, 'disconnect'::text])))
 );
 
 CREATE TABLE public.vpn_session_history (
-    node_id uuid CONSTRAINT "vpn_session_history_node_id_not_null" NOT NULL,
-    session_id text CONSTRAINT "vpn_session_history_session_id_not_null" NOT NULL,
-    connected_at timestamp with time zone CONSTRAINT "vpn_session_history_connected_at_not_null" NOT NULL,
-    username text CONSTRAINT "vpn_session_history_username_not_null" NOT NULL,
-    client_ip inet CONSTRAINT "vpn_session_history_client_ip_not_null" NOT NULL,
+    node_id uuid NOT NULL,
+    session_id text NOT NULL,
+    connected_at timestamp with time zone NOT NULL,
+    username text NOT NULL,
+    client_ip inet NOT NULL,
     vpn_ip inet,
-    last_seen_at timestamp with time zone CONSTRAINT "vpn_session_history_last_seen_at_not_null" NOT NULL,
+    last_seen_at timestamp with time zone NOT NULL,
     absent_at timestamp with time zone,
-    bytes_in bigint CONSTRAINT "vpn_session_history_bytes_in_not_null" NOT NULL,
-    bytes_out bigint CONSTRAINT "vpn_session_history_bytes_out_not_null" NOT NULL,
+    bytes_in bigint,
+    bytes_out bigint,
+    start_estimated boolean,
     CONSTRAINT vpn_session_history_bytes_in_check CHECK ((bytes_in >= 0)),
     CONSTRAINT vpn_session_history_bytes_out_check CHECK ((bytes_out >= 0))
 );
 
-CREATE TABLE public.workspace_admins (
-    workspace_id uuid CONSTRAINT "workspace_admins_workspace_id_not_null" NOT NULL,
-    identity_id uuid CONSTRAINT "workspace_admins_identity_id_not_null" NOT NULL,
-    created_at timestamp with time zone DEFAULT now() CONSTRAINT "workspace_admins_created_at_not_null" NOT NULL
-);
-
 CREATE TABLE public.workspaces (
-    id uuid CONSTRAINT "workspaces_id_not_null" NOT NULL,
-    name text CONSTRAINT "workspaces_name_not_null" NOT NULL,
-    slug text CONSTRAINT "workspaces_slug_not_null" NOT NULL,
-    version bigint DEFAULT 1 CONSTRAINT "workspaces_version_not_null" NOT NULL,
-    created_at timestamp with time zone CONSTRAINT "workspaces_created_at_not_null" NOT NULL,
-    updated_at timestamp with time zone CONSTRAINT "workspaces_updated_at_not_null" NOT NULL,
+    id uuid NOT NULL,
+    name text NOT NULL,
+    slug text NOT NULL,
+    version bigint DEFAULT 1 NOT NULL,
+    created_at timestamp with time zone NOT NULL,
+    updated_at timestamp with time zone NOT NULL,
     archived_at timestamp with time zone,
     CONSTRAINT workspaces_version_check CHECK ((version > 0))
 );
@@ -1466,9 +1475,6 @@ ALTER TABLE ONLY public.nodes
 ALTER TABLE ONLY public.nodes
     ADD CONSTRAINT nodes_workspace_id_id_key UNIQUE (workspace_id, id);
 
-ALTER TABLE ONLY public.nodes
-    ADD CONSTRAINT nodes_workspace_id_name_key UNIQUE (workspace_id, name);
-
 ALTER TABLE ONLY public.observed_groups
     ADD CONSTRAINT observed_groups_pkey PRIMARY KEY (node_id, group_name);
 
@@ -1504,6 +1510,15 @@ ALTER TABLE ONLY public.security_alerts
 
 ALTER TABLE ONLY public.telemetry_ingest_batches
     ADD CONSTRAINT telemetry_ingest_batches_pkey PRIMARY KEY (batch_id);
+
+ALTER TABLE ONLY public.telemetry_partition_retirements
+    ADD CONSTRAINT telemetry_partition_retirements_pkey PRIMARY KEY (partition_name);
+
+ALTER TABLE ONLY public.telemetry_partition_retirements
+    ADD CONSTRAINT telemetry_partition_retirements_relation_oid_key UNIQUE (relation_oid);
+
+ALTER TABLE ONLY public.telemetry_rollup_queue
+    ADD CONSTRAINT telemetry_rollup_queue_pkey PRIMARY KEY (bucket_at, node_id, metric);
 
 ALTER TABLE ONLY public.telemetry_rollups_1h
     ADD CONSTRAINT telemetry_rollups_1h_pkey PRIMARY KEY (node_id, metric, bucket_at);
@@ -1549,9 +1564,6 @@ ALTER TABLE ONLY public.vpn_session_events
 
 ALTER TABLE ONLY public.vpn_session_history
     ADD CONSTRAINT vpn_session_history_pkey PRIMARY KEY (node_id, session_id, connected_at);
-
-ALTER TABLE ONLY public.workspace_admins
-    ADD CONSTRAINT workspace_admins_pkey PRIMARY KEY (workspace_id, identity_id);
 
 ALTER TABLE ONLY public.workspaces
     ADD CONSTRAINT workspaces_pkey PRIMARY KEY (id);
@@ -1609,8 +1621,6 @@ CREATE INDEX config_plans_node_created_idx ON public.config_plans USING btree (n
 
 CREATE INDEX local_auth_attempts_expiry ON public.local_auth_attempts USING btree (expires_at);
 
-CREATE INDEX local_slice_jobs_dispatch_idx ON public.local_slice_jobs USING btree (available_at, operation_id) WHERE (dispatched_at IS NULL);
-
 CREATE INDEX node_agent_upgrade_results_node_idx ON public.node_agent_upgrade_results USING btree (node_id);
 
 CREATE INDEX node_bootstrap_tokens_workspace_expiry_idx ON public.node_bootstrap_tokens USING btree (workspace_id, expires_at DESC);
@@ -1621,9 +1631,13 @@ CREATE INDEX node_observed_freshness_idx ON public.node_observed_snapshots USING
 
 CREATE INDEX node_privd_attestation_keys_active_idx ON public.node_privd_attestation_keys USING btree (node_id, state, activated_at) WHERE (state = 'active'::text);
 
-CREATE INDEX node_sessions_observed_idx ON public.node_sessions USING btree (node_id, observed_at DESC, session_id);
+CREATE INDEX node_sessions_connected_page_idx ON public.node_sessions USING btree (node_id, connected_at DESC, session_id DESC);
 
 CREATE INDEX node_trust_convergence_pending_idx ON public.node_trust_convergence USING btree (available_at, node_id) WHERE ((NOT update_applied) OR (close_required AND (NOT close_applied)));
+
+CREATE UNIQUE INDEX nodes_live_workspace_name_idx ON public.nodes USING btree (workspace_id, name) WHERE (status <> 'revoked'::text);
+
+CREATE INDEX nodes_workspace_name_page_idx ON public.nodes USING btree (workspace_id, lower(name), id);
 
 CREATE INDEX operation_events_operation_sequence_idx ON public.operation_events USING btree (operation_id, sequence);
 
@@ -1938,12 +1952,6 @@ ALTER TABLE ONLY public.vpn_session_events
 
 ALTER TABLE ONLY public.vpn_session_history
     ADD CONSTRAINT vpn_session_history_node_id_fkey FOREIGN KEY (node_id) REFERENCES public.nodes(id) ON DELETE CASCADE;
-
-ALTER TABLE ONLY public.workspace_admins
-    ADD CONSTRAINT workspace_admins_identity_id_fkey FOREIGN KEY (identity_id) REFERENCES public.identities(id) ON DELETE RESTRICT;
-
-ALTER TABLE ONLY public.workspace_admins
-    ADD CONSTRAINT workspace_admins_workspace_id_fkey FOREIGN KEY (workspace_id) REFERENCES public.workspaces(id) ON DELETE CASCADE;
 
 REVOKE ALL ON FUNCTION public.audit_compact_detail(p_id uuid, p_hash bytea, p_key text, p_mac bytea, p_at timestamp with time zone) FROM PUBLIC;
 

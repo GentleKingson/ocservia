@@ -12,7 +12,6 @@ image="${OCSERV_POSTGRES_IMAGE}"
 directory="${ROOT}/control-plane/migrations"
 stray="$(find "${directory}" -maxdepth 1 -type f \( -name '*.sql' -o -name '*.json' \))"
 [[ -z "${stray}" ]] || { echo "unexpected top-level migration artifacts in ${directory}: ${stray}" >&2; exit 1; }
-[[ -f "${directory}/sql/0001_initial_schema.sql" ]] || { echo "missing baseline migration ${directory}/sql/0001_initial_schema.sql" >&2; exit 1; }
 [[ ! -e "${ROOT}/control-plane/internal/database/mysql" ]] || { echo 'retired MySQL database package remains present' >&2; exit 1; }
 
 postgres_wait_tcp() {

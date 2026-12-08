@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -25,6 +26,44 @@ func TestDatabaseInitializationSmoke(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pool.Close()
+	// Existing user objects without Goose history must not trigger initialization.
+	if _, err := pool.Exec(ctx, `CREATE VIEW public.preexisting_smoke AS SELECT 1 AS id`); err != nil {
+		t.Fatal(err)
+	}
+	if err := Migrate(ctx, pool); err == nil || !strings.Contains(err.Error(), "nonempty PostgreSQL database") {
+		t.Fatalf("expected nonempty database refusal, got %v", err)
+	}
+	var journalAbsent bool
+	if err := pool.QueryRow(ctx, `SELECT to_regclass('public.goose_db_version') IS NULL`).Scan(&journalAbsent); err != nil || !journalAbsent {
+		t.Fatal("refused initialization changed the Goose journal", journalAbsent, err)
+	}
+	if _, err := pool.Exec(ctx, `DROP VIEW public.preexisting_smoke`); err != nil {
+		t.Fatal(err)
+	}
+
+	provider, closeProvider, err := newProvider(pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeProvider()
+	sources := provider.ListSources()
+	// Let Goose write its own initial record, as it would before an interrupted Up.
+	if pending, err := provider.HasPending(ctx); err != nil || !pending {
+		t.Fatalf("initialize Goose journal: pending=%t err=%v", pending, err)
+	}
+	if len(sources) > 1 {
+		if err := withMigrationConnection(ctx, pool, func(conn *pgx.Conn) error {
+			return admitSchemaVersion(ctx, conn, sources, true)
+		}); err != nil {
+			t.Fatalf("refused Goose-only initialization: %v", err)
+		}
+		if _, err := provider.UpTo(ctx, sources[0].Version); err != nil {
+			t.Fatalf("apply only the embedded baseline: %v", err)
+		}
+		if err := ValidateSchemaVersion(ctx, pool); err == nil || !strings.Contains(err.Error(), "run --migrate-only first") {
+			t.Fatalf("runtime must wait for embedded head, got %v", err)
+		}
+	}
 	if err := Migrate(ctx, pool); err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +90,13 @@ func TestDatabaseInitializationSmoke(t *testing.T) {
 		t.Fatal(err)
 	}
 	var safe bool
-	if err := pool.QueryRow(ctx, `SELECT NOT has_table_privilege('ocservia_app','telemetry_rollups_5m','DELETE,TRUNCATE') AND NOT has_table_privilege('ocservia_app','telemetry_rollups_1h','DELETE,TRUNCATE') AND NOT has_function_privilege('ocservia_app','telemetry_ensure_month_partition(timestamptz)','EXECUTE') AND has_function_privilege('ocservia_app','telemetry_ensure_upcoming_partitions()','EXECUTE') AND has_function_privilege('ocservia_app','telemetry_prune_rollups(timestamptz)','EXECUTE') AND has_table_privilege('ocservia_app','goose_db_version','SELECT')`).Scan(&safe); err != nil || !safe {
+	if err := pool.QueryRow(ctx, `SELECT NOT has_table_privilege('ocservia_app','telemetry_rollups_5m','DELETE,TRUNCATE')
+		AND NOT has_table_privilege('ocservia_app','telemetry_rollups_1h','DELETE,TRUNCATE')
+		AND NOT has_function_privilege('ocservia_app','telemetry_ensure_month_partition(timestamptz)','EXECUTE')
+		AND has_function_privilege('ocservia_app','telemetry_ensure_upcoming_partitions()','EXECUTE')
+		AND has_function_privilege('ocservia_app','telemetry_prune_rollups(timestamptz)','EXECUTE')
+		AND has_table_privilege('ocservia_app','public.goose_db_version','SELECT')
+		AND NOT has_table_privilege('ocservia_app','public.goose_db_version','INSERT,UPDATE,DELETE,TRUNCATE')`).Scan(&safe); err != nil || !safe {
 		t.Fatal("runtime privilege boundary mismatch", safe, err)
 	}
 	t.Run("resume retired telemetry partition", func(t *testing.T) {

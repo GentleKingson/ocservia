@@ -4,7 +4,7 @@
 
 Security fixes cover only the latest published minor release line. The default branch, unreleased commits, pull requests, release candidates, and draft releases are not supported production releases. Supported platforms and safety contracts are listed in the [current support scope](docs/operations/production-deployment.md#support-scope).
 
-The `v1` line is end of life. No further `v1` patch releases or security backports are planned (`v1` receives no fixes); the only `v1` artifact still referenced by `v2` is the fixed `v1.2.0` database checkpoint for forward-only upgrades. `v2.0.0` release candidates are prereleases for evaluation: fixes land in later candidates on the `v2` train, not as a supported production line until `v2.0.0` ships.
+The `v1` line is end of life and receives no further patch releases or security backports. `v2.0.0` release candidates are prereleases for evaluation: fixes land in later candidates on the `v2` train, not as a supported production line until `v2.0.0` ships. See the [database upgrade contract](docs/reference/stable-contracts.md#upgrade-checkpoint) for schema compatibility.
 
 Published `v1.1.0` removes software-version compatibility admission and the old cross-version support promise, including the additive-only `1.x` guarantee. Signature verification, authorization, replay protection, Signer identity/revision checks, and persistent-state integrity remain enforced. A missing version gate does not make an operation safe; plan backups, recovery, and redeployment explicitly.
 
