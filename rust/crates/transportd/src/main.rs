@@ -434,13 +434,8 @@ fn load_key(path: &Path) -> Result<SecretKey, io::Error> {
                 "key file must contain 32 raw bytes or 64 lowercase hex",
             ));
         }
-        let decoded = Zeroizing::new(
-            hex::decode(text).map_err(|_| invalid("key file contains invalid hex"))?,
-        );
-        if decoded.len() != secret.len() {
-            return Err(invalid("key file must contain exactly 32 bytes"));
-        }
-        secret.copy_from_slice(&decoded);
+        hex::decode_to_slice(text, &mut secret[..])
+            .map_err(|_| invalid("key file contains invalid hex"))?;
     }
     let key = SecretKey::from_bytes(&secret);
     Ok(key)

@@ -168,18 +168,12 @@ pub(super) async fn finish_session(
     shared: &Shared,
     node_id: &[u8],
     connection: &Connection,
-    monitors: (
-        tokio::task::JoinHandle<()>,
-        tokio::task::JoinHandle<()>,
-        tokio::task::JoinHandle<()>,
-        tokio::task::JoinHandle<()>,
-    ),
+    monitors: [tokio::task::JoinHandle<()>; 4],
     _permit: OwnedSemaphorePermit,
 ) {
-    monitors.0.abort();
-    monitors.1.abort();
-    monitors.2.abort();
-    monitors.3.abort();
+    for monitor in &monitors {
+        monitor.abort();
+    }
     let mut registry = shared.inner.connections.lock().await;
     let finishing = registry
         .get(node_id)

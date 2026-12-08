@@ -199,7 +199,7 @@ impl ProtocolHandler for SessionHandler {
                 &registration_token,
             )
             .await?;
-        let monitors = (
+        let monitors = [
             monitor_paths(self.shared.clone(), node_id.clone(), connection.clone()),
             monitor_audit(
                 self.shared.clone(),
@@ -216,7 +216,7 @@ impl ProtocolHandler for SessionHandler {
                 max_message_size,
             ),
             monitor_session_expiry(connection.clone(), session_expires_at),
-        );
+        ];
         let _closed = connection.closed().await;
         finish_session(&self.shared, &node_id, &connection, monitors, permit).await;
         Ok(())
