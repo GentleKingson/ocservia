@@ -10,6 +10,7 @@ import (
 	agentv1 "github.com/GentleKingson/ocservia/control-plane/gen/proto/ocserv/platform/agent/v1"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
+	"github.com/jackc/pgx/v5"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -41,7 +42,7 @@ func New(backend postgres.Database, policy Policy) (*Service, error) {
 func (s *Service) RunOnce(ctx context.Context) error {
 	now := s.now().UTC().Truncate(time.Microsecond)
 	cutoff := now.Add(-time.Duration(s.policy.CommandDays) * 24 * time.Hour)
-	err := postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) error {
+	err := postgres.Within(ctx, s.backend, pgx.ReadCommitted, func(tx *postgres.Tx) error {
 		store := tx.HistoryRetentionStore()
 		ids, err := store.Candidates(ctx, cutoff)
 		if err != nil {
@@ -69,7 +70,7 @@ func (s *Service) RunOnce(ctx context.Context) error {
 		return err
 	}
 	retiredCutoff := now.Add(-time.Duration(s.policy.RetiredNodeDays) * 24 * time.Hour)
-	return postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) error {
+	return postgres.Within(ctx, s.backend, pgx.ReadCommitted, func(tx *postgres.Tx) error {
 		return tx.HistoryRetentionStore().CompactRetired(ctx, retiredCutoff)
 	})
 }

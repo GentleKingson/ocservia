@@ -1,37 +1,5 @@
-import type { AgentRollout, NodeObservedState, Schemas } from "./models";
+import type { NodeObservedState } from "./models";
 import { client, fencedHeaders, newIdempotencyKey, read } from "./transport";
-
-export type RolloutDetail = Omit<AgentRollout, "excluded"> & {
-  excluded: Array<{ node_id: string; reason: string; raw: string }>;
-};
-
-function rolloutDetail({
-  excluded,
-  ...rollout
-}: Schemas["AgentRollout"]): RolloutDetail {
-  return {
-    ...rollout,
-    excluded: (excluded ?? []).map((entry) => {
-      if (
-        entry !== null &&
-        typeof entry === "object" &&
-        "node_id" in entry &&
-        typeof entry.node_id === "string" &&
-        "reason" in entry &&
-        typeof entry.reason === "string"
-      ) {
-        return { node_id: entry.node_id, reason: entry.reason, raw: "" };
-      }
-      return { node_id: "", reason: "", raw: JSON.stringify(entry) };
-    }),
-  };
-}
-
-async function readRollout(
-  request: Promise<{ data?: Schemas["AgentRollout"]; response: Response }>,
-) {
-  return rolloutDetail(await read(request));
-}
 
 export function upgradeNodeAgent(
   node: NodeObservedState,
@@ -58,7 +26,7 @@ export function createAgentRollout(
   reason: string,
   signal?: AbortSignal,
 ) {
-  return readRollout(
+  return read(
     client.POST("/agent-rollouts", {
       params: {
         header: {
@@ -76,8 +44,8 @@ export function createAgentRollout(
   );
 }
 
-export async function listAgentRollouts(limit?: number, signal?: AbortSignal) {
-  const data = await read(
+export function listAgentRollouts(limit?: number, signal?: AbortSignal) {
+  return read(
     client.GET("/agent-rollouts", {
       params: {
         ...(limit === undefined ? {} : { query: { limit } }),
@@ -85,11 +53,10 @@ export async function listAgentRollouts(limit?: number, signal?: AbortSignal) {
       signal: signal ?? null,
     }),
   );
-  return { rollouts: data.rollouts.map(rolloutDetail) };
 }
 
 export function getAgentRollout(rolloutId: string, signal?: AbortSignal) {
-  return readRollout(
+  return read(
     client.GET("/agent-rollouts/{rollout_id}", {
       params: {
         path: { rollout_id: rolloutId },
@@ -100,7 +67,7 @@ export function getAgentRollout(rolloutId: string, signal?: AbortSignal) {
 }
 
 export function resumeAgentRollout(rolloutId: string, signal?: AbortSignal) {
-  return readRollout(
+  return read(
     client.POST("/agent-rollouts/{rollout_id}/resume", {
       params: {
         path: { rollout_id: rolloutId },

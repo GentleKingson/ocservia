@@ -10,6 +10,7 @@ import (
 	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	"github.com/GentleKingson/ocservia/control-plane/internal/semanticpayload"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 var (
@@ -37,7 +38,7 @@ func (s *Service) PrepareAgentUpgrade(ctx context.Context, workspaceID, nodeID u
 	}
 	var nodeWorkspace uuid.UUID
 	var architecture, osRelease string
-	if err := postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) (err error) {
+	if err := postgres.Within(ctx, s.backend, pgx.ReadCommitted, func(tx *postgres.Tx) (err error) {
 		nodeWorkspace, architecture, osRelease, err = tx.OperationStore().UpgradeNode(ctx, nodeID)
 		return err
 	}); err != nil {

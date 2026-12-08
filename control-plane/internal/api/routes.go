@@ -32,7 +32,6 @@ func (s *Server) registerOperationsRoutes(routes *methodRegistrar) {
 	routes.HandleFunc("GET /api/v1/operations", s.requireOperationAuth(s.listOperations))
 	routes.HandleFunc("GET /api/v1/operations/summary", s.requireOperationAuth(s.operationSummary))
 	routes.HandleFunc("GET /api/v1/operations/{operation_id}", s.requireOperationAuth(s.getOperation))
-	routes.HandleFunc("GET /api/v1/operations/{operation_id}/events", s.requireOperationAuth(s.streamOperationEvents))
 	routes.HandleFunc("GET /api/v1/operations/queue-metrics", s.requireOperationAuth(s.queueMetrics))
 	routes.action("/api/v1/nodes/{node_id}/sessions/{session_action}", "session_action", nil, s.requireOperationAuth(s.sessionAction), "disconnect", "terminate")
 	routes.action("/api/v1/nodes/{node_id}/ip-bans/{ip_action}", "ip_action", nil, s.requireOperationAuth(s.ipBanAction), "remove")

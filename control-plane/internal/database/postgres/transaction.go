@@ -7,11 +7,12 @@ import (
 	"time"
 
 	"github.com/GentleKingson/ocservia/control-plane/internal/database"
+	"github.com/jackc/pgx/v5"
 )
 
 // Within never retries a business callback. Cleanup must work even after the
 // request is cancelled, and also runs when the callback panics.
-func Within(ctx context.Context, db Database, isolation database.Isolation, change func(*Tx) error) error {
+func Within(ctx context.Context, db Database, isolation pgx.TxIsoLevel, change func(*Tx) error) error {
 	tx, err := Begin(ctx, db, isolation)
 	if err != nil {
 		return err
@@ -34,7 +35,7 @@ func (t *Tx) Cleanup() error {
 // reset attempt-local results and must never perform transport or other external
 // mutations. An unknown commit is returned for domain-specific record readback,
 // never replayed. Within intentionally retains its no-retry contract.
-func WithinRetry(ctx context.Context, backend Database, isolation database.Isolation, change func(*Tx) error) error {
+func WithinRetry(ctx context.Context, backend Database, isolation pgx.TxIsoLevel, change func(*Tx) error) error {
 	for attempt := 0; ; attempt++ {
 		err, retry := retryAttempt(ctx, backend, isolation, change)
 		if !retry || attempt == 2 {
@@ -51,7 +52,7 @@ func WithinRetry(ctx context.Context, backend Database, isolation database.Isola
 	}
 }
 
-func retryAttempt(ctx context.Context, backend Database, isolation database.Isolation, change func(*Tx) error) (err error, retry bool) {
+func retryAttempt(ctx context.Context, backend Database, isolation pgx.TxIsoLevel, change func(*Tx) error) (err error, retry bool) {
 	tx, err := Begin(ctx, backend, isolation)
 	if err != nil {
 		return err, false

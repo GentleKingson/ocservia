@@ -179,9 +179,5 @@ func (s *Server) listVpnAuditRecords(w http.ResponseWriter, r *http.Request) {
 		}
 		next = base64.RawURLEncoding.EncodeToString(b)
 	}
-	page := map[string]any{"items": items}
-	if next != "" {
-		page["next_cursor"] = next
-	}
-	writeJSON(w, 200, page)
+	writeCursorPage(w, items, next != "", func(auditstore.VpnAuditRecord) string { return next })
 }

@@ -11,6 +11,7 @@ import (
 	"github.com/GentleKingson/ocservia/control-plane/internal/database"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 var (
@@ -77,7 +78,7 @@ func (s *Service) ResetLocalAdminPassword(ctx context.Context) (string, string, 
 	}
 
 	var username string
-	err = postgres.WithinRetry(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) error {
+	err = postgres.WithinRetry(ctx, s.backend, pgx.ReadCommitted, func(tx *postgres.Tx) error {
 		store := tx.AuthenticationStore()
 		if err := store.LockManagement(ctx); err != nil {
 			return err

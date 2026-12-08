@@ -26,13 +26,13 @@ const (
 type Event struct {
 	ID       uuid.UUID
 	Sequence uint64
-	Name     string
 	// Data holds immutable read-only payload bytes shared across subscribers.
-	Data     []byte
-	Terminal bool
+	Data []byte
 }
 
-type FetchFunc func(context.Context, string, uuid.UUID, int) ([]Event, error)
+type FetchFunc func(context.Context, string, uint64, int) ([]Event, error)
+
+// ResolveFunc returns the committed high-water when the UUID is nil.
 type ResolveFunc func(context.Context, string, uuid.UUID) (uint64, error)
 
 type HubSnapshot struct {
@@ -47,7 +47,6 @@ type Hub struct {
 	ctx          context.Context
 	cancel       context.CancelFunc
 	config       Config
-	budget       *WatcherBudget
 	fetch        FetchFunc
 	resolve      ResolveFunc
 	fetchTimeout time.Duration
@@ -64,36 +63,6 @@ func (h *Hub) queryTimeout() time.Duration {
 	return defaultWatcherFetchTimeout
 }
 
-// WatcherBudget bounds polling watchers across every hub that shares it.
-type WatcherBudget struct {
-	mu     sync.Mutex
-	limit  int
-	active int
-}
-
-func NewWatcherBudget(limit int) (*WatcherBudget, error) {
-	if limit < 1 {
-		return nil, errors.New("event watcher capacity must be positive")
-	}
-	return &WatcherBudget{limit: limit}, nil
-}
-
-func (b *WatcherBudget) acquire() bool {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.active >= b.limit {
-		return false
-	}
-	b.active++
-	return true
-}
-
-func (b *WatcherBudget) release() {
-	b.mu.Lock()
-	b.active--
-	b.mu.Unlock()
-}
-
 type hubMetrics struct {
 	watchers      atomic.Int64
 	unhealthy     atomic.Int64
@@ -102,15 +71,9 @@ type hubMetrics struct {
 	backoffNanos  atomic.Int64
 }
 
-func NewHubWithWatcherBudget(config Config, budget *WatcherBudget, fetch FetchFunc, resolve ResolveFunc) (*Hub, error) {
+func NewHub(config Config, fetch FetchFunc, resolve ResolveFunc) (*Hub, error) {
 	if err := config.Validate(); err != nil {
 		return nil, err
-	}
-	if budget == nil {
-		return nil, errors.New("event watcher budget is required")
-	}
-	if budget.limit != config.Watchers {
-		return nil, errors.New("event watcher budget does not match configuration")
 	}
 	if fetch == nil {
 		return nil, errors.New("event source is required")
@@ -119,7 +82,7 @@ func NewHubWithWatcherBudget(config Config, budget *WatcherBudget, fetch FetchFu
 		return nil, errors.New("event cursor resolver is required")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Hub{ctx: ctx, cancel: cancel, config: config, budget: budget, fetch: fetch, resolve: resolve, watchers: make(map[string]*watcher)}, nil
+	return &Hub{ctx: ctx, cancel: cancel, config: config, fetch: fetch, resolve: resolve, watchers: make(map[string]*watcher)}, nil
 }
 
 func (h *Hub) Subscribe(ctx context.Context, scope string, after uuid.UUID) (*Subscription, error) {
@@ -171,15 +134,15 @@ func (h *Hub) watcher(scope string) (*watcher, error) {
 	if existing := h.watchers[scope]; existing != nil {
 		return existing, nil
 	}
-	if !h.budget.acquire() {
+	if len(h.watchers) >= h.config.Watchers {
 		return nil, ErrWatcherLimit
 	}
 	ctx, cancel := context.WithCancel(h.ctx)
 	w := &watcher{
 		hub: h, scope: scope, ctx: ctx, cancel: cancel,
 		subscribe: make(chan subscribeRequest), unsubscribe: make(chan uint64), done: make(chan struct{}),
-		subscribers: make(map[uint64]*subscriber), cursorSequences: make(map[uuid.UUID]uint64),
-		backoff: h.config.PollInterval,
+		subscribers: make(map[uint64]*subscriber),
+		backoff:     h.config.PollInterval,
 	}
 	h.watchers[scope] = w
 	h.metrics.watchers.Add(1)
@@ -192,7 +155,6 @@ func (h *Hub) remove(scope string, target *watcher) {
 	if h.watchers[scope] == target {
 		delete(h.watchers, scope)
 		h.metrics.watchers.Add(-1)
-		h.budget.release()
 	}
 	h.mu.Unlock()
 }
@@ -236,13 +198,12 @@ type subscribeResponse struct {
 }
 
 type subscriber struct {
-	id            uint64
-	sequence      uint64
-	catchingUp    bool
-	catchupCursor uuid.UUID
-	events        chan Event
-	done          chan error
-	once          sync.Once
+	id         uint64
+	sequence   uint64
+	catchingUp bool
+	events     chan Event
+	done       chan error
+	once       sync.Once
 }
 
 func (s *subscriber) finish(err error) {
@@ -279,17 +240,12 @@ type watcher struct {
 	done        chan struct{}
 	subscribers map[uint64]*subscriber
 	nextID      uint64
-	cursor      uuid.UUID
 	// The watcher fetch cursor and each subscriber's delivered sequence are
 	// independent so reconnect replay cannot be skipped by shared fan-out.
-	cursorSequence  uint64
-	hasCursor       bool
-	liveTerminal    bool
-	cursorSequences map[uuid.UUID]uint64
-	cursorOrder     []uuid.UUID
-	backoff         time.Duration
-	backoffUntil    time.Time
-	unhealthy       bool
+	cursor       uint64
+	backoff      time.Duration
+	backoffUntil time.Time
+	unhealthy    bool
 }
 
 func (w *watcher) run() {
@@ -347,8 +303,7 @@ func (w *watcher) run() {
 			if len(w.subscribers) == 0 {
 				return
 			}
-			terminal, err := w.poll()
-			if err != nil {
+			if err := w.poll(); err != nil {
 				if !w.unhealthy {
 					w.unhealthy = true
 					w.hub.metrics.unhealthy.Add(1)
@@ -368,7 +323,7 @@ func (w *watcher) run() {
 			} else if w.hub.metrics.unhealthy.Load() == 0 {
 				w.hub.metrics.backoffNanos.Store(0)
 			}
-			if terminal || len(w.subscribers) == 0 {
+			if len(w.subscribers) == 0 {
 				return
 			}
 			poll = resetTimer(timer, w.hub.config.PollInterval)
@@ -380,7 +335,12 @@ func (w *watcher) add(request subscribeRequest) (*subscriber, error) {
 	if err := request.ctx.Err(); err != nil {
 		return nil, err
 	}
-	sequence, err := w.resolve(request.ctx, request.after)
+	// Resolve inside the watcher loop: an event committed after this sample
+	// stays eligible for delivery, even if the shared watcher was lagging.
+	ctx, cancel := context.WithTimeout(request.ctx, w.hub.queryTimeout())
+	defer cancel()
+	w.hub.metrics.queries.Add(1)
+	sequence, err := w.hub.resolve(ctx, w.scope, request.after)
 	if err != nil {
 		return nil, err
 	}
@@ -392,53 +352,15 @@ func (w *watcher) add(request subscribeRequest) (*subscriber, error) {
 		id: w.nextID, sequence: sequence,
 		events: make(chan Event, w.hub.config.SubscriberQueue), done: make(chan error, 1),
 	}
-	if !w.hasCursor {
-		w.cursor = request.after
-		w.cursorSequence = sequence
-		w.hasCursor = true
-	} else if sequence < w.cursorSequence {
+	if len(w.subscribers) == 0 {
+		w.cursor = sequence
+	} else if sequence < w.cursor && request.after != uuid.Nil {
 		// Isolate lagging reconnect replay to this subscriber instead of
 		// rewinding the shared live cursor for already-caught-up peers.
 		subscriber.catchingUp = true
-		subscriber.catchupCursor = request.after
 	}
 	w.subscribers[subscriber.id] = subscriber
 	return subscriber, nil
-}
-
-func (w *watcher) resolve(ctx context.Context, cursor uuid.UUID) (uint64, error) {
-	if cursor == uuid.Nil {
-		return 0, nil
-	}
-	if sequence, ok := w.cursorSequences[cursor]; ok {
-		return sequence, nil
-	}
-	w.hub.metrics.queries.Add(1)
-	sequence, err := w.hub.resolve(ctx, w.scope, cursor)
-	if err != nil {
-		return 0, err
-	}
-	if sequence == 0 {
-		return 0, ErrInvalidCursor
-	}
-	w.remember(cursor, sequence)
-	return sequence, nil
-}
-
-func (w *watcher) remember(cursor uuid.UUID, sequence uint64) {
-	if cursor == uuid.Nil || sequence == 0 {
-		return
-	}
-	if _, exists := w.cursorSequences[cursor]; exists {
-		return
-	}
-	w.cursorSequences[cursor] = sequence
-	w.cursorOrder = append(w.cursorOrder, cursor)
-	if len(w.cursorOrder) > w.hub.config.SubscriberQueue {
-		oldest := w.cursorOrder[0]
-		w.cursorOrder = w.cursorOrder[1:]
-		delete(w.cursorSequences, oldest)
-	}
 }
 
 func (w *watcher) subscription(subscriber *subscriber) *Subscription {
@@ -454,20 +376,11 @@ func (w *watcher) subscription(subscriber *subscriber) *Subscription {
 	}
 }
 
-func (w *watcher) fetchPage(cursor uuid.UUID) ([]Event, error) {
+func (w *watcher) fetchPage(cursor uint64) ([]Event, error) {
 	w.hub.metrics.queries.Add(1)
 	ctx, cancel := context.WithTimeout(w.ctx, w.hub.queryTimeout())
 	defer cancel()
 	return w.hub.fetch(ctx, w.scope, cursor, watcherPageSize)
-}
-
-func (s *subscriber) finishCatchup() {
-	s.catchingUp = false
-	s.catchupCursor = uuid.Nil
-}
-
-func nonAdvancingCursor(event Event, afterSequence uint64) bool {
-	return event.Name != "" && (event.ID == uuid.Nil || event.Sequence == 0 || event.Sequence <= afterSequence)
 }
 
 func (w *watcher) sendOrDisconnect(id uint64, sub *subscriber, event Event) bool {
@@ -483,102 +396,58 @@ func (w *watcher) sendOrDisconnect(id uint64, sub *subscriber, event Event) bool
 	}
 }
 
-func (w *watcher) poll() (bool, error) {
-	if !w.hasCursor {
-		return false, nil
+func (w *watcher) poll() error {
+	events, err := w.fetchPage(w.cursor)
+	if err != nil {
+		return err
 	}
-	if !w.liveTerminal {
-		events, err := w.fetchPage(w.cursor)
-		if err != nil {
-			return false, err
+	for _, event := range events {
+		if event.ID == uuid.Nil || event.Sequence <= w.cursor {
+			return errors.New("event source returned a non-advancing durable cursor")
 		}
-		for _, event := range events {
-			if nonAdvancingCursor(event, w.cursorSequence) {
-				return false, errors.New("event source returned a non-advancing durable cursor")
-			}
-			if event.ID != uuid.Nil {
-				w.cursor = event.ID
-				w.cursorSequence = event.Sequence
-				w.remember(event.ID, event.Sequence)
-			}
-			if event.Terminal {
-				w.liveTerminal = true
-			}
-			if event.Name == "" {
-				continue
-			}
-			for id, subscriber := range w.subscribers {
-				if subscriber.catchingUp || event.Sequence <= subscriber.sequence {
-					continue
-				}
+		w.cursor = event.Sequence
+		for id, subscriber := range w.subscribers {
+			if !subscriber.catchingUp && event.Sequence > subscriber.sequence {
 				w.sendOrDisconnect(id, subscriber, event)
 			}
 		}
 	}
-	remainingCatchup := false
 	for id, subscriber := range w.subscribers {
-		if !subscriber.catchingUp {
-			continue
-		}
-		if err := w.pollCatchup(id, subscriber); err != nil {
-			return false, err
-		}
-		if _, alive := w.subscribers[id]; alive && subscriber.catchingUp {
-			remainingCatchup = true
-		}
-	}
-	if w.liveTerminal {
-		for id, subscriber := range w.subscribers {
-			if subscriber.catchingUp {
-				continue
+		if subscriber.catchingUp {
+			if err := w.pollCatchup(id, subscriber); err != nil {
+				return err
 			}
-			delete(w.subscribers, id)
-			subscriber.finish(nil)
 		}
-		return !remainingCatchup, nil
 	}
-	return false, nil
+	return nil
 }
 
 func (w *watcher) pollCatchup(id uint64, subscriber *subscriber) error {
-	events, err := w.fetchPage(subscriber.catchupCursor)
+	events, err := w.fetchPage(subscriber.sequence)
 	if err != nil {
 		return err
 	}
-	if len(events) == 0 {
-		subscriber.finishCatchup()
-		return nil
-	}
 	for _, event := range events {
-		if nonAdvancingCursor(event, subscriber.sequence) {
+		if event.ID == uuid.Nil || event.Sequence <= subscriber.sequence {
 			return errors.New("event source returned a non-advancing durable cursor")
 		}
 		// Never advance past the live watcher cursor during catch-up; once the
-		// subscriber reaches w.cursorSequence, hand it off to shared live fanout
+		// subscriber reaches the live cursor, hand it off to shared live fanout
 		// so all peers observe newer events together.
-		if event.Name != "" && event.Sequence > w.cursorSequence && !w.liveTerminal {
-			subscriber.finishCatchup()
+		if event.Sequence > w.cursor {
+			subscriber.catchingUp = false
 			return nil
 		}
-		if event.ID != uuid.Nil {
-			subscriber.catchupCursor = event.ID
-			w.remember(event.ID, event.Sequence)
-		}
-		if event.Name != "" && event.Sequence > subscriber.sequence && !w.sendOrDisconnect(id, subscriber, event) {
+		if !w.sendOrDisconnect(id, subscriber, event) {
 			return nil
 		}
-		if event.Terminal {
-			w.liveTerminal = true
-			subscriber.finishCatchup()
-			return nil
-		}
-		if subscriber.sequence >= w.cursorSequence {
-			subscriber.finishCatchup()
+		if subscriber.sequence == w.cursor {
+			subscriber.catchingUp = false
 			return nil
 		}
 	}
-	if subscriber.sequence >= w.cursorSequence || len(events) < watcherPageSize {
-		subscriber.finishCatchup()
+	if len(events) < watcherPageSize {
+		subscriber.catchingUp = false
 	}
 	return nil
 }
@@ -591,8 +460,7 @@ func (w *watcher) nextBackoff() time.Duration {
 	if next > w.hub.config.DatabaseMaxBackoff {
 		next = w.hub.config.DatabaseMaxBackoff
 	}
-	// A fixed 20 percent window prevents synchronized replicas without making
-	// test timing depend on an unbounded random source.
+	// A fixed 20 percent window spreads retries after a database outage.
 	window := next / 5
 	if window > 0 {
 		next = next - window + time.Duration(mathrand.Uint64N(uint64(2*window)+1))

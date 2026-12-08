@@ -8,12 +8,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"slices"
-
-	"github.com/GentleKingson/ocservia/control-plane/internal/database"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	enrollmentstore "github.com/GentleKingson/ocservia/control-plane/internal/enrollment/store"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"slices"
 )
 
 var (
@@ -66,7 +65,7 @@ func (s *Service) UserPasswordSealingKey(ctx context.Context, workspace, nodeID 
 	}
 	// Read current descriptors after the remote read, so a rotated/revoked
 	// enrollment cannot be served from a previously verified Signer binding.
-	err = postgres.Within(ctx, s.backend, database.RepeatableRead, func(tx *postgres.Tx) error {
+	err = postgres.Within(ctx, s.backend, pgx.RepeatableRead, func(tx *postgres.Tx) error {
 		store := tx.EnrollmentStore()
 		node, err := store.NodeByID(ctx, nodeID, enrollmentstore.Unlocked)
 		if err != nil {

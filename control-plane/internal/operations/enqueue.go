@@ -16,11 +16,13 @@ import (
 	tracecontext "github.com/GentleKingson/ocservia/control-plane/internal/platform/telemetry"
 	"github.com/GentleKingson/ocservia/control-plane/internal/semanticpayload"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 // ReplayTx runs after the caller locks the target and authorizes the mutation.
+// Its caller owns the transaction, including any domain receipt readback.
 func ReplayTx(ctx context.Context, tx *postgres.Tx, workspace uuid.UUID, key string, digest canonicalcbor.IntentDigest) (Operation, error) {
 	op, stored, err := tx.OperationStore().FindIdempotent(ctx, workspace, key)
 	if err != nil || op.ID == "" {
@@ -28,9 +30,6 @@ func ReplayTx(ctx context.Context, tx *postgres.Tx, workspace uuid.UUID, key str
 	}
 	if !digest.Matches(stored) {
 		return Operation{}, ErrIdempotencyConflict
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return Operation{}, fmt.Errorf("commit idempotent lookup: %w", err)
 	}
 	return op, nil
 }
@@ -77,7 +76,7 @@ func (s *Service) EnqueueTx(ctx context.Context, tx *postgres.Tx, intent QueueIn
 		return Operation{}, err
 	}
 	store := tx.OperationStore()
-	hash := intent.Digest.Current
+	hash := intent.Digest
 	if err := store.InsertIntent(ctx, operationstore.QueuedIntent{
 		ID: ids.Operation, WorkspaceID: intent.WorkspaceID, NodeID: intent.NodeID, CommandID: ids.Command,
 		RequestID: intent.RequestID, TraceID: tracecontext.TraceID(intent.Traceparent), IdempotencyKey: intent.Key,
@@ -108,7 +107,7 @@ func (s *Service) EnqueueTx(ctx context.Context, tx *postgres.Tx, intent QueueIn
 		}
 		check, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		confirmed := postgres.Within(check, s.backend, database.ReadCommitted, func(read *postgres.Tx) error {
+		confirmed := postgres.Within(check, s.backend, pgx.ReadCommitted, func(read *postgres.Tx) error {
 			existing, stored, err := read.OperationStore().FindIdempotent(check, intent.WorkspaceID, intent.Key)
 			if err != nil {
 				return err

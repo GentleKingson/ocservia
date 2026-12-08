@@ -24,6 +24,7 @@ import (
 	enrollmentstore "github.com/GentleKingson/ocservia/control-plane/internal/enrollment/store"
 	"github.com/GentleKingson/ocservia/control-plane/internal/ownersession"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 const (
@@ -119,7 +120,7 @@ func (s *Service) createBootstrapToken(ctx context.Context, spec BootstrapTokenS
 	if spec.ExpectedNodeName != "" {
 		expectedName = &spec.ExpectedNodeName
 	}
-	tx, err := postgres.Begin(ctx, s.backend, database.ReadCommitted)
+	tx, err := postgres.Begin(ctx, s.backend, pgx.ReadCommitted)
 	if err != nil {
 		return Token{}, fmt.Errorf("begin node bootstrap token transaction: %w", err)
 	}
@@ -158,7 +159,7 @@ func (s *Service) ValidateEnrollment(ctx context.Context, request *agentv1.Enrol
 	if err := verifyEnrollmentProof(request); err != nil {
 		return err
 	}
-	tx, err := postgres.Begin(ctx, s.backend, database.ReadCommitted)
+	tx, err := postgres.Begin(ctx, s.backend, pgx.ReadCommitted)
 	if err != nil {
 		return err
 	}
@@ -238,7 +239,7 @@ func (s *Service) Enroll(ctx context.Context, request *agentv1.EnrollRequest) (*
 	if err := verifyEnrollmentProof(request); err != nil {
 		return nil, err
 	}
-	tx, err := postgres.Begin(ctx, s.backend, database.ReadCommitted)
+	tx, err := postgres.Begin(ctx, s.backend, pgx.ReadCommitted)
 	if err != nil {
 		return nil, fmt.Errorf("begin node bootstrap enrollment: %w", err)
 	}
@@ -319,7 +320,7 @@ func (s *Service) Revoke(ctx context.Context, revocation Revocation) (NodeTrust,
 	if revocation.NodeID == uuid.Nil || revocation.IdentityID == uuid.Nil || revocation.SessionID == uuid.Nil || !validActor(revocation.ActorID, revocation.RequestID, revocation.Reason) {
 		return NodeTrust{}, ErrInvalidRequest
 	}
-	tx, err := postgres.Begin(ctx, s.backend, database.ReadCommitted)
+	tx, err := postgres.Begin(ctx, s.backend, pgx.ReadCommitted)
 	if err != nil {
 		return NodeTrust{}, fmt.Errorf("begin revocation: %w", err)
 	}
@@ -364,7 +365,7 @@ func (s *Service) Revoke(ctx context.Context, revocation Revocation) (NodeTrust,
 // ownership as delivery.
 func (s *Service) RecordRevocationSynchronized(ctx context.Context, trust NodeTrust, reason string, closed bool) (bool, error) {
 	var recorded bool
-	err := postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) error {
+	err := postgres.Within(ctx, s.backend, pgx.ReadCommitted, func(tx *postgres.Tx) error {
 		store := tx.TrustConvergenceStore()
 		var err error
 		recorded, err = store.RecordSynchronized(ctx, enrollmentstore.TrustJob{NodeID: trust.NodeID, EndpointID: trust.EndpointID, DesiredState: "revoked", Revision: trust.Revision, Reason: reason}, closed)
@@ -381,7 +382,7 @@ func (s *Service) CheckEndpoint(ctx context.Context, request *transportv1.CheckE
 	if !enroll && request.GetAlpn() != "ocserv-platform/agent/1" {
 		return false, nil
 	}
-	tx, err := postgres.Begin(ctx, s.backend, database.ReadCommitted)
+	tx, err := postgres.Begin(ctx, s.backend, pgx.ReadCommitted)
 	if err != nil {
 		return false, err
 	}
@@ -391,7 +392,7 @@ func (s *Service) CheckEndpoint(ctx context.Context, request *transportv1.CheckE
 }
 
 func (s *Service) ListNodeTrust(ctx context.Context) ([]*transportv1.NodeTrustBinding, error) {
-	tx, err := postgres.Begin(ctx, s.backend, database.ReadCommitted)
+	tx, err := postgres.Begin(ctx, s.backend, pgx.ReadCommitted)
 	if err != nil {
 		return nil, err
 	}
@@ -430,7 +431,7 @@ func (s *Service) AuthorizeSession(ctx context.Context, request *transportv1.Aut
 	var node enrollmentstore.Node
 	var capabilities []string
 	if err := func() error {
-		tx, err := postgres.Begin(ctx, s.backend, database.ReadCommitted)
+		tx, err := postgres.Begin(ctx, s.backend, pgx.ReadCommitted)
 		if err != nil {
 			return fmt.Errorf("begin session authorization: %w", err)
 		}
@@ -517,7 +518,7 @@ func (s *Service) AuthorizeSession(ctx context.Context, request *transportv1.Aut
 	// Phase 2: re-verify authority under FOR SHARE so any concurrent revocation
 	// or capability/revision mutation fails closed and immediately releases the
 	// newly opened session term before a session grant can be returned.
-	recheckTx, err := postgres.Begin(ctx, s.backend, database.ReadCommitted)
+	recheckTx, err := postgres.Begin(ctx, s.backend, pgx.ReadCommitted)
 	if err != nil {
 		return nil, fmt.Errorf("begin session authority confirmation: %w", err)
 	}

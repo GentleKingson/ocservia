@@ -19,6 +19,7 @@ import (
 	tracecontext "github.com/GentleKingson/ocservia/control-plane/internal/platform/telemetry"
 	"github.com/GentleKingson/ocservia/control-plane/internal/semanticpayload"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 var (
@@ -74,30 +75,25 @@ type AgentRolloutNode struct {
 	FailureCode string `json:"failure_code,omitempty"`
 }
 
-// AgentRolloutExclusion explains why a requested node was not selected.
-type AgentRolloutExclusion struct {
-	NodeID string `json:"node_id"`
-	Reason string `json:"reason"`
-}
-
 // AgentRollout is the durable fleet rollout read model. The Control Plane
 // owns the canary and batch advancement; the browser never loops over
 // per-node upgrade calls.
 type AgentRollout struct {
-	ID            string             `json:"id"`
-	WorkspaceID   string             `json:"workspace_id"`
-	TargetVersion string             `json:"target_version"`
-	State         string             `json:"state"`
-	BatchSize     int                `json:"batch_size"`
-	StopOnFailure bool               `json:"stop_on_failure"`
-	Reason        string             `json:"reason"`
-	CreatedBy     string             `json:"created_by"`
-	CurrentBatch  int                `json:"current_batch"`
-	PauseCode     string             `json:"pause_code,omitempty"`
-	CreatedAt     time.Time          `json:"created_at"`
-	UpdatedAt     time.Time          `json:"updated_at"`
-	Nodes         []AgentRolloutNode `json:"nodes,omitempty"`
-	Excluded      []json.RawMessage  `json:"excluded,omitempty"`
+	ID                   string                                      `json:"id"`
+	WorkspaceID          string                                      `json:"workspace_id"`
+	TargetVersion        string                                      `json:"target_version"`
+	State                string                                      `json:"state"`
+	BatchSize            int                                         `json:"batch_size"`
+	StopOnFailure        bool                                        `json:"stop_on_failure"`
+	Reason               string                                      `json:"reason"`
+	CreatedBy            string                                      `json:"created_by"`
+	CurrentBatch         int                                         `json:"current_batch"`
+	PauseCode            string                                      `json:"pause_code,omitempty"`
+	CreatedAt            time.Time                                   `json:"created_at"`
+	UpdatedAt            time.Time                                   `json:"updated_at"`
+	Nodes                []AgentRolloutNode                          `json:"nodes,omitempty"`
+	Excluded             []operationstore.RolloutExclusion           `json:"excluded,omitempty"`
+	HistoricalExclusions []operationstore.HistoricalRolloutExclusion `json:"historical_exclusions,omitempty"`
 }
 
 type CreateAgentRolloutRequest struct {
@@ -213,6 +209,7 @@ func rolloutFromRow(rollout rolloutRow, nodes []AgentRolloutNode) AgentRollout {
 		Reason: rollout.Reason, CreatedBy: rollout.CreatedBy.String(),
 		CurrentBatch: rollout.CurrentBatch, PauseCode: rollout.PauseCode,
 		CreatedAt: rollout.CreatedAt, UpdatedAt: rollout.UpdatedAt, Nodes: nodes, Excluded: rollout.Excluded,
+		HistoricalExclusions: rollout.HistoricalExclusions,
 	}
 }
 
@@ -227,7 +224,7 @@ func loadRolloutNodeObservation(ctx context.Context, store postgres.OperationSto
 // GetAgentRollout reads a workspace's rollout and its nodes in stable ordinal order.
 func (s *Service) GetAgentRollout(ctx context.Context, workspaceID, rolloutID uuid.UUID) (AgentRollout, error) {
 	var result AgentRollout
-	err := postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) error {
+	err := postgres.Within(ctx, s.backend, pgx.ReadCommitted, func(tx *postgres.Tx) error {
 		store := tx.OperationStore()
 		rollout, err := store.Rollout(ctx, rolloutID, false)
 		if err != nil {
@@ -253,7 +250,7 @@ func (s *Service) ListAgentRollouts(ctx context.Context, workspaceID uuid.UUID, 
 		limit = 50
 	}
 	rollouts := []AgentRollout{}
-	err := postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) error {
+	err := postgres.Within(ctx, s.backend, pgx.ReadCommitted, func(tx *postgres.Tx) error {
 		store := tx.OperationStore()
 		rows, err := store.Rollouts(ctx, workspaceID, limit)
 		if err != nil {
@@ -285,7 +282,7 @@ func rolloutNodeModels(rows []operationstore.RolloutNode) []AgentRolloutNode {
 
 func (s *Service) loadRollout(ctx context.Context, id uuid.UUID) (rolloutRow, error) {
 	var row rolloutRow
-	err := postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) (err error) {
+	err := postgres.Within(ctx, s.backend, pgx.ReadCommitted, func(tx *postgres.Tx) (err error) {
 		row, err = tx.OperationStore().Rollout(ctx, id, false)
 		return err
 	})
@@ -313,7 +310,7 @@ func (s *Service) CreateAgentRollout(ctx context.Context, request CreateAgentRol
 	}
 	digest := agentRolloutRequestDigest(target, sorted, request)
 	now := s.now().UTC()
-	tx, err := postgres.Begin(ctx, s.backend, database.ReadCommitted)
+	tx, err := postgres.Begin(ctx, s.backend, pgx.ReadCommitted)
 	if err != nil {
 		return AgentRollout{}, false, fmt.Errorf("begin agent rollout creation: %w", err)
 	}
@@ -347,15 +344,11 @@ func (s *Service) CreateAgentRollout(ctx context.Context, request CreateAgentRol
 	if err != nil {
 		return AgentRollout{}, false, err
 	}
-	exclusionsJSON, err := json.Marshal(exclusions)
-	if err != nil {
-		return AgentRollout{}, false, err
-	}
 	auditID, err := uuid.NewV7()
 	if err != nil {
 		return AgentRollout{}, false, err
 	}
-	if err := store.InsertRollout(ctx, operationstore.PendingRollout{ID: rolloutID, WorkspaceID: request.WorkspaceID, TargetVersion: target, BatchSize: request.BatchSize, Reason: reason, RequestHash: digest.Current[:], CreatedBy: request.ActorIdentityID, ActorSession: request.ActorSessionID, Exclusions: exclusionsJSON, CreatedAt: now, IdempotencyKey: request.IdempotencyKey}); err != nil {
+	if err := store.InsertRollout(ctx, operationstore.PendingRollout{ID: rolloutID, WorkspaceID: request.WorkspaceID, TargetVersion: target, BatchSize: request.BatchSize, Reason: reason, RequestHash: digest[:], CreatedBy: request.ActorIdentityID, ActorSession: request.ActorSessionID, Exclusions: exclusions, CreatedAt: now, IdempotencyKey: request.IdempotencyKey}); err != nil {
 		return AgentRollout{}, false, fmt.Errorf("insert agent rollout: %w", err)
 	}
 	for ordinal, node := range eligible {
@@ -365,7 +358,7 @@ func (s *Service) CreateAgentRollout(ctx context.Context, request CreateAgentRol
 	}
 	summary, _ := json.Marshal(map[string]any{
 		"target_version": target, "batch_size": request.BatchSize, "stop_on_failure": true,
-		"node_count": len(eligible), "node_ids": nodeIDStrings(sorted), "excluded": json.RawMessage(exclusionsJSON),
+		"node_count": len(eligible), "node_ids": nodeIDStrings(sorted), "excluded": exclusions,
 	})
 	if err := audit.AppendChainTx(ctx, tx, audit.ChainRecord{
 		EventID: auditID, WorkspaceID: request.WorkspaceID, ActorType: "user", ActorID: request.ActorID,
@@ -396,7 +389,7 @@ func (s *Service) ResumeAgentRollout(ctx context.Context, workspaceID, rolloutID
 		return AgentRollout{}, ErrRolloutInvalid
 	}
 	now := s.now().UTC()
-	tx, err := postgres.Begin(ctx, s.backend, database.ReadCommitted)
+	tx, err := postgres.Begin(ctx, s.backend, pgx.ReadCommitted)
 	if err != nil {
 		return AgentRollout{}, fmt.Errorf("begin agent rollout resume: %w", err)
 	}
@@ -443,8 +436,8 @@ type eligibleRolloutNode struct {
 	digest [sha256.Size]byte
 }
 
-func (s *Service) selectRolloutNodes(ctx context.Context, store postgres.OperationStore, workspaceID uuid.UUID, sorted []uuid.UUID, target string, now time.Time) ([]eligibleRolloutNode, []AgentRolloutExclusion, error) {
-	exclusions := make([]AgentRolloutExclusion, 0, len(sorted))
+func (s *Service) selectRolloutNodes(ctx context.Context, store postgres.OperationStore, workspaceID uuid.UUID, sorted []uuid.UUID, target string, now time.Time) ([]eligibleRolloutNode, []operationstore.RolloutExclusion, error) {
+	exclusions := make([]operationstore.RolloutExclusion, 0, len(sorted))
 	eligible := make([]eligibleRolloutNode, 0, len(sorted))
 	for _, nodeID := range sorted {
 		node, loadErr := store.RolloutObservation(ctx, nodeID, workspaceID)
@@ -456,7 +449,7 @@ func (s *Service) selectRolloutNodes(ctx context.Context, store postgres.Operati
 		}
 		exclusionReason, digest, ok := s.rolloutNodeEligibility(now, node, target)
 		if !ok {
-			exclusions = append(exclusions, AgentRolloutExclusion{NodeID: nodeID.String(), Reason: exclusionReason})
+			exclusions = append(exclusions, operationstore.RolloutExclusion{NodeID: nodeID.String(), Reason: exclusionReason})
 			continue
 		}
 		eligible = append(eligible, eligibleRolloutNode{nodeID: nodeID, digest: digest})

@@ -106,23 +106,6 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
-  "/operations/{operation_id}/events": {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    /** Watch durable operation state changes */
-    get: operations["watchOperationEvents"];
-    put?: never;
-    post?: never;
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
   "/operations/queue-metrics": {
     parameters: {
       query?: never;
@@ -1504,11 +1487,14 @@ export interface components {
       /** Format: date-time */
       updated_at: string;
       nodes?: components["schemas"]["AgentRolloutNode"][];
-      /** @description Current entries follow AgentRolloutExclusion. Historical stored JSON values remain readable unchanged. */
-      excluded?: (
-        | components["schemas"]["AgentRolloutExclusion"]
-        | (Record<string, never> | unknown[] | string | number | boolean | null)
-      )[];
+      excluded?: components["schemas"]["AgentRolloutExclusion"][];
+      /** @description Historical entries that could not fit the typed exclusion model without loss. */
+      historical_exclusions?: {
+        /** @description Position in the original array. */
+        ordinal: number;
+        /** @description Original stored JSON value serialized as text. */
+        raw: string;
+      }[];
     };
     AgentRolloutPage: {
       rollouts: components["schemas"]["AgentRollout"][];
@@ -1857,7 +1843,7 @@ export interface components {
     };
     VpnAuditPage: {
       items: components["schemas"]["VpnAuditRecord"][];
-      next_cursor?: string;
+      page: components["schemas"]["PageInfo"];
     };
     VpnAuditRecord: {
       event_type: string;
@@ -2129,35 +2115,6 @@ export interface operations {
       default: components["responses"]["Problem"];
     };
   };
-  watchOperationEvents: {
-    parameters: {
-      query?: {
-        /** @description Exclusive event cursor alternative to Last-Event-ID. */
-        after?: components["schemas"]["UuidV7"];
-      };
-      header?: {
-        "Last-Event-ID"?: components["schemas"]["UuidV7"];
-      };
-      path: {
-        operation_id: components["parameters"]["OperationId"];
-      };
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      /** @description SSE stream whose id field is a durable operation event ID. */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "text/event-stream": string;
-        };
-      };
-      400: components["responses"]["Problem"];
-      default: components["responses"]["Problem"];
-    };
-  };
   getOperationQueueMetrics: {
     parameters: {
       query?: never;
@@ -2219,8 +2176,8 @@ export interface operations {
       query?: {
         /** @description Optional management workspace assertion; cannot select a different workspace. */
         workspace_id?: components["schemas"]["UuidV7"];
-        /** @description Exclusive event cursor alternative to Last-Event-ID. */
-        after?: components["schemas"]["UuidV7"];
+        /** @description Without Last-Event-ID, latest (the default) starts strictly after the committed high-water; a UUID resumes exclusively after that retained event. */
+        after?: components["schemas"]["UuidV7"] | "latest";
       };
       header?: {
         /** @description Optional legacy assertion. If supplied, it must match the session's management workspace. */
@@ -2241,7 +2198,15 @@ export interface operations {
           "text/event-stream": string;
         };
       };
-      400: components["responses"]["Problem"];
+      /** @description Invalid or expired cursor. Reconnect at latest and refresh the REST snapshot. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
       401: components["responses"]["Problem"];
       default: components["responses"]["Problem"];
     };

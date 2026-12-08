@@ -68,7 +68,7 @@ func TestSingleAdminMutationAuthorization(t *testing.T) {
 			if tc.crossWorkspace {
 				target = uuid.Must(uuid.NewV7())
 			}
-			tx, err := postgres.Begin(t.Context(), mutationDB{tx: authStore}, database.ReadCommitted)
+			tx, err := postgres.Begin(t.Context(), mutationDB{tx: authStore}, pgx.ReadCommitted)
 			if err != nil {
 				t.Fatal(err)
 			}

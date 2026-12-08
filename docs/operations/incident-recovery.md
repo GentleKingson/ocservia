@@ -370,8 +370,7 @@ and [Controlled session and service operations](../reference/stable-contracts.md
    configuration plan and apply requests, reconcile or expire pending plans,
    and reconcile every nonterminal `config_apply` operation. Find open
    operations through `/api/v1/operations/queue-metrics`, or follow one
-   operation over REST or its resumable
-   `/api/v1/operations/{operation_id}/events` SSE stream (see
+   operation with `GET /api/v1/operations/{operation_id}` (see
    [Controller delivery](../reference/stable-contracts.md#controller-delivery)).
 2. Preserve the Agent's SQLite journal, privd's root effect store, and the
    Controller's operation, command, and result tables. Never delete the local

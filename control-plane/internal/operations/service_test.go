@@ -20,7 +20,7 @@ func testCommandSigner() *commandauth.Signer {
 	return commandauth.NewSignerFromSeed([32]byte{1})
 }
 
-func requestHash(r CreateRequest) [32]byte { return requestDigest(r).Current }
+func requestHash(r CreateRequest) [32]byte { return requestDigest(r) }
 
 func baseCreateRequest(payload Payload, action string) CreateRequest {
 	return CreateRequest{

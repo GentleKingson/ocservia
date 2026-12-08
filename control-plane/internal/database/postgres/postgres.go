@@ -52,20 +52,13 @@ func (b *Backend) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, e
 	return b.pool.BeginTx(ctx, options)
 }
 
-func Begin(ctx context.Context, db Database, isolation database.Isolation) (*Tx, error) {
-	var level pgx.TxIsoLevel
+func Begin(ctx context.Context, db Database, isolation pgx.TxIsoLevel) (*Tx, error) {
 	switch isolation {
-	case database.DefaultIsolation:
-	case database.ReadCommitted:
-		level = pgx.ReadCommitted
-	case database.RepeatableRead:
-		level = pgx.RepeatableRead
-	case database.Serializable:
-		level = pgx.Serializable
+	case "", pgx.ReadCommitted, pgx.RepeatableRead, pgx.Serializable:
 	default:
 		return nil, database.ErrUnsupported
 	}
-	tx, err := db.BeginTx(ctx, pgx.TxOptions{IsoLevel: level})
+	tx, err := db.BeginTx(ctx, pgx.TxOptions{IsoLevel: isolation})
 	if err != nil {
 		return nil, classify(err)
 	}

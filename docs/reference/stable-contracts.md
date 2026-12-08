@@ -94,8 +94,9 @@ a replacement intent or call `transportd` to mask a database error, and
 repeating bookkeeping for an already committed transition is idempotent even
 before an Agent result arrives.
 
-Clients can inspect operation progress over REST or subscribe to the resumable
-`/api/v1/operations/{operation_id}/events` SSE stream.
+Clients inspect operation progress with `GET /api/v1/operations/{operation_id}`.
+The separate operation event stream is retired; durable operation history remains,
+and [platform SSE](#event-streams) can signal when to refresh REST state.
 `/api/v1/operations/queue-metrics` reports unpublished event count, oldest age,
 queue depth, and `unknown` count for the authorized workspace. Dispatch and recovery rely
 only on the worker polling the PostgreSQL outbox every 200 ms and reaping
@@ -985,17 +986,14 @@ selects an automatic resolution from the range and this limit (assuming a
 returned sample or bucket timestamps and warns at the cap; exactly 2,000 points
 cannot distinguish a full result from truncation without additional API metadata.
 
-The SSE stream is only an invalidation signal, so clients fetch authoritative
-state via REST after connecting or reconnecting. A reconnecting client may
-supply its last seen event ID as a cursor. The request returns `400`
-(`invalid-cursor`) if that event is no longer visible within the caller's
-authorized scope.
+Clients use [platform SSE](#event-streams) as an invalidation signal, not as
+authoritative telemetry state.
 
 ### VPN audit history
 
 VPN lifecycle and optional conntrack audit records use a separate Agent-initiated bidirectional Iroh stream after the fenced handshake. A frame contains a four-byte big-endian size and one `VpnAuditBatch` with up to 32 events. The transportd daemon binds the batch to its authenticated peer, node, connection ID, and owner epoch. The Controller locks the active endpoint binding and checks the current active connection and epoch inside the PostgreSQL transaction. The reply contains the ordered event IDs from the committed batch. A missing or mismatched reply leaves the local SQLite records available for retry. A node and event ID uniquely identify a stored record within its audit category.
 
-A workspace administrator can query `GET /api/v1/audit/vpn`. Use `X-Workspace-ID` when the principal has access to multiple workspaces. All three sources accept an exact `username`, a `node_id` UUID, and an RFC 3339 time range with inclusive `since` and exclusive `until`.
+The administrator can query `GET /api/v1/audit/vpn`. Results use `items` plus `page` (`has_more` and optional `next_cursor`); the cursor remains opaque and specific to the selected source. All three sources accept an exact `username`, a `node_id` UUID, and an RFC 3339 time range with inclusive `since` and exclusive `until`.
 
 | Query kind | Time used for filtering and ordering | Retention |
 | --- | --- | --- |
@@ -1078,12 +1076,12 @@ Traffic quotas are expressed in integer bytes up to JavaScript's maximum safe in
 
 As session telemetry arrives, the Controller converts monotonic per-session byte counters into durable monthly and lifetime usage totals. Duplicate or replayed telemetry batches add zero bytes, and observations older than the stored session cursor are dropped. When a newer observation reports a lower byte count than the cursor (for example after a session or counter reset), the ingestion path starts a new counter epoch and adds the new reading directly instead of guessing what happened in the gap.
 
-Policy enforcement runs in the scheduler in a reentrant scan loop, so restarting the scheduler resumes the scan with deterministic idempotency keys. When an account crosses its quota or expiration timestamp, the scheduler enqueues a standard typed `user_disable` desired-state operation and leaves node command serialization to the worker. Uncertain command outcomes follow the normal unknown reconciliation path.
+Policy enforcement runs in the scheduler in a reentrant scan loop, so restarting the scheduler resumes the scan with deterministic idempotency keys. After rechecking a candidate under the node and desired user locks, the scheduler commits the policy execution record, desired state, typed operation, outbox, and audit together. No node calls run in that transaction. For unfinished records from earlier releases, only an exact scheduler intent for the preceding user version can prove an old operation committed. A matching record can be repaired without submitting another command. Uncertain command outcomes follow the normal unknown reconciliation path.
 
 At the start of a new UTC calendar month, the scheduler re-enables a user through a deterministic enable operation only if all of the following hold:
 
 - The user's policy is monthly and unexpired.
-- An earlier month's quota enforcement under the same policy version disabled the account, and the user is still at that disabled revision or that enforcement operation is still pending.
+- An earlier month's quota enforcement under the same policy version disabled the account, and the user is still at that disabled desired version.
 - Current-month usage is below the limit.
 
 Accounts that have expired or were disabled by an administrator or another policy revision stay disabled. Every scheduler pass emits a `user_operations.scheduler.run` trace span and structured completion log entry (and `alert_kind=user_operations.scheduler_failed` on failure), coordinated with [Controller assembly and roles](../architecture.md#controller-assembly-and-roles) and [`scheduler.go`](../../control-plane/internal/platform/app/scheduler.go).
@@ -1254,13 +1252,13 @@ Idempotent replay still prepares the target and checks current authorization. If
 
 ### Event streams
 
-SSE requires explicit, valid configuration at startup; invalid or incomplete settings fail server construction and close any already-allocated resources. All limits and intervals come from validated `OCSERV_SSE_*` settings, and invalid values abort startup. The hubs do not support runtime reconfiguration or per-request hub construction.
+SSE requires explicit, valid configuration at startup; invalid settings fail server construction. The platform hub does not support runtime reconfiguration or per-request construction.
 
-Platform and operation streams share a single admission manager. Safe production defaults cap concurrency at 128 streams globally, 8 per identity, 4 per session, 32 per workspace, and 16 per resource, backed by at most 64 active database watchers and a 128-event queue per subscriber. Admission runs before SSE headers are written: exceeding a per-scope limit returns 429, exhausting global stream or watcher capacity returns 503, and both responses include `Retry-After`. The manager deletes empty scope counters so the admission maps stay bounded by the global stream count.
+Production defaults cap streams at 128 globally (`OCSERV_SSE_GLOBAL_LIMIT`), 8 for the bootstrap administrator (`OCSERV_SSE_IDENTITY_LIMIT`), and 4 per session (`OCSERV_SSE_SESSION_LIMIT`), with at most 64 active watchers (`OCSERV_SSE_WATCHER_LIMIT`) and a 128-event queue per subscriber. Admission runs before SSE headers are written: exceeding the administrator or session limit returns 429, exhausting the global or watcher limit returns 503, and both include `Retry-After`. The workspace and resource settings are retired; if a custom deployment relied on either for a lower platform-stream cap, set the administrator limit to that lower value and keep the session limit at or below it.
 
-Individual subscribers never run their own database polling tickers. Instead, a single reference-counted watcher per active workspace or operation polls the durable event tables, starting when the first subscriber connects, and fans events out through bounded subscriber queues, so a burst of 1, 10, or 100 subscribers still generates only one steady-state query stream for that scope. On database errors, watchers back off exponentially with jitter up to 10 seconds. If a subscriber's queue fills up, the server disconnects that client so it can reconnect from its cursor without stalling peers. Watchers shut down once their last subscriber leaves, and server shutdown cancels all active watchers. Active streams reauthenticate and reauthorize every 30 seconds and close at session expiry or the 30-minute hard limit, whichever comes first; operation streams drain their terminal event before closing. SSE clients resume with `Last-Event-ID`, and the REST collection remains the authoritative source for full state rebuilds.
+`GET /api/v1/events/stream?after=latest` (also the default without a cursor) starts strictly after the committed platform event high-water. `Last-Event-ID` takes precedence over `after`; an explicit retained event ID resumes exclusively after that event. If the cursor is expired or outside the authorized scope, the server returns `400` (`invalid-cursor`). Reconnect at `latest` and rebuild state from REST after the stream opens. The Console refreshes REST snapshots on stream open and keeps polling when the stream is unavailable.
 
-Runtime metrics track active and unhealthy watcher counts, query volume, and backoff duration across the bounded series `sse_active_streams`, `sse_rejected_streams`, `sse_watchers`, `sse_unhealthy_watchers`, `sse_sql_queries`, `sse_slow_consumer_disconnects`, and `sse_database_backoff_seconds`. High-cardinality identifiers such as identity, session, workspace, and operation IDs are never used as metric keys or labels. Readiness fails while any active watcher is recovering from a durable event-table query error and returns to healthy once cursor catch-up succeeds.
+A shared watcher polls the durable event table and fans out through bounded queues; a lagging reconnect does not rewind other subscribers. The watcher uses numeric positions after admission, so deleting a cursor row cannot stall its next poll. Watchers back off on database errors and readiness fails while a watcher is recovering. If a queue fills up, the server disconnects that subscriber without blocking peers. The watcher stops when its last subscriber leaves. Sessions are revalidated every 30 seconds by default, and streams close at session expiry or the configured hard limit (30 minutes by default), whichever comes first.
 
 ## Database
 
@@ -1275,6 +1273,12 @@ applied versions in `goose_db_version`. The bootstrap schema lives in
 Keep applied migrations intact and add forward changes in a new numbered file.
 The owner command also provisions the required UTC telemetry partitions on
 each run before granting runtime privileges.
+
+[`0009_rollout_exclusions.sql`](../../control-plane/migrations/sql/0009_rollout_exclusions.sql)
+normalizes rollout exclusions to typed node and reason entries. Values that
+would lose information are stored separately as the original JSONB rendered
+to text with their original array positions. Rollout responses expose those
+values as `historical_exclusions`; the audit chain is unchanged.
 
 Controller startup checks the applied Goose version, verifies audit
 authenticity, and checks telemetry objects and runtime privileges. The
@@ -1292,7 +1296,7 @@ for release checks.
 
 Business services own a `postgres.Tx` and obtain their concrete stores from that transaction. PostgreSQL implements business locks with transaction advisory locks. A commit acknowledgement error leaves the transaction outcome unknown, so callers must not blindly replay writes.
 
-Within a single business operation, use the same transaction for all participating stores, including audit and outbox writes. `postgres.Within` provides bounded cleanup and does not retry. For database-only claim, completion, reaping, and lease work, use the opt-in `postgres.WithinRetry` helper, which makes at most three attempts and retries only when the transaction was a deadlock victim or hit a serialization failure with an acknowledged rollback. Connection loss, lock timeouts, ordinary constraint errors, and unknown commit outcomes return without retry. Callbacks passed to `postgres.WithinRetry` must never perform transport calls or other external mutations. The PostgreSQL boundary translates driver errors into shared categories such as `database.ErrDeadlock` and `database.ErrSerialization`.
+Within a single business operation, use the same transaction for all participating stores, including audit and outbox writes. Domains pass the pgx isolation constants to the transaction helpers; driver calls stay inside the PostgreSQL boundary. `postgres.Within` provides bounded cleanup and does not retry. For database-only claim, completion, reaping, and lease work, use the opt-in `postgres.WithinRetry` helper, which makes at most three attempts and retries only when the transaction was a deadlock victim or hit a serialization failure with an acknowledged rollback. Connection loss, lock timeouts, ordinary constraint errors, and unknown commit outcomes return without retry. Callbacks passed to `postgres.WithinRetry` must never perform transport calls or other external mutations. The PostgreSQL boundary translates driver errors into shared categories such as `database.ErrDeadlock` and `database.ErrSerialization`.
 
 Node connection ownership is scoped to the node ID, connection ID and monotonic epoch. Replacing a connection advances the epoch, and releasing it marks that exact binding inactive. Outbox and job claim leases retain their own independent deadlines.
 
@@ -1428,10 +1432,10 @@ HTTP timestamps use RFC 3339, and group membership responses expose ordered memb
 Behavior adapted from `mmtaee/ocserv-dashboard` is evaluated per upstream change, with the classification recorded in the machine-readable manifests `docs/upstream/v4.9-post1.manifest.json` and `docs/upstream/v4.9-post2.manifest.json`. Source coordinates and license are in [THIRD_PARTY_NOTICES](../../THIRD_PARTY_NOTICES.md). No upstream source files are copied verbatim into the repository. The boundaries below remain enforced.
 
 - Frontend user-policy form parsing, integer-byte conversion, and UTC normalization live in [`web/src/features/user-policy.ts`](../../web/src/features/user-policy.ts) and the handwritten `web/src/api/` layer, while node scoping, operation tracking, and workspace authorization are enforced by the Go control plane. Numeric form binding is validated at the frontend adapter boundary and re-validated server-side.
-- Quota and account-expiration rules are implemented through integer byte counters, explicit receive/transmit/combined accounting modes, UTC billing periods, desired-policy versus observed-usage separation, a database-leased scheduler, and typed disable commands, without running upstream GORM models or migrations.
+- Quota and account-expiration rules are implemented through integer byte counters, explicit receive/transmit/combined accounting modes, UTC billing periods, desired-policy versus observed-usage separation, and typed disable commands, without running upstream GORM models or migrations.
 - Rejected: direct local `occtl` calls, unmediated password or config file edits, Docker-socket execution, file-based cron journals, untracked background goroutines, permanent deletion of expired user records, wrapping local shell commands in GORM transactions, running synchronous restore calls with HTTP timeout exemptions, and importing legacy SQLite or password files from another product. ocservia does not expose a dashboard backup-upload endpoint.
 - In ocservia, `privd` serializes password creation, rotation, enable/disable, and group updates through a single adapter `Arc<Mutex>` that covers reading, staging, and atomic publication. Because that lock is in-process, external tools must not modify the managed `ocpasswd` file while `privd` is running.
-- Per-user policy enforcement (quota limits and RFC3339 `Z` expiration checks) is enforced by the scheduler under database leadership locks without external cron jobs (see [Users, groups and policy](#users-groups-and-policy)).
+- Per-user policy enforcement (quota limits and RFC3339 `Z` expiration checks) runs on the Controller scheduler without external cron jobs (see [Users, groups and policy](#users-groups-and-policy)).
 
 ### Adapter safeguards
 

@@ -160,7 +160,7 @@ async function search(more = false) {
     if (read.current()) {
       items.value = more ? [...(items.value ?? []), ...page.items] : page.items;
       displayed.value = submitted.kind ?? "sessions";
-      nextCursor.value = page.next_cursor;
+      nextCursor.value = page.page.next_cursor;
     }
   } catch {
     if (read.current()) error.value = t("vpnAuditLoadFailed");
@@ -197,7 +197,7 @@ async function download() {
         read.signal,
       );
       if (!read.current()) return;
-      if (!page.items.length && page.next_cursor)
+      if (!page.items.length && page.page.next_cursor)
         throw new Error("Empty VPN audit cursor page");
       const chunk = new Blob([
         page.items.map((row) => JSON.stringify(row)).join(",\n"),
@@ -213,7 +213,7 @@ async function download() {
       if (page.items.length) chunks.push(separator, chunk);
       exportBytes += chunk.size + separator.length;
       exportCount.value += page.items.length;
-      cursor = page.next_cursor;
+      cursor = page.page.next_cursor;
       if (cursor && cursors.has(cursor))
         throw new Error("Repeated VPN audit cursor");
       if (cursor) cursors.add(cursor);

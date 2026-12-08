@@ -3,7 +3,6 @@ import { expect, test } from "@playwright/test";
 import { installEventSourceStub } from "./fixtures";
 
 const alphaId = "019fc0a4-6d92-765c-a8a1-4af556614cc1";
-const latestEventId = "019fc0a4-6d92-765c-a8a1-4af556614cc2";
 
 async function mockAuthRoutes(
   page: Page,
@@ -53,9 +52,6 @@ async function mockAuthRoutes(
       body: JSON.stringify({ items: [], page: { has_more: false } }),
     });
   });
-  await page.route("**/api/v1/events?**", (route) =>
-    route.fulfill({ json: { items: [{ id: latestEventId }] } }),
-  );
   return state;
 }
 
@@ -74,7 +70,6 @@ test("local login returns to the requested console route and opens the workspace
   await expect(page.getByRole("heading", { name: "Nodes" })).toBeVisible();
   await expect(page.getByTestId("workspace")).toContainText("Alpha");
   await expect(page.locator("#workspace-select")).toHaveCount(0);
-  const streamQuery = new URLSearchParams({ after: latestEventId });
   await expect
     .poll(() =>
       page.evaluate(() => {
@@ -88,7 +83,7 @@ test("local login returns to the requested console route and opens the workspace
           .map((source) => source.url);
       }),
     )
-    .toEqual([`/api/v1/events/stream?${streamQuery}`]);
+    .toEqual(["/api/v1/events/stream?after=latest"]);
   expect(
     await page.evaluate(() =>
       sessionStorage.getItem("ocservia.login.return-to"),

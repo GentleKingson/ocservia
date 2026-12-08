@@ -4,7 +4,7 @@ import { client, read } from "./transport";
 import { getWorkspace } from "./workspace";
 
 export function eventStreamPath(after?: string): string {
-  return `/api/v1/events/stream${after ? `?${new URLSearchParams({ after })}` : ""}`;
+  return `/api/v1/events/stream?${new URLSearchParams({ after: after ?? "latest" })}`;
 }
 
 export function listEvents(

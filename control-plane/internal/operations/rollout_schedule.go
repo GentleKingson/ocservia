@@ -9,10 +9,10 @@ import (
 	"time"
 
 	"github.com/GentleKingson/ocservia/control-plane/internal/audit"
-	"github.com/GentleKingson/ocservia/control-plane/internal/database"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	tracecontext "github.com/GentleKingson/ocservia/control-plane/internal/platform/telemetry"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 // AdvanceAgentRollouts advances queued and running rollouts by at most one
@@ -26,7 +26,7 @@ func (s *Service) AdvanceAgentRollouts(ctx context.Context) error {
 		return nil
 	}
 	rolloutIDs := []uuid.UUID{}
-	err := postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) (err error) {
+	err := postgres.Within(ctx, s.backend, pgx.ReadCommitted, func(tx *postgres.Tx) (err error) {
 		rolloutIDs, err = tx.OperationStore().ActiveRollouts(ctx, rolloutAdvanceLimit)
 		return err
 	})
@@ -74,7 +74,7 @@ func (s *Service) advanceAgentRollout(ctx context.Context, rolloutID uuid.UUID) 
 // rollout moved forward and another pass may make further progress.
 func (s *Service) prepareRolloutAdvance(ctx context.Context, rolloutID uuid.UUID) ([]claimedRolloutNode, bool, error) {
 	now := s.now().UTC()
-	tx, err := postgres.Begin(ctx, s.backend, database.ReadCommitted)
+	tx, err := postgres.Begin(ctx, s.backend, pgx.ReadCommitted)
 	if err != nil {
 		return nil, false, fmt.Errorf("begin rollout advance: %w", err)
 	}
@@ -398,7 +398,7 @@ func (s *Service) dispatchRolloutNode(ctx context.Context, rolloutID uuid.UUID, 
 	if err != nil {
 		return false, err
 	}
-	tx, err := postgres.Begin(ctx, s.backend, database.ReadCommitted)
+	tx, err := postgres.Begin(ctx, s.backend, pgx.ReadCommitted)
 	if err != nil {
 		return false, fmt.Errorf("begin rollout dispatch record: %w", err)
 	}
@@ -414,7 +414,7 @@ func (s *Service) dispatchRolloutNode(ctx context.Context, rolloutID uuid.UUID, 
 }
 
 func (s *Service) recordRolloutNodeSkipped(ctx context.Context, rolloutID uuid.UUID, nodeID uuid.UUID, reason string) (bool, error) {
-	tx, err := postgres.Begin(ctx, s.backend, database.ReadCommitted)
+	tx, err := postgres.Begin(ctx, s.backend, pgx.ReadCommitted)
 	if err != nil {
 		return false, fmt.Errorf("begin rollout skip record: %w", err)
 	}
@@ -458,7 +458,7 @@ func (s *Service) recordRolloutNodeSkipped(ctx context.Context, rolloutID uuid.U
 }
 
 func (s *Service) releaseRolloutNodeClaim(ctx context.Context, rolloutID uuid.UUID, nodeID uuid.UUID) error {
-	tx, err := postgres.Begin(ctx, s.backend, database.ReadCommitted)
+	tx, err := postgres.Begin(ctx, s.backend, pgx.ReadCommitted)
 	if err != nil {
 		return fmt.Errorf("begin rollout claim release: %w", err)
 	}

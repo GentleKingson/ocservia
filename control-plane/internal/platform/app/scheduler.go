@@ -67,7 +67,6 @@ func (w maintenanceWork) run(ctx context.Context, concurrency int, logger *slog.
 			}
 			continue
 		}
-		var cleanup *useroperations.EnforcementCleanupError
 		isolate := step.isolated || errors.Is(err, database.ErrDeadlock) || errors.Is(err, database.ErrSerialization)
 		alert := "scheduler.step_failed"
 		switch {
@@ -75,7 +74,7 @@ func (w maintenanceWork) run(ctx context.Context, concurrency int, logger *slog.
 			alert, isolate = "scheduler.commit_unknown", false
 		case errors.Is(err, database.ErrUnavailable):
 			alert, isolate = "scheduler.database_unavailable", false
-		case step.name == "users" && errors.As(err, &cleanup) && errors.Is(cleanup, database.ErrPermission):
+		case step.name == "users" && errors.Is(err, useroperations.ErrLegacyCleanup) && errors.Is(err, database.ErrPermission):
 			alert, isolate = "user_operations.cleanup_failed", true
 		}
 		logger.ErrorContext(ctx, "background maintenance step failed", "alert_kind", alert, "step", step.name, "error", err,

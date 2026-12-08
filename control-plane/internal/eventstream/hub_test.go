@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -13,14 +12,6 @@ import (
 	"github.com/GentleKingson/ocservia/control-plane/internal/testutil"
 	"github.com/google/uuid"
 )
-
-func NewHub(config Config, fetch FetchFunc, resolve ResolveFunc) (*Hub, error) {
-	budget, err := NewWatcherBudget(config.Watchers)
-	if err != nil {
-		return nil, err
-	}
-	return NewHubWithWatcherBudget(config, budget, fetch, resolve)
-}
 
 func rejectNonNilCursor(_ context.Context, _ string, cursor uuid.UUID) (uint64, error) {
 	if cursor != uuid.Nil {
@@ -35,7 +26,7 @@ func TestSubscribersShareOnePollingWatcher(t *testing.T) {
 		config := DefaultConfig()
 		config.PollInterval = 100 * time.Millisecond
 		var queries atomic.Uint64
-		hub, err := NewHub(config, func(context.Context, string, uuid.UUID, int) ([]Event, error) {
+		hub, err := NewHub(config, func(context.Context, string, uint64, int) ([]Event, error) {
 			queries.Add(1)
 			return nil, nil
 		}, rejectNonNilCursor)
@@ -73,11 +64,11 @@ func TestSlowConsumerDisconnectedWithoutBlockingPeer(t *testing.T) {
 		config.PollInterval = 100 * time.Millisecond
 		config.SubscriberQueue = 8
 		var seq atomic.Uint64
-		hub, err := NewHub(config, func(context.Context, string, uuid.UUID, int) ([]Event, error) {
+		hub, err := NewHub(config, func(context.Context, string, uint64, int) ([]Event, error) {
 			events := make([]Event, 0, 8)
 			for range 8 {
 				n := seq.Add(1)
-				events = append(events, Event{ID: uuid.Must(uuid.NewV7()), Sequence: n, Name: "test", Data: []byte(fmt.Sprintf("%d", n))})
+				events = append(events, Event{ID: uuid.Must(uuid.NewV7()), Sequence: n, Data: []byte(fmt.Sprintf("%d", n))})
 			}
 			return events, nil
 		}, rejectNonNilCursor)
@@ -109,15 +100,15 @@ func TestDatabaseFailureBacksOffAndCursorRecovers(t *testing.T) {
 		var fail atomic.Bool
 		var eventID atomic.Value
 		fail.Store(true)
-		hub, err := NewHub(config, func(_ context.Context, _ string, after uuid.UUID, _ int) ([]Event, error) {
+		hub, err := NewHub(config, func(_ context.Context, _ string, after uint64, _ int) ([]Event, error) {
 			if fail.Load() {
 				return nil, errors.New("database paused")
 			}
 			id, _ := eventID.Load().(uuid.UUID)
-			if id == uuid.Nil || id == after {
+			if id == uuid.Nil || after >= 1 {
 				return nil, nil
 			}
-			return []Event{{ID: id, Sequence: 1, Name: "test", Data: []byte("recovered")}}, nil
+			return []Event{{ID: id, Sequence: 1, Data: []byte("recovered")}}, nil
 		}, rejectNonNilCursor)
 		testutil.NoError(t, err)
 		defer hub.Close()
@@ -141,74 +132,59 @@ func TestDatabaseFailureBacksOffAndCursorRecovers(t *testing.T) {
 	})
 }
 
-func TestLaggingReconnectDoesNotRewindOrStallLiveSubscribers(t *testing.T) {
+func TestLatestAndLaggingReconnectShareWatcherWithoutGaps(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		config := DefaultConfig()
-		config.PollInterval = 100 * time.Millisecond
-		config.SubscriberQueue = 32
-		var mu sync.Mutex
-		var events []Event
-		appendEvents := func(n int) {
-			mu.Lock()
-			defer mu.Unlock()
-			for range n {
-				seq := uint64(len(events) + 1)
-				events = append(events, Event{ID: uuid.Must(uuid.NewV7()), Sequence: seq, Name: "platform"})
-			}
+		var events [5]Event
+		for i := range events {
+			events[i] = Event{ID: uuid.Must(uuid.NewV7()), Sequence: uint64(i + 1)}
 		}
-		appendEvents(3)
-		fetch := func(_ context.Context, _ string, after uuid.UUID, limit int) ([]Event, error) {
-			mu.Lock()
-			defer mu.Unlock()
-			var out []Event
-			seen := after == uuid.Nil
-			for _, ev := range events {
-				if seen {
-					out = append(out, ev)
-					if len(out) >= limit {
-						break
-					}
-				}
-				if ev.ID == after {
-					seen = true
-				}
-			}
-			return out, nil
+		var committed, expired atomic.Uint64
+		committed.Store(3)
+		fetch := func(_ context.Context, _ string, after uint64, limit int) ([]Event, error) {
+			return events[after:min(after+uint64(limit), committed.Load())], nil
 		}
 		resolve := func(_ context.Context, _ string, cursor uuid.UUID) (uint64, error) {
-			mu.Lock()
-			defer mu.Unlock()
-			for _, ev := range events {
-				if ev.ID == cursor {
+			if cursor == uuid.Nil {
+				return committed.Load(), nil
+			}
+			for _, ev := range events[:committed.Load()] {
+				if ev.ID == cursor && ev.Sequence > expired.Load() {
 					return ev.Sequence, nil
 				}
 			}
 			return 0, ErrInvalidCursor
 		}
-		hub, err := NewHub(config, fetch, resolve)
+		hub, err := NewHub(DefaultConfig(), fetch, resolve)
 		testutil.NoError(t, err)
 		defer hub.Close()
 
 		live, err := hub.Subscribe(t.Context(), "ws", uuid.Nil)
 		testutil.NoError(t, err)
 		defer live.Close()
-		for want := uint64(1); want <= 3; want++ {
-			if ev := <-live.Events; ev.Sequence != want {
-				t.Fatalf("live seq=%d want %d", ev.Sequence, want)
-			}
-		}
-		mu.Lock()
 		firstID := events[0].ID
-		mu.Unlock()
 		lagging, err := hub.Subscribe(t.Context(), "ws", firstID)
 		testutil.NoError(t, err)
 		defer lagging.Close()
-		appendEvents(2)
+		committed.Store(4)
+		latest, err := hub.Subscribe(t.Context(), "ws", uuid.Nil)
+		testutil.NoError(t, err)
+		defer latest.Close()
+		committed.Store(5)
+		if ev := <-live.Events; ev.Sequence != 4 {
+			t.Fatalf("initial latest subscriber received %d instead of 4", ev.Sequence)
+		}
+		if ev := <-latest.Events; ev.Sequence != 5 {
+			t.Fatalf("latest subscriber joining a lagging watcher received %d instead of 5", ev.Sequence)
+		}
 		for want := uint64(2); want <= 5; want++ {
 			if ev := <-lagging.Events; ev.Sequence != want {
 				t.Fatalf("lagging seq=%d want %d", ev.Sequence, want)
 			}
+		}
+		expired.Store(1)
+		if _, err := hub.Subscribe(t.Context(), "ws", firstID); !errors.Is(err, ErrInvalidCursor) {
+			t.Fatalf("expired cursor was not rejected: %v", err)
 		}
 	})
 }

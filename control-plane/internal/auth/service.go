@@ -17,6 +17,7 @@ import (
 	"github.com/GentleKingson/ocservia/control-plane/internal/database"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 const SessionCookieName = "__Host-ocservia_session"
@@ -148,7 +149,7 @@ func (s *Service) createSession(ctx context.Context, subject string, local local
 }
 
 func (s *Service) withAuthentication(ctx context.Context, change func(*postgres.Tx, postgres.AuthenticationStore) error) error {
-	return postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) error {
+	return postgres.Within(ctx, s.backend, pgx.ReadCommitted, func(tx *postgres.Tx) error {
 		return change(tx, tx.AuthenticationStore())
 	})
 }

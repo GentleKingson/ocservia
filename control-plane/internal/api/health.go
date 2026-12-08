@@ -21,8 +21,7 @@ func (s *Server) ready(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, http.StatusServiceUnavailable, "https://ocservia.dev/problems/database-unavailable", "Service is not ready", "database dependency is unavailable")
 		return
 	}
-	_, platformHub, operationHub := s.eventStreamSnapshots()
-	if platformHub.UnhealthyWatchers+operationHub.UnhealthyWatchers > 0 {
+	if s.platformEvents != nil && s.platformEvents.Snapshot().UnhealthyWatchers > 0 {
 		writeProblem(w, r, http.StatusServiceUnavailable, "https://ocservia.dev/problems/event-stream-unavailable", "Service is not ready", "event stream watcher is recovering")
 		return
 	}

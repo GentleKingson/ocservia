@@ -6,11 +6,10 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"time"
-
-	"github.com/GentleKingson/ocservia/control-plane/internal/database"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"time"
 )
 
 // A second, domain-separated MAC authenticates the retained record and the
@@ -54,7 +53,7 @@ func (m *Manager) CompactDetails(ctx context.Context, days int) error {
 	if days < 90 || days > 2555 {
 		return errors.New("audit retention must be 90–2555 days")
 	}
-	return postgres.Within(ctx, m.backend, database.ReadCommitted, func(tx *postgres.Tx) error {
+	return postgres.Within(ctx, m.backend, pgx.ReadCommitted, func(tx *postgres.Tx) error {
 		store := tx.AuditStore()
 		now, err := store.Clock(ctx)
 		if err != nil {

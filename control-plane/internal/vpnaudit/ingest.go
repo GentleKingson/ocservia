@@ -12,9 +12,9 @@ import (
 
 	agent "github.com/GentleKingson/ocservia/control-plane/gen/proto/ocserv/platform/agent/v1"
 	wire "github.com/GentleKingson/ocservia/control-plane/gen/proto/ocserv/platform/transport/v1"
-	"github.com/GentleKingson/ocservia/control-plane/internal/database"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 var ErrInvalid = errors.New("invalid VPN audit batch")
@@ -68,7 +68,7 @@ func Ingest(ctx context.Context, backend postgres.Database, req *wire.StoreVpnAu
 		}
 		receipt.EventIds = append(receipt.EventIds, r.EventId)
 	}
-	err = postgres.Within(ctx, backend, database.ReadCommitted, func(tx *postgres.Tx) error {
+	err = postgres.Within(ctx, backend, pgx.ReadCommitted, func(tx *postgres.Tx) error {
 		endpointState, nodeStatus, e := tx.LockAuditTrust(ctx, node, req.EndpointId)
 		if e != nil {
 			return e

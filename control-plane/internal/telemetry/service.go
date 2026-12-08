@@ -10,12 +10,12 @@ import (
 	"time"
 
 	agentv1 "github.com/GentleKingson/ocservia/control-plane/gen/proto/ocserv/platform/agent/v1"
-	"github.com/GentleKingson/ocservia/control-plane/internal/database"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	platformtelemetry "github.com/GentleKingson/ocservia/control-plane/internal/platform/telemetry"
 	"github.com/GentleKingson/ocservia/control-plane/internal/releasecatalog"
 	telemetrystore "github.com/GentleKingson/ocservia/control-plane/internal/telemetry/store"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 const (
@@ -109,7 +109,7 @@ type HistoryPoint = telemetrystore.Point
 
 func (s *Service) ListIPBans(ctx context.Context, nodeID uuid.UUID, after, search string, limit int) ([]IPBan, bool, error) {
 	var result []IPBan
-	err := postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) (err error) {
+	err := postgres.Within(ctx, s.backend, pgx.ReadCommitted, func(tx *postgres.Tx) (err error) {
 		result, err = tx.TelemetryStore().IPBans(ctx, nodeID, after, search, limit+1)
 		return err
 	})
@@ -150,7 +150,7 @@ func (s *Service) applyAgentVersionState(node *Node) {
 }
 
 func (s *Service) ListNodesInWorkspace(ctx context.Context, workspaceID uuid.UUID, q telemetrystore.NodeQuery, agentStates []string) ([]Node, bool, error) {
-	isolation := database.ReadCommitted
+	isolation := pgx.ReadCommitted
 	if len(agentStates) != 0 {
 		if _, valid := canonicalSemver(s.recommendedAgentVersion); !valid {
 			if !slices.Contains(agentStates, AgentVersionStateUnknown) {
@@ -158,7 +158,7 @@ func (s *Service) ListNodesInWorkspace(ctx context.Context, workspaceID uuid.UUI
 			}
 			agentStates = nil // Without a recommendation every version is unknown.
 		} else {
-			isolation = database.RepeatableRead
+			isolation = pgx.RepeatableRead
 		}
 	}
 	limit := q.Limit
@@ -204,7 +204,7 @@ func (s *Service) ListNodesInWorkspace(ctx context.Context, workspaceID uuid.UUI
 
 func (s *Service) FleetSummary(ctx context.Context, workspaceID uuid.UUID) (telemetrystore.FleetSummary, error) {
 	var summary telemetrystore.FleetSummary
-	err := postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) (err error) {
+	err := postgres.Within(ctx, s.backend, pgx.ReadCommitted, func(tx *postgres.Tx) (err error) {
 		summary, err = tx.TelemetryStore().FleetSummary(ctx, workspaceID, s.now().Add(-OfflineAfter))
 		return err
 	})
@@ -214,7 +214,7 @@ func (s *Service) FleetSummary(ctx context.Context, workspaceID uuid.UUID) (tele
 func (s *Service) GetNode(ctx context.Context, id uuid.UUID) (Node, error) {
 	var stored telemetrystore.Node
 	var actions map[string]ActionAvailability
-	err := postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) (err error) {
+	err := postgres.Within(ctx, s.backend, pgx.ReadCommitted, func(tx *postgres.Tx) (err error) {
 		stored, err = tx.TelemetryStore().Node(ctx, id)
 		if err != nil {
 			return err
@@ -298,7 +298,7 @@ func (s *Service) ListSessions(ctx context.Context, nodeID uuid.UUID, q telemetr
 	limit := q.Limit
 	q.Limit++
 	var result []telemetrystore.ReadSession
-	err := postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) (err error) {
+	err := postgres.Within(ctx, s.backend, pgx.ReadCommitted, func(tx *postgres.Tx) (err error) {
 		result, err = tx.TelemetryStore().Sessions(ctx, nodeID, q)
 		return err
 	})
@@ -330,7 +330,7 @@ func (s *Service) History(ctx context.Context, nodeID uuid.UUID, metric, resolut
 		return nil, ErrInvalidRange
 	}
 	var points []HistoryPoint
-	err := postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) (err error) {
+	err := postgres.Within(ctx, s.backend, pgx.ReadCommitted, func(tx *postgres.Tx) (err error) {
 		points, err = tx.TelemetryStore().History(ctx, nodeID, metric, resolution, since.UTC(), until.UTC())
 		return err
 	})
@@ -342,7 +342,10 @@ func (s *Service) Maintain(ctx context.Context) error {
 	defer s.maintenanceMu.Unlock()
 	now := s.now().UTC()
 	ensurePartitions := s.partitionsEnsuredAt.IsZero() || now.Sub(s.partitionsEnsuredAt) >= time.Hour || now.Before(s.partitionsEnsuredAt)
-	err := postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) error {
+	err := postgres.Within(ctx, s.backend, pgx.ReadCommitted, func(tx *postgres.Tx) error {
+		if err := tx.LockTransportEventOrder(ctx); err != nil {
+			return err
+		}
 		store := tx.TelemetryStore()
 		if ensurePartitions {
 			if err := store.EnsureUpcomingPartitions(ctx); err != nil {

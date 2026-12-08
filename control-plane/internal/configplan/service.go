@@ -17,6 +17,7 @@ import (
 	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	"github.com/GentleKingson/ocservia/control-plane/internal/operations"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
@@ -93,7 +94,7 @@ func (s *Service) Create(ctx context.Context, request CreateRequest) (Plan, bool
 	}
 	var node configurationstore.Node
 	var hydrated Template
-	err := postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) error {
+	err := postgres.Within(ctx, s.backend, pgx.ReadCommitted, func(tx *postgres.Tx) error {
 		hydrated = request.Template
 		hydrated.Directives = slices.Clone(request.Template.Directives)
 		var err error
@@ -166,7 +167,7 @@ func (s *Service) Create(ctx context.Context, request CreateRequest) (Plan, bool
 
 func (s *Service) Get(ctx context.Context, id uuid.UUID) (Plan, error) {
 	var stored configurationstore.Plan
-	err := postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) (err error) {
+	err := postgres.Within(ctx, s.backend, pgx.ReadCommitted, func(tx *postgres.Tx) (err error) {
 		stored, err = tx.ConfigurationStore().Get(ctx, id)
 		return err
 	})
@@ -231,7 +232,7 @@ func (s *Service) Apply(ctx context.Context, request ApplyRequest) (operations.O
 		return operations.Operation{}, false, ErrStaleRevision
 	}
 	var input configurationstore.ApplyInput
-	if err := postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) (err error) {
+	if err := postgres.Within(ctx, s.backend, pgx.ReadCommitted, func(tx *postgres.Tx) (err error) {
 		input, err = tx.ConfigurationStore().ApplyInput(ctx, request.PlanID, request.IdempotencyKey)
 		return err
 	}); err != nil {
@@ -282,7 +283,7 @@ func (s *Service) Apply(ctx context.Context, request ApplyRequest) (operations.O
 }
 
 func (s *Service) Resource(ctx context.Context, id uuid.UUID) (workspaceID, nodeID uuid.UUID, err error) {
-	err = postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) error {
+	err = postgres.Within(ctx, s.backend, pgx.ReadCommitted, func(tx *postgres.Tx) error {
 		workspaceID, nodeID, err = tx.ConfigurationStore().Resource(ctx, id)
 		return err
 	})

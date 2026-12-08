@@ -12,7 +12,6 @@ import (
 
 	"github.com/GentleKingson/ocservia/control-plane/internal/auth"
 	"github.com/GentleKingson/ocservia/control-plane/internal/eventstream"
-	"github.com/GentleKingson/ocservia/control-plane/internal/transportevents"
 	"github.com/google/uuid"
 )
 
@@ -22,69 +21,25 @@ func (s *Server) initEventStreams(config eventstream.Config) error {
 	if err != nil {
 		return err
 	}
-	budget, err := eventstream.NewWatcherBudget(config.Watchers)
+	platformHub, err := eventstream.NewHub(config, s.fetchPlatformEvents, s.resolvePlatformEventCursor)
 	if err != nil {
 		manager.Close()
 		return err
 	}
-	platformHub, err := eventstream.NewHubWithWatcherBudget(config, budget, s.fetchPlatformEvents, s.resolvePlatformEventCursor)
-	if err != nil {
-		manager.Close()
-		return err
-	}
-	operationHub, err := eventstream.NewHubWithWatcherBudget(config, budget, s.fetchOperationEvents, s.resolveOperationEventCursor)
-	if err != nil {
-		manager.Close()
-		platformHub.Close()
-		return err
-	}
-	s.eventConfig, s.eventAdmission, s.platformEvents, s.operationEvents = config, manager, platformHub, operationHub
+	s.eventConfig, s.eventAdmission, s.platformEvents = config, manager, platformHub
 	return nil
 }
 
-func (s *Server) eventStreamComponents(operation bool) (eventstream.Config, *eventstream.Manager, *eventstream.Hub) {
-	s.eventStreamsMu.Lock()
-	defer s.eventStreamsMu.Unlock()
-	if operation {
-		return s.eventConfig, s.eventAdmission, s.operationEvents
-	}
-	return s.eventConfig, s.eventAdmission, s.platformEvents
-}
-
 func (s *Server) closeEventStreams() {
-	s.eventStreamsMu.Lock()
-	manager, platform, operations := s.eventAdmission, s.platformEvents, s.operationEvents
-	// Retain closed admission/hubs so late requests observe their closed state.
-	s.eventStreamsMu.Unlock()
-	if manager != nil {
-		manager.Close()
-	}
-	if platform != nil {
-		platform.Close()
-	}
-	if operations != nil {
-		operations.Close()
-	}
-}
-
-func (s *Server) eventStreamSnapshots() (eventstream.AdmissionSnapshot, eventstream.HubSnapshot, eventstream.HubSnapshot) {
-	s.eventStreamsMu.Lock()
-	defer s.eventStreamsMu.Unlock()
-	var admission eventstream.AdmissionSnapshot
-	var platform, operations eventstream.HubSnapshot
 	if s.eventAdmission != nil {
-		admission = s.eventAdmission.Snapshot()
+		s.eventAdmission.Close()
 	}
 	if s.platformEvents != nil {
-		platform = s.platformEvents.Snapshot()
+		s.platformEvents.Close()
 	}
-	if s.operationEvents != nil {
-		operations = s.operationEvents.Snapshot()
-	}
-	return admission, platform, operations
 }
 
-func (s *Server) fetchPlatformEvents(ctx context.Context, scope string, after uuid.UUID, limit int) ([]eventstream.Event, error) {
+func (s *Server) fetchPlatformEvents(ctx context.Context, scope string, after uint64, limit int) ([]eventstream.Event, error) {
 	workspaceID, err := uuid.Parse(scope)
 	if err != nil || workspaceID.Version() != 7 {
 		return nil, errors.New("event watcher workspace is invalid")
@@ -93,7 +48,7 @@ func (s *Server) fetchPlatformEvents(ctx context.Context, scope string, after uu
 	if service == nil {
 		return nil, errors.New("platform event source is unavailable")
 	}
-	events, _, err := service.ListEventsInWorkspace(ctx, workspaceID, after, limit, transportevents.ListEventsAscending)
+	events, err := service.StreamEvents(ctx, workspaceID, int64(after), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -110,7 +65,7 @@ func (s *Server) fetchPlatformEvents(ctx context.Context, scope string, after uu
 		if event.Sequence <= 0 {
 			return nil, errors.New("stored platform event sequence is invalid")
 		}
-		result = append(result, eventstream.Event{ID: id, Sequence: uint64(event.Sequence), Name: "platform", Data: data})
+		result = append(result, eventstream.Event{ID: id, Sequence: uint64(event.Sequence), Data: data})
 	}
 	return result, nil
 }
@@ -128,73 +83,16 @@ func (s *Server) resolvePlatformEventCursor(ctx context.Context, scope string, c
 	if err != nil {
 		return 0, err
 	}
-	if !visible || sequence <= 0 {
+	if !visible || (cursor != uuid.Nil && sequence == 0) || sequence < 0 {
 		return 0, eventstream.ErrInvalidCursor
 	}
 	return uint64(sequence), nil
 }
 
-func (s *Server) fetchOperationEvents(ctx context.Context, scope string, after uuid.UUID, limit int) ([]eventstream.Event, error) {
-	operationID, err := uuid.Parse(scope)
-	if err != nil || operationID.Version() != 7 || s.operations == nil {
-		return nil, errors.New("operation event source is unavailable")
-	}
-	events, state, err := s.operations.ListEventsWithState(ctx, operationID, after, limit)
-	if err != nil {
-		return nil, err
-	}
-	result := make([]eventstream.Event, 0, len(events)+1)
-	terminal := false
-	for _, event := range events {
-		id, err := uuid.Parse(event.ID)
-		if err != nil || id.Version() != 7 {
-			return nil, errors.New("stored operation event identifier is invalid")
-		}
-		data, err := json.Marshal(event)
-		if err != nil {
-			return nil, err
-		}
-		terminal = operationStateTerminal(event.State)
-		if event.Sequence <= 0 {
-			return nil, errors.New("stored operation event sequence is invalid")
-		}
-		result = append(result, eventstream.Event{ID: id, Sequence: uint64(event.Sequence), Name: "operation", Data: data, Terminal: terminal})
-	}
-	if len(result) == 0 && operationStateTerminal(state) {
-		result = append(result, eventstream.Event{Terminal: true})
-	}
-	return result, nil
-}
-
-func (s *Server) resolveOperationEventCursor(ctx context.Context, scope string, cursor uuid.UUID) (uint64, error) {
-	operationID, err := uuid.Parse(scope)
-	if err != nil || operationID.Version() != 7 || s.operations == nil {
-		return 0, eventstream.ErrInvalidCursor
-	}
-	sequence, visible, err := s.operations.EventSequence(ctx, operationID, cursor)
-	if err != nil {
-		return 0, err
-	}
-	if !visible || sequence <= 0 {
-		return 0, eventstream.ErrInvalidCursor
-	}
-	return uint64(sequence), nil
-}
-
-func operationStateTerminal(state string) bool {
-	switch state {
-	case "draft", "queued", "dispatched", "accepted", "running", "unknown", "offline_pending":
-		return false
-	default:
-		return state != ""
-	}
-}
-
-func (s *Server) serveEventStream(w http.ResponseWriter, r *http.Request, flusher http.Flusher, operation bool, scope, resource string, after uuid.UUID) {
-	config, admission, hub := s.eventStreamComponents(operation)
+func (s *Server) serveEventStream(w http.ResponseWriter, r *http.Request, flusher http.Flusher, after uuid.UUID) {
+	config := s.eventConfig
 	actor := principal(r)
-	key := eventAdmissionKey(actor, workspace(r), resource)
-	lease, err := admission.Acquire(key)
+	lease, err := s.eventAdmission.Acquire(actor.SessionID.String())
 	if err != nil {
 		s.writeStreamAdmissionError(w, r, config, err)
 		return
@@ -206,52 +104,49 @@ func (s *Server) serveEventStream(w http.ResponseWriter, r *http.Request, flushe
 		s.writeStreamAdmissionError(w, r, config, err)
 		return
 	}
-	subscription, err := hub.Subscribe(r.Context(), scope, after)
+	ctx, cancel := context.WithTimeout(r.Context(), lifetime)
+	defer cancel()
+	subscription, err := s.platformEvents.Subscribe(ctx, workspace(r).String(), after)
 	if err != nil {
 		s.writeStreamAdmissionError(w, r, config, err)
 		return
 	}
 	defer subscription.Close()
 
-	ctx, cancel := context.WithTimeout(r.Context(), lifetime)
-	defer cancel()
-
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache, no-store")
 	w.Header().Set("X-Accel-Buffering", "no")
-	flusher.Flush()
 	controller := http.NewResponseController(w)
+	_ = controller.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	flusher.Flush()
+	_ = controller.SetWriteDeadline(time.Time{})
 	keepalive := time.NewTicker(10 * time.Second)
 	revalidate := time.NewTicker(config.RevalidateInterval)
 	defer keepalive.Stop()
 	defer revalidate.Stop()
-	streamDone := subscription.Done
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case streamErr, ok := <-streamDone:
-			if ok && streamErr != nil {
-				return
-			}
-			// A graceful terminal watcher closes Done only after queueing the
-			// durable tail. Disable this arm and drain Events before returning.
-			streamDone = nil
+		case <-subscription.Done:
+			return
 		case event, ok := <-subscription.Events:
 			if !ok {
 				return
 			}
 			_ = controller.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			if _, err := fmt.Fprintf(w, "id: %s\nevent: %s\ndata: %s\n\n", event.ID, event.Name, event.Data); err != nil {
+			if _, err := fmt.Fprintf(w, "id: %s\nevent: platform\ndata: %s\n\n", event.ID, event.Data); err != nil {
 				return
 			}
 			flusher.Flush()
+			_ = controller.SetWriteDeadline(time.Time{})
 		case <-keepalive.C:
 			_ = controller.SetWriteDeadline(time.Now().Add(5 * time.Second))
 			if _, err := fmt.Fprint(w, ": keepalive\n\n"); err != nil {
 				return
 			}
 			flusher.Flush()
+			_ = controller.SetWriteDeadline(time.Time{})
 		case <-revalidate.C:
 			if !s.revalidateEventStream(ctx, r, actor) {
 				s.logger.WarnContext(ctx, "event stream authorization revoked", "request_id", requestID(r))
@@ -280,12 +175,11 @@ func eventStreamCursor(r *http.Request) (uuid.UUID, bool) {
 	cursor := strings.TrimSpace(r.Header.Get("Last-Event-ID"))
 	if cursor == "" {
 		cursor = strings.TrimSpace(r.URL.Query().Get("after"))
+		if cursor == "latest" {
+			return uuid.Nil, true
+		}
 	}
 	return parseOptionalUUIDv7(cursor)
-}
-
-func eventAdmissionKey(principal auth.Principal, workspaceID uuid.UUID, resource string) eventstream.AdmissionKey {
-	return eventstream.AdmissionKey{Identity: principal.IdentityID.String(), Session: principal.SessionID.String(), Workspace: workspaceID.String(), Resource: resource}
 }
 
 func (s *Server) revalidateEventStream(ctx context.Context, request *http.Request, expected auth.Principal) bool {
@@ -302,7 +196,7 @@ func (s *Server) writeStreamAdmissionError(w http.ResponseWriter, r *http.Reques
 	w.Header().Set("Retry-After", strconv.Itoa(int((config.RetryAfter+time.Second-1)/time.Second)))
 	if errors.Is(err, eventstream.ErrInvalidCursor) {
 		w.Header().Del("Retry-After")
-		writeProblem(w, r, http.StatusBadRequest, "https://ocservia.dev/problems/invalid-cursor", "Cursor is invalid", "Last-Event-ID is not visible in the authorized event scope")
+		writeProblem(w, r, http.StatusBadRequest, "https://ocservia.dev/problems/invalid-cursor", "Cursor is invalid", "the event cursor is no longer visible; rebuild state from REST and reconnect with after=latest")
 		return
 	}
 	if errors.Is(err, eventstream.ErrGlobalLimit) || errors.Is(err, eventstream.ErrWatcherLimit) || errors.Is(err, eventstream.ErrDatabaseBackoff) || errors.Is(err, eventstream.ErrClosed) {
@@ -313,5 +207,10 @@ func (s *Server) writeStreamAdmissionError(w http.ResponseWriter, r *http.Reques
 		writeProblem(w, r, http.StatusUnauthorized, "https://ocservia.dev/problems/unauthenticated", "Authentication required", "the authenticated session has expired")
 		return
 	}
-	writeProblem(w, r, http.StatusTooManyRequests, "https://ocservia.dev/problems/event-stream-limit", "Event stream limit reached", "the principal or resource event stream limit was reached")
+	if errors.Is(err, eventstream.ErrIdentityLimit) || errors.Is(err, eventstream.ErrSessionLimit) {
+		writeProblem(w, r, http.StatusTooManyRequests, "https://ocservia.dev/problems/event-stream-limit", "Event stream limit reached", "the administrator or session event stream limit was reached")
+		return
+	}
+	s.logger.ErrorContext(r.Context(), "position platform event stream", "error", err)
+	writeProblem(w, r, http.StatusServiceUnavailable, "https://ocservia.dev/problems/event-stream-unavailable", "Event stream unavailable", "events are temporarily unavailable")
 }

@@ -52,9 +52,8 @@ func (s *Server) streamEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	after, valid := eventStreamCursor(r)
 	if !valid {
-		writeProblem(w, r, http.StatusBadRequest, "https://ocservia.dev/problems/invalid-cursor", "Cursor is invalid", "Last-Event-ID must be a UUIDv7")
+		writeProblem(w, r, http.StatusBadRequest, "https://ocservia.dev/problems/invalid-cursor", "Cursor is invalid", "use a UUIDv7 cursor or after=latest")
 		return
 	}
-	workspaceID := workspace(r)
-	s.serveEventStream(w, r, flusher, false, workspaceID.String(), "workspace-events:"+workspaceID.String(), after)
+	s.serveEventStream(w, r, flusher, after)
 }

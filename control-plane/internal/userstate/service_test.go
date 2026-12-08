@@ -34,7 +34,7 @@ func TestMutationValidationAndPasswordFingerprintRedaction(t *testing.T) {
 
 func requestHash(r MutationRequest) [32]byte {
 	r.Members = normalizeMembers(r.Members)
-	return requestDigest(r).Current
+	return requestDigest(r)
 }
 
 func TestMembersAreCanonicalAndRequestHashBindsCiphertext(t *testing.T) {

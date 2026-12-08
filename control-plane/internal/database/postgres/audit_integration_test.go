@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/GentleKingson/ocservia/control-plane/internal/audit"
-	"github.com/GentleKingson/ocservia/control-plane/internal/database"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	"github.com/GentleKingson/ocservia/control-plane/internal/testfixture"
 	"github.com/google/uuid"
@@ -38,7 +37,7 @@ func runAuditControllerTest(t *testing.T, b postgres.Database, workspace, actor 
 	ctx := context.Background()
 	m := audit.NewManager(b, bytes.Repeat([]byte{7}, 32))
 	appendEvent := func(ctx context.Context, after func() error) error {
-		return postgres.Within(ctx, b, database.ReadCommitted, func(tx *postgres.Tx) error {
+		return postgres.Within(ctx, b, pgx.ReadCommitted, func(tx *postgres.Tx) error {
 			if err := audit.AppendChainTx(ctx, tx, audit.ChainRecord{WorkspaceID: workspace, ActorType: "user", ActorID: actor.String(), Action: "audit.workflow", ResourceType: "workspace", ResourceID: workspace, RequestID: uuid.NewString(), BeforeSummary: json.RawMessage(`{ "exact":9007199254740993.125,"null":null,"array":[true,"trailing ",null] }`), AfterSummary: json.RawMessage(" \n null \t")}); err != nil {
 				return err
 			}

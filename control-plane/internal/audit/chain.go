@@ -20,6 +20,7 @@ import (
 	"github.com/GentleKingson/ocservia/control-plane/internal/database"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 const (
@@ -299,7 +300,7 @@ func (m *Manager) Verify(ctx context.Context, workspaceID uuid.UUID) (Verificati
 	}
 	defer verificationAdmission.Unlock()
 	var verified chainVerification
-	err := postgres.Within(ctx, m.backend, database.RepeatableRead, func(tx *postgres.Tx) error {
+	err := postgres.Within(ctx, m.backend, pgx.RepeatableRead, func(tx *postgres.Tx) error {
 		var err error
 		verified, err = m.verifyTx(ctx, tx, workspaceID)
 		return err
@@ -409,7 +410,7 @@ func (m *Manager) Checkpoint(ctx context.Context, workspaceID uuid.UUID) error {
 	}
 	// Lease renewal can invalidate this snapshot before the final fence check.
 	// Retry only a rolled-back transaction, rechecking the chain and the fence.
-	return postgres.WithinRetry(ctx, m.backend, database.RepeatableRead, func(tx *postgres.Tx) error {
+	return postgres.WithinRetry(ctx, m.backend, pgx.RepeatableRead, func(tx *postgres.Tx) error {
 		if err := LockChainTx(ctx, tx, workspaceID); err != nil {
 			return err
 		}
@@ -525,7 +526,7 @@ func (m *Manager) EnsureAuthenticity(ctx context.Context) error {
 }
 
 func (m *Manager) ensureWorkspaceAuthenticity(ctx context.Context, workspaceID uuid.UUID) error {
-	return postgres.Within(ctx, m.backend, database.RepeatableRead, func(tx *postgres.Tx) error {
+	return postgres.Within(ctx, m.backend, pgx.RepeatableRead, func(tx *postgres.Tx) error {
 		if err := LockChainTx(ctx, tx, workspaceID); err != nil {
 			return err
 		}

@@ -21,6 +21,7 @@ import (
 	enrollmentstore "github.com/GentleKingson/ocservia/control-plane/internal/enrollment/store"
 	"github.com/GentleKingson/ocservia/control-plane/internal/privdattestation"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 const installEnrollmentPrefix = "obt2_"
@@ -110,7 +111,7 @@ func (s *Service) InstallationConfig(ctx context.Context, root string) (Installa
 		return InstallationConfig{}, ErrInvalidToken
 	}
 	digest, _ := bootstrapTokenDigest(child)
-	tx, err := postgres.Begin(ctx, s.backend, database.ReadCommitted)
+	tx, err := postgres.Begin(ctx, s.backend, pgx.ReadCommitted)
 	if err != nil {
 		return InstallationConfig{}, err
 	}
@@ -196,7 +197,7 @@ func (s *Service) lockInstallation(ctx context.Context, store postgres.Enrollmen
 // A consumed root token may only recover the same completed binding. Expiry
 // still prevents first registration; any key history prevents a second grant.
 func (s *Service) InstallationChallenge(ctx context.Context, request InstallationBinding) (InstallationChallenge, error) {
-	tx, err := postgres.Begin(ctx, s.backend, database.ReadCommitted)
+	tx, err := postgres.Begin(ctx, s.backend, pgx.ReadCommitted)
 	if err != nil {
 		return InstallationChallenge{}, err
 	}
@@ -229,7 +230,7 @@ func (s *Service) RegisterInstallationKey(ctx context.Context, request Installat
 	if hex.EncodeToString(registration.ControllerNonce) != challenge.NonceHex || hex.EncodeToString(registration.CredentialContextSha256) != challenge.ContextHex {
 		return "", ErrInvalidToken
 	}
-	tx, err := postgres.Begin(ctx, s.backend, database.ReadCommitted)
+	tx, err := postgres.Begin(ctx, s.backend, pgx.ReadCommitted)
 	if err != nil {
 		return "", err
 	}

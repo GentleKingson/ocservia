@@ -9,6 +9,7 @@ import (
 	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	"github.com/GentleKingson/ocservia/control-plane/internal/transportclient"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 const (
@@ -24,7 +25,7 @@ func (s *Service) ListEventsInWorkspace(ctx context.Context, workspace, after uu
 		return nil, false, errors.New("event order must be asc or desc")
 	}
 	var events []Event
-	err := postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) (err error) {
+	err := postgres.Within(ctx, s.backend, pgx.ReadCommitted, func(tx *postgres.Tx) (err error) {
 		events, err = tx.TransportEventStore().Events(ctx, workspace, after, limit+1, order == ListEventsDescending)
 		return err
 	})
@@ -38,12 +39,19 @@ func (s *Service) ListEventsInWorkspace(ctx context.Context, workspace, after uu
 	return events, more, nil
 }
 
+func (s *Service) StreamEvents(ctx context.Context, workspace uuid.UUID, after int64, limit int) (events []Event, err error) {
+	err = postgres.Within(ctx, s.backend, pgx.ReadCommitted, func(tx *postgres.Tx) (err error) {
+		events, err = tx.TransportEventStore().StreamEvents(ctx, workspace, after, limit)
+		return err
+	})
+	return events, err
+}
+
+// EventSequenceInWorkspace resolves a scoped cursor, or the global committed
+// high-water when event is nil (zero if there are no events).
 func (s *Service) EventSequenceInWorkspace(ctx context.Context, workspace, event uuid.UUID) (int64, bool, error) {
-	if workspace == uuid.Nil || event == uuid.Nil {
-		return 0, false, nil
-	}
 	var sequence int64
-	err := postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) (err error) {
+	err := postgres.Within(ctx, s.backend, pgx.ReadCommitted, func(tx *postgres.Tx) (err error) {
 		sequence, err = tx.TransportEventStore().EventSequence(ctx, workspace, event)
 		return err
 	})
@@ -57,7 +65,7 @@ func (s *Service) EventSequenceInWorkspace(ctx context.Context, workspace, event
 }
 
 func (s *Service) ReconcileEventGap(ctx context.Context, _ transportclient.NodeConnectionReader) error {
-	return postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) error {
+	return postgres.Within(ctx, s.backend, pgx.ReadCommitted, func(tx *postgres.Tx) error {
 		if err := tx.TransportEventStore().InvalidateCursor(ctx); err != nil {
 			return fmt.Errorf("invalidate transport cursor after event gap: %w", err)
 		}

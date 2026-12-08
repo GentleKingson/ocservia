@@ -12,7 +12,7 @@ func (s *Server) timeout(next http.Handler) http.Handler {
 	next = s.trackRequests(next)
 	timed := http.TimeoutHandler(next, s.requestTimeout, `{"type":"https://ocservia.dev/problems/timeout","title":"Request timed out","status":503}`)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/v1/events/stream" || strings.HasSuffix(r.URL.Path, "/events") && strings.HasPrefix(r.URL.Path, "/api/v1/operations/") {
+		if r.URL.Path == "/api/v1/events/stream" {
 			next.ServeHTTP(w, r)
 			return
 		}

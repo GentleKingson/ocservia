@@ -12,31 +12,39 @@ type TransportEventStore struct{ store }
 
 func (t *Tx) TransportEventStore() TransportEventStore { return TransportEventStore{t.store} }
 
+const platformEventRows = `SELECT e.event_id::text,e.node_id::text,e.event_type,e.traceparent,e.occurred_at,e.ingest_sequence
+ FROM transport_events e JOIN nodes n ON n.id=e.node_id WHERE n.workspace_id=$1`
+
+func scanPlatformEvent(r Rows) (v transportstore.Event, err error) {
+	err = r.Scan(&v.ID, &v.NodeID, &v.Type, &v.Traceparent, &v.OccurredAt, &v.Sequence)
+	return
+}
+
 func (s TransportEventStore) Events(ctx context.Context, workspace, after uuid.UUID, limit int, descending bool) ([]transportstore.Event, error) {
 	comparison, order := ">", "ASC"
 	if descending {
 		comparison, order = "<", "DESC"
 	}
-	const base = `SELECT e.event_id::text,e.node_id::text,e.event_type,e.traceparent,e.occurred_at,e.ingest_sequence FROM transport_events e JOIN nodes n ON n.id=e.node_id`
-	var suffix string
-	var args []any
-	switch {
-	case workspace == uuid.Nil && after == uuid.Nil:
-		suffix, args = ` ORDER BY e.ingest_sequence `+order+` LIMIT $1`, []any{limit}
-	case workspace == uuid.Nil:
-		suffix, args = ` WHERE e.ingest_sequence `+comparison+` (SELECT ingest_sequence FROM transport_events WHERE event_id=$1) ORDER BY e.ingest_sequence `+order+` LIMIT $2`, []any{after, limit}
-	case after == uuid.Nil:
-		suffix, args = ` WHERE n.workspace_id=$1 ORDER BY e.ingest_sequence `+order+` LIMIT $2`, []any{workspace, limit}
-	default:
-		suffix, args = ` WHERE e.ingest_sequence `+comparison+` (SELECT c.ingest_sequence FROM transport_events c JOIN nodes cn ON cn.id=c.node_id WHERE c.event_id=$1 AND cn.workspace_id=$2) AND n.workspace_id=$2 ORDER BY e.ingest_sequence `+order+` LIMIT $3`, []any{after, workspace, limit}
+	query := platformEventRows
+	args := []any{workspace, limit}
+	if after != uuid.Nil {
+		query += ` AND e.ingest_sequence ` + comparison + ` (SELECT c.ingest_sequence FROM transport_events c JOIN nodes cn ON cn.id=c.node_id WHERE c.event_id=$3 AND cn.workspace_id=$1)`
+		args = append(args, after)
 	}
-	return collectRows(ctx, s.store, base+suffix, func(r Rows) (v transportstore.Event, err error) {
-		err = r.Scan(&v.ID, &v.NodeID, &v.Type, &v.Traceparent, &v.OccurredAt, &v.Sequence)
-		return
-	}, args...)
+	return collectRows(ctx, s.store, query+` ORDER BY e.ingest_sequence `+order+` LIMIT $2`, scanPlatformEvent, args...)
+}
+
+func (s TransportEventStore) StreamEvents(ctx context.Context, workspace uuid.UUID, after int64, limit int) ([]transportstore.Event, error) {
+	return collectRows(ctx, s.store, platformEventRows+` AND e.ingest_sequence>$2 ORDER BY e.ingest_sequence LIMIT $3`, scanPlatformEvent, workspace, after, limit)
 }
 
 func (s TransportEventStore) EventSequence(ctx context.Context, workspace, event uuid.UUID) (v int64, err error) {
+	if event == uuid.Nil {
+		// This server-side position is never exposed as a cursor. A global
+		// high-water avoids scanning other workspaces' history on latest.
+		err = s.QueryRow(ctx, `SELECT COALESCE((SELECT ingest_sequence FROM transport_events ORDER BY ingest_sequence DESC LIMIT 1),0)`).Scan(&v)
+		return
+	}
 	err = s.QueryRow(ctx, `SELECT e.ingest_sequence FROM transport_events e JOIN nodes n ON n.id=e.node_id WHERE e.event_id=$1 AND n.workspace_id=$2`, event, workspace).Scan(&v)
 	return
 }
@@ -50,6 +58,14 @@ func (s TransportEventStore) InvalidateCursor(ctx context.Context) error {
 }
 
 type TransportIngressStore struct{ store }
+
+// LockTransportEventOrder must precede other locks in transactions that append
+// transport events. A sequence allocated by an uncommitted writer must never
+// become visible after a higher sequence has been returned to an SSE reader.
+func (t *Tx) LockTransportEventOrder(ctx context.Context) error {
+	_, err := t.Exec(ctx, `SELECT pg_advisory_xact_lock(734821034)`)
+	return err
+}
 
 func (t *Tx) TransportIngressStore() TransportIngressStore {
 	return TransportIngressStore{t.store}

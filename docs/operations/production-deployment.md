@@ -1124,17 +1124,11 @@ backend/role settings intact across upgrades.
 
 The owner runs the embedded Goose migrations in ascending version order, starting with `control-plane/migrations/sql/0001_initial_schema.sql` on an empty database. The runtime requires the exact embedded head. Preserve migration history across updates.
 
-Policy cleanup requires `DELETE` privilege on `user_policy_enforcements`,
-granted to the configured runtime role on PostgreSQL. The grant itself is at
-the table level, but store predicates restrict deletion to eligible unfinished
-records. Other table or DDL privileges remain unchanged. Replacing binaries
-without running the migration step will not repair missing grants.
-
-After the upgrade completes, confirm that migrations and background maintenance
-run without logging `user_operations.cleanup_failed`. If the runtime role lacks
-`DELETE`, the user policy step reports the failure and the remaining maintenance
-steps continue. Restore the grant by rerunning the owner migration entry point.
-The user policy step retries on its normal tick.
+The runtime role retains the table-level `DELETE` grant on
+`user_policy_enforcements`. The Controller uses it only for unmatched unfinished
+claims from the pre-atomic scheduler; new transitions do not create unfinished
+claims. If maintenance reports `user_operations.cleanup_failed` for missing
+privileges, rerun the owner migration entry point to restore the grant.
 
 #### Database cutover
 

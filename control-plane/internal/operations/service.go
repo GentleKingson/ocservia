@@ -19,6 +19,7 @@ import (
 	operationstore "github.com/GentleKingson/ocservia/control-plane/internal/operations/store"
 	"github.com/GentleKingson/ocservia/control-plane/internal/releasecatalog"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
@@ -100,8 +101,6 @@ type ArtifactMetadata struct {
 }
 
 type Operation = operationstore.Operation
-
-type Event = operationstore.Event
 
 type Dispatch = operationstore.Dispatch
 
@@ -185,7 +184,7 @@ func (s *Service) Create(ctx context.Context, request CreateRequest) (Operation,
 	}
 	now := s.now().UTC()
 	digest := requestDigest(request)
-	tx, err := postgres.Begin(ctx, s.backend, database.ReadCommitted)
+	tx, err := postgres.Begin(ctx, s.backend, pgx.ReadCommitted)
 	if err != nil {
 		return Operation{}, false, fmt.Errorf("begin operation transaction: %w", err)
 	}
@@ -218,8 +217,13 @@ func (s *Service) Create(ctx context.Context, request CreateRequest) (Operation,
 			return Operation{}, false, err
 		}
 	}
-	if existing, err := ReplayTx(ctx, tx, workspaceID, request.IdempotencyKey, digest); err != nil || existing.ID != "" {
-		return existing, err == nil, err
+	if existing, err := ReplayTx(ctx, tx, workspaceID, request.IdempotencyKey, digest); err != nil {
+		return Operation{}, false, err
+	} else if existing.ID != "" {
+		if err := tx.Commit(ctx); err != nil {
+			return Operation{}, false, fmt.Errorf("commit idempotent lookup: %w", err)
+		}
+		return existing, true, nil
 	}
 	if upgrade.RolloutID != uuid.Nil {
 		observation, err := s.lockRolloutObservation(ctx, intentStore, request, upgrade, nodeStatus, now)
@@ -295,57 +299,8 @@ func (s *Service) Create(ctx context.Context, request CreateRequest) (Operation,
 	return operation, false, nil
 }
 
-// ListEventsWithState returns operation events after cursor and, when no new
-// events are present, reads the operation's current state within the same
-// transaction so SSE watchers detect already-terminal operations without a
-// second transaction or join.
-func (s *Service) ListEventsWithState(ctx context.Context, operationID, after uuid.UUID, limit int) ([]Event, string, error) {
-	if limit < 1 || limit > 200 {
-		return nil, "", ErrInvalidRequest
-	}
-	var events []Event
-	var state string
-	err := postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) (err error) {
-		store := tx.OperationStore()
-		events, err = store.Events(ctx, operationID, after, limit)
-		if err != nil {
-			return err
-		}
-		if len(events) == 0 {
-			state, err = store.OperationState(ctx, operationID)
-			return err
-		}
-		return nil
-	})
-	if err != nil {
-		if errors.Is(err, database.ErrNotFound) {
-			return nil, "", database.ErrNotFound
-		}
-		return nil, "", fmt.Errorf("list operation events: %w", err)
-	}
-	return events, state, nil
-}
-
-func (s *Service) EventSequence(ctx context.Context, operationID, eventID uuid.UUID) (int64, bool, error) {
-	if operationID == uuid.Nil || eventID == uuid.Nil {
-		return 0, false, nil
-	}
-	var sequence int64
-	err := postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) (err error) {
-		sequence, err = tx.OperationStore().EventSequence(ctx, operationID, eventID)
-		return err
-	})
-	if errors.Is(err, database.ErrNotFound) {
-		return 0, false, nil
-	}
-	if err != nil {
-		return 0, false, fmt.Errorf("resolve operation event cursor: %w", err)
-	}
-	return sequence, true, nil
-}
-
 func (s *Service) Expire(ctx context.Context) error {
-	return postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) error {
+	return postgres.Within(ctx, s.backend, pgx.ReadCommitted, func(tx *postgres.Tx) error {
 		return tx.OperationStore().ExpireQueued(ctx)
 	})
 }

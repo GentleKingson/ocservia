@@ -1,7 +1,6 @@
 package store
 
 import (
-	"encoding/json"
 	"errors"
 	"time"
 
@@ -30,14 +29,6 @@ type Operation struct {
 	CreatedAt              time.Time  `json:"created_at"`
 	UpdatedAt              time.Time  `json:"updated_at"`
 	ExpiresAt              *time.Time `json:"expires_at,omitempty"`
-}
-
-type Event struct {
-	ID          string    `json:"id"`
-	OperationID string    `json:"operation_id"`
-	State       string    `json:"state"`
-	OccurredAt  time.Time `json:"occurred_at"`
-	Sequence    int64     `json:"-"`
 }
 
 type Summary struct {
@@ -109,13 +100,24 @@ type RecoveryProjection struct {
 	At                                  time.Time
 }
 
+type RolloutExclusion struct {
+	NodeID string `json:"node_id"`
+	Reason string `json:"reason"`
+}
+
+type HistoricalRolloutExclusion struct {
+	Ordinal int    `json:"ordinal"`
+	Raw     string `json:"raw"`
+}
+
 type Rollout struct {
 	ID, WorkspaceID, CreatedBy, ActorSession uuid.UUID
 	TargetVersion, State, Reason, PauseCode  string
 	BatchSize, CurrentBatch                  int
 	StopOnFailure                            bool
 	RequestHash                              []byte
-	Excluded                                 []json.RawMessage
+	Excluded                                 []RolloutExclusion
+	HistoricalExclusions                     []HistoricalRolloutExclusion
 	CreatedAt, UpdatedAt                     time.Time
 }
 
@@ -136,7 +138,7 @@ type PendingRollout struct {
 	TargetVersion, Reason, IdempotencyKey    string
 	BatchSize                                int
 	RequestHash                              []byte
-	Exclusions                               json.RawMessage
+	Exclusions                               []RolloutExclusion
 	CreatedAt                                time.Time
 }
 

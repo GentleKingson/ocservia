@@ -13,6 +13,7 @@ import (
 	operationstore "github.com/GentleKingson/ocservia/control-plane/internal/operations/store"
 	"github.com/GentleKingson/ocservia/control-plane/internal/telemetry"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 // pendingUpgrade is one scheduled single-node agent upgrade together with the
@@ -34,7 +35,7 @@ type agentUpgradeDecision struct {
 // outcome and a fresh observation of the target version.
 func (s *Service) ReconcileAgentUpgrades(ctx context.Context) error {
 	var pending []pendingUpgrade
-	err := postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) (err error) {
+	err := postgres.Within(ctx, s.backend, pgx.ReadCommitted, func(tx *postgres.Tx) (err error) {
 		pending, err = tx.OperationStore().PendingUpgrades(ctx, reconciliationBatchLimit)
 		return err
 	})
@@ -111,7 +112,7 @@ func (s *Service) applyAgentUpgradeTerminal(ctx context.Context, upgrade pending
 	// operation, command, and outbox; only the projection lags behind.
 	genericTerminal := upgrade.OperationState == "expired" || upgrade.OperationState == "superseded"
 	unchanged := false
-	err := postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) error {
+	err := postgres.Within(ctx, s.backend, pgx.ReadCommitted, func(tx *postgres.Tx) error {
 		if err := tx.OperationStore().UpgradeTerminal(ctx, operationstore.UpgradeTransition{OperationID: upgrade.OperationID, CommandID: upgrade.CommandID, State: decision.State, OperationState: upgrade.OperationState, CommandState: commandState, GenericTerminal: genericTerminal, At: now}); err != nil {
 			unchanged = errors.Is(err, database.ErrNotFound)
 			return err
@@ -151,7 +152,7 @@ func (s *Service) applyAgentUpgradeTerminal(ctx context.Context, upgrade pending
 func (s *Service) applyAgentUpgradeProgress(ctx context.Context, upgrade pendingUpgrade, decision agentUpgradeDecision) error {
 	now := s.now().UTC()
 	unchanged := false
-	err := postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) error {
+	err := postgres.Within(ctx, s.backend, pgx.ReadCommitted, func(tx *postgres.Tx) error {
 		err := tx.OperationStore().UpgradeProgress(ctx, operationstore.UpgradeTransition{OperationID: upgrade.OperationID, State: decision.State, At: now})
 		unchanged = errors.Is(err, database.ErrNotFound)
 		return err

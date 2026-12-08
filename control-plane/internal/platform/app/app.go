@@ -81,16 +81,10 @@ func Run(ctx context.Context, cfg config.Config, build BuildInfo, logger, access
 func runController(ctx context.Context, cfg config.Config, build BuildInfo, backend postgres.Database, auditManager *audit.Manager, logger, accessLogger *slog.Logger, shutdownDeadline func() time.Time) (runErr error) {
 	life := newLifecycle(ctx, shutdownDeadline, logger)
 	stopPprof := startPprof(cfg.PprofAddress, logger)
-	var closeWorkerTransport func()
 	var controlTransport *transportclient.Client
 	defer func() {
 		runErr = life.close(runErr)
-		if controlTransport != nil {
-			_ = controlTransport.Close()
-		}
-		if closeWorkerTransport != nil {
-			closeWorkerTransport()
-		}
+		_ = controlTransport.Close()
 		stopPprof()
 		if errors.Is(runErr, context.Canceled) {
 			logger.Info("control plane stopped")
@@ -123,7 +117,13 @@ func runController(ctx context.Context, cfg config.Config, build BuildInfo, back
 		}
 	}
 	operationService.EnableReleaseCatalog(releaseCatalog)
-	eventService, closeWorkerTransport, err := startWorker(life, cfg, build, backend, commandSigner, operationService, logger)
+	if cfg.ControllerEndpointID != "" {
+		controlTransport, err = transportclient.New(cfg.TransportSocket, cfg.TransportTimeout, cfg.TransportQueue, cfg.TransportUID, cfg.TransportGID)
+		if err != nil {
+			return fmt.Errorf("configure transport client: %w", err)
+		}
+	}
+	eventService, err := startWorker(life, cfg, build, backend, commandSigner, operationService, controlTransport, logger)
 	if err != nil {
 		return err
 	}
@@ -131,12 +131,6 @@ func runController(ctx context.Context, cfg config.Config, build BuildInfo, back
 	telemetryService.EnableAgentUpgradeEligibility(releaseCatalog)
 	userStateService := userstate.NewWithOperations(backend, commandSigner, operationService)
 	userOperationsService := useroperations.NewWithConcurrency(backend, userStateService, cfg.UserOperationConcurrency)
-	if cfg.ControllerEndpointID != "" {
-		controlTransport, err = transportclient.New(cfg.TransportSocket, cfg.TransportTimeout, cfg.TransportQueue, cfg.TransportUID, cfg.TransportGID)
-		if err != nil {
-			return fmt.Errorf("configure API transport: %w", err)
-		}
-	}
 	var certificateService *certificates.Service
 	var publicKeySigner *certificates.HTTPSigner
 	if cfg.CertificateSignerURL != "" {

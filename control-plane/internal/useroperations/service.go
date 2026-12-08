@@ -18,11 +18,11 @@ import (
 	"github.com/GentleKingson/ocservia/control-plane/internal/canonicalcbor"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
-	"github.com/GentleKingson/ocservia/control-plane/internal/operations"
 	tracecontext "github.com/GentleKingson/ocservia/control-plane/internal/platform/telemetry"
 	userstore "github.com/GentleKingson/ocservia/control-plane/internal/useroperations/store"
 	"github.com/GentleKingson/ocservia/control-plane/internal/userstate"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 const (
@@ -37,25 +37,8 @@ var (
 	ErrNotFound            = errors.New("user policy was not found")
 	ErrVersionConflict     = errors.New("user policy version is stale")
 	ErrIdempotencyConflict = errors.New("idempotency key was reused with different input")
+	ErrLegacyCleanup       = errors.New("cleanup of an unfinished pre-atomic policy claim failed")
 )
-
-// EnforcementCleanupError means this maintenance pass did not finish. A later
-// scheduled pass may retry after the underlying permission or storage fault is
-// repaired. Unwrap preserves cancellation and leadership-loss classification.
-type EnforcementCleanupError struct {
-	NodeID        uuid.UUID
-	Username      string
-	PolicyVersion int64
-	Cause         string
-	PeriodStart   time.Time
-	Err           error
-}
-
-func (e *EnforcementCleanupError) Error() string {
-	return fmt.Sprintf("cleanup policy enforcement node=%s user=%q policy_version=%d cause=%s period_start=%v: %v", e.NodeID, e.Username, e.PolicyVersion, e.Cause, e.PeriodStart, e.Err)
-}
-
-func (e *EnforcementCleanupError) Unwrap() error { return e.Err }
 
 type Policy struct {
 	NodeID          uuid.UUID  `json:"node_id"`
@@ -83,25 +66,19 @@ type PolicyRequest struct {
 	RequestID, Traceparent                  string
 }
 
-type userMutator interface {
-	MutatePolicyEnforcement(context.Context, userstate.MutationRequest) (operations.Operation, bool, error)
-}
-
-var _ userMutator = (*userstate.Service)(nil)
-
 type Service struct {
 	backend   postgres.Database
-	users     userMutator
+	users     *userstate.Service
 	now       func() time.Time
 	newID     func() uuid.UUID
 	batchSize int
 }
 
-func New(backend postgres.Database, users userMutator) *Service {
+func New(backend postgres.Database, users *userstate.Service) *Service {
 	return &Service{backend: backend, users: users, now: func() time.Time { return time.Now().UTC() }, newID: func() uuid.UUID { return uuid.Must(uuid.NewV7()) }, batchSize: DefaultGlobalConcurrency}
 }
 
-func NewWithConcurrency(backend postgres.Database, users userMutator, concurrency int) *Service {
+func NewWithConcurrency(backend postgres.Database, users *userstate.Service, concurrency int) *Service {
 	service := New(backend, users)
 	if concurrency > 0 {
 		service.batchSize = concurrency
@@ -115,7 +92,7 @@ func (s *Service) SetPolicy(ctx context.Context, request PolicyRequest) (Policy,
 	}
 	request.Username = strings.TrimSpace(request.Username)
 	digest := policyDigest(request)
-	tx, err := postgres.Begin(ctx, s.backend, database.ReadCommitted)
+	tx, err := postgres.Begin(ctx, s.backend, pgx.ReadCommitted)
 	if err != nil {
 		return Policy{}, false, err
 	}
@@ -164,7 +141,7 @@ func (s *Service) SetPolicy(ctx context.Context, request PolicyRequest) (Policy,
 		return Policy{}, false, err
 	}
 	mutationID := s.newID()
-	if err := store.InsertMutation(ctx, userstore.Mutation{ID: mutationID, WorkspaceID: workspaceID, NodeID: request.NodeID, Username: request.Username, IdempotencyKey: request.IdempotencyKey, Hash: digest.Current[:], Version: nextVersion, At: now}); err != nil {
+	if err := store.InsertMutation(ctx, userstore.Mutation{ID: mutationID, WorkspaceID: workspaceID, NodeID: request.NodeID, Username: request.Username, IdempotencyKey: request.IdempotencyKey, Hash: digest[:], Version: nextVersion, At: now}); err != nil {
 		return Policy{}, false, err
 	}
 	after, _ := json.Marshal(map[string]any{"quota_period": request.QuotaPeriod, "quota_direction": request.QuotaDirection, "quota_bytes": request.QuotaBytes, "expires_at": request.ExpiresAt, "version": nextVersion})
@@ -244,7 +221,7 @@ type policyTransition struct {
 	kind             userstate.MutationKind
 	reason           string
 	alreadySatisfied func(userstore.Candidate) bool
-	candidates       func(postgres.UserOperationsStore, context.Context, time.Time, time.Time, int) ([]userstore.Candidate, error)
+	candidates       func(postgres.UserOperationsStore, context.Context, time.Time, time.Time, int, *uuid.UUID, string) ([]userstore.Candidate, error)
 	idempotencyKey   func(userstore.Candidate, time.Time) string
 }
 
@@ -253,9 +230,7 @@ func (s *Service) resetMonthlyPolicies(ctx context.Context, limit int) (int, err
 		kind:             userstate.UserEnable,
 		reason:           "monthly quota reset",
 		alreadySatisfied: func(item userstore.Candidate) bool { return item.Enabled },
-		candidates: func(store postgres.UserOperationsStore, ctx context.Context, now, month time.Time, limit int) ([]userstore.Candidate, error) {
-			return store.ResetCandidates(ctx, now, month, limit)
-		},
+		candidates:       postgres.UserOperationsStore.ResetCandidates,
 		idempotencyKey: func(item userstore.Candidate, month time.Time) string {
 			return operationIdempotencyKey("policy-reset", item.NodeID.String(), item.Username, fmt.Sprint(item.PolicyVersion), month.Format(time.RFC3339))
 		},
@@ -263,18 +238,9 @@ func (s *Service) resetMonthlyPolicies(ctx context.Context, limit int) (int, err
 }
 
 func (s *Service) withStore(ctx context.Context, change func(postgres.UserOperationsStore) error) error {
-	return postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) error {
+	return postgres.Within(ctx, s.backend, pgx.ReadCommitted, func(tx *postgres.Tx) error {
 		return change(tx.UserOperationsStore())
 	})
-}
-
-func (s *Service) cleanupEnforcement(ctx context.Context, item userstore.Candidate, checkSource bool) error {
-	if err := s.withStore(ctx, func(store postgres.UserOperationsStore) error {
-		return store.DeleteEnforcement(ctx, item, checkSource)
-	}); err != nil {
-		return &EnforcementCleanupError{NodeID: item.NodeID, Username: item.Username, PolicyVersion: item.PolicyVersion, Cause: item.Cause, PeriodStart: item.PeriodStart, Err: err}
-	}
-	return nil
 }
 
 func (s *Service) enforcePolicies(ctx context.Context, limit int) (int, error) {
@@ -282,9 +248,7 @@ func (s *Service) enforcePolicies(ctx context.Context, limit int) (int, error) {
 		kind:             userstate.UserDisable,
 		reason:           "quota or expiry policy enforcement",
 		alreadySatisfied: func(item userstore.Candidate) bool { return !item.Enabled },
-		candidates: func(store postgres.UserOperationsStore, ctx context.Context, now, month time.Time, limit int) ([]userstore.Candidate, error) {
-			return store.EnforcementCandidates(ctx, now, month, limit)
-		},
+		candidates:       postgres.UserOperationsStore.EnforcementCandidates,
 		idempotencyKey: func(item userstore.Candidate, _ time.Time) string {
 			return operationIdempotencyKey("policy", item.NodeID.String(), item.Username, fmt.Sprint(item.PolicyVersion), item.Cause, item.PeriodStart.UTC().Format(time.RFC3339))
 		},
@@ -299,7 +263,7 @@ func (s *Service) runPolicyTransition(ctx context.Context, limit int, spec polic
 	month := monthStart(now)
 	var candidates []userstore.Candidate
 	err := s.withStore(ctx, func(store postgres.UserOperationsStore) (err error) {
-		candidates, err = spec.candidates(store, ctx, now, month, limit)
+		candidates, err = spec.candidates(store, ctx, now, month, limit, nil, "")
 		return
 	})
 	if err != nil {
@@ -308,69 +272,53 @@ func (s *Service) runPolicyTransition(ctx context.Context, limit int, spec polic
 	processed := 0
 	for _, item := range candidates {
 		key := spec.idempotencyKey(item, month)
-		if err := s.withStore(ctx, func(store postgres.UserOperationsStore) error { return store.EnsureEnforcement(ctx, item, now) }); err != nil {
-			return 0, err
+		legacyReplay := spec.alreadySatisfied(item)
+		sourceVersion := item.UserVersion
+		if legacyReplay {
+			// Only an exact scheduler intent from the preceding desired version
+			// can establish authority for a crash-interrupted old claim.
+			sourceVersion--
 		}
-		if spec.alreadySatisfied(item) {
-			operationID, found, findErr := s.findUserOperation(ctx, item.NodeID, item.Username, key, spec.kind)
-			if findErr != nil {
-				return 0, findErr
-			}
-			if !found {
-				if err := s.cleanupEnforcement(ctx, item, false); err != nil {
-					return 0, err
-				}
-				continue
-			}
-			if err := s.withStore(ctx, func(store postgres.UserOperationsStore) error {
-				return store.CompleteEnforcement(ctx, item, operationID, item.UserVersion)
-			}); err != nil {
-				return 0, err
-			}
-			processed++
-			continue
-		}
+		var checkedAt time.Time
 		op, _, mutateErr := s.users.MutatePolicyEnforcement(ctx, userstate.MutationRequest{
-			NodeID: item.NodeID, Kind: spec.kind, Name: item.Username, ExpectedVersion: item.UserVersion,
+			NodeID: item.NodeID, Kind: spec.kind, Name: item.Username, ExpectedVersion: sourceVersion,
 			IdempotencyKey: key, TTL: 24 * time.Hour, ActorID: "scheduler", Reason: spec.reason,
 			RequestID: key, Traceparent: tracecontext.NewTraceparent(),
+		}, legacyReplay, func(tx *postgres.Tx) error {
+			checkedAt = s.now().UTC()
+			rows, err := spec.candidates(tx.UserOperationsStore(), ctx, checkedAt, monthStart(checkedAt), 1, &item.NodeID, item.Username)
+			if err != nil {
+				return err
+			}
+			if len(rows) == 0 || rows[0].PolicyVersion != item.PolicyVersion || rows[0].UserVersion != item.UserVersion ||
+				rows[0].Enabled != item.Enabled || rows[0].Cause != item.Cause || !rows[0].PeriodStart.Equal(item.PeriodStart) {
+				return userstate.ErrVersionConflict
+			}
+			return nil
+		}, func(tx *postgres.Tx, operation uuid.UUID) error {
+			store := tx.UserOperationsStore()
+			if operation == uuid.Nil {
+				if err := store.DiscardLegacyEnforcement(ctx, item); err != nil {
+					return fmt.Errorf("%w: node=%s user=%q: %w", ErrLegacyCleanup, item.NodeID, item.Username, err)
+				}
+				return nil
+			}
+			return store.RecordEnforcement(ctx, item, operation, sourceVersion, checkedAt)
 		})
 		if mutateErr != nil {
 			if errors.Is(mutateErr, userstate.ErrBacklogExceeded) {
 				return processed, nil
 			}
-			if errors.Is(mutateErr, userstate.ErrVersionConflict) || errors.Is(mutateErr, userstate.ErrRevisionPending) || errors.Is(mutateErr, userstate.ErrRevisionRecovery) || errors.Is(mutateErr, userstate.ErrNodeUnavailable) || errors.Is(mutateErr, userstate.ErrCapabilityMissing) {
-				if err := s.cleanupEnforcement(ctx, item, true); err != nil {
-					return 0, err
-				}
+			if errors.Is(mutateErr, userstate.ErrVersionConflict) || errors.Is(mutateErr, userstate.ErrRevisionPending) || errors.Is(mutateErr, userstate.ErrRevisionRecovery) || errors.Is(mutateErr, userstate.ErrNodeUnavailable) || errors.Is(mutateErr, userstate.ErrCapabilityMissing) || errors.Is(mutateErr, userstate.ErrNotFound) {
 				continue
 			}
-			return 0, mutateErr
+			return processed, mutateErr
 		}
-		operationID, parseErr := uuid.Parse(op.ID)
-		if parseErr != nil {
-			return 0, parseErr
+		if op.ID != "" {
+			processed++
 		}
-		if err := s.withStore(ctx, func(store postgres.UserOperationsStore) error {
-			return store.CompleteEnforcement(ctx, item, operationID, item.UserVersion+1)
-		}); err != nil {
-			return 0, err
-		}
-		processed++
 	}
 	return processed, nil
-}
-
-func (s *Service) findUserOperation(ctx context.Context, nodeID uuid.UUID, username, key string, kind userstate.MutationKind) (uuid.UUID, bool, error) {
-	var operationID uuid.UUID
-	err := s.withStore(ctx, func(store postgres.UserOperationsStore) (err error) {
-		operationID, err = store.FindUserOperation(ctx, nodeID, username, key, string(kind))
-		return
-	})
-	if errors.Is(err, database.ErrNotFound) {
-		return uuid.Nil, false, nil
-	}
-	return operationID, err == nil, err
 }
 
 func validatePolicyRequest(request PolicyRequest) error {

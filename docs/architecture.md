@@ -236,7 +236,7 @@ In development, `npm run dev` proxies `/api` to `VITE_API_TARGET`. In production
 API ownership:
 
 - Handwritten `web/src/api` modules wrap `openapi-fetch` and generated OpenAPI types without owning UI state. Session, workspace discovery, authentication probes, and mutation recovery follow [Web sessions and workspaces](reference/stable-contracts.md#web-sessions-and-workspaces).
-- Domain API modules translate endpoint parameters and responses. `api/events.ts` decodes audit verification evidence on both HTTP 200 and 409; `api/agents.ts` decodes rollout exclusions and preserves unfamiliar stored JSON. Components import the owning module directly, with no barrel file.
+- Domain API modules translate endpoint parameters and responses. `api/events.ts` decodes audit verification evidence on both HTTP 200 and 409. Components import the owning module directly, with no barrel file.
 - Fleet, Overview, Operations, Audit, and Rollout use `shared/read-request.ts` for cancellation and stale-read fencing. Each independent read channel owns one instance; views and stores still own data, pagination, routes, workspace lifecycle, and refresh scheduling. Mutation tracking and SSE have separate lifecycles.
 - The Fleet Pinia store owns its event streams, abort controllers, and polling timers. Importing an API module starts nothing. [`foreground-refresh.ts`](../web/src/shared/foreground-refresh.ts) schedules refreshes so reads never overlap.
 - [`eslint.config.ts`](../web/eslint.config.ts) enforces static import boundaries. API modules and the configuration and certificate feature composables cannot import views, the router, or the concrete Fleet store, and API modules cannot import feature composables.

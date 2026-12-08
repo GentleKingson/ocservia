@@ -12,6 +12,7 @@ import (
 	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	enrollmentstore "github.com/GentleKingson/ocservia/control-plane/internal/enrollment/store"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 type TrustTransport interface {
@@ -211,7 +212,7 @@ func (w *TrustConvergenceWorker) release(ctx context.Context, job trustConvergen
 }
 
 func (w *TrustConvergenceWorker) withTrust(ctx context.Context, action func(postgres.TrustConvergenceStore) error) error {
-	return postgres.Within(ctx, w.backend, database.ReadCommitted, func(tx *postgres.Tx) error {
+	return postgres.Within(ctx, w.backend, pgx.ReadCommitted, func(tx *postgres.Tx) error {
 		return action(tx.TrustConvergenceStore())
 	})
 }

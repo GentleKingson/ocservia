@@ -18,6 +18,7 @@ import (
 	"github.com/GentleKingson/ocservia/control-plane/internal/telemetry"
 	transportstore "github.com/GentleKingson/ocservia/control-plane/internal/transportevents/store"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/propagation"
@@ -26,7 +27,7 @@ import (
 
 func (s *Service) LastEventID(ctx context.Context) ([]byte, error) {
 	var id uuid.UUID
-	err := postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) (err error) {
+	err := postgres.Within(ctx, s.backend, pgx.ReadCommitted, func(tx *postgres.Tx) (err error) {
 		id, err = tx.TransportIngressStore().LastEventID(ctx)
 		return err
 	})
@@ -51,7 +52,10 @@ func (s *Service) Ingest(ctx context.Context, event *transportv1.TransportEvent)
 	if err != nil || nodeID.Version() != 7 {
 		return errors.New("transport node_id must be UUIDv7")
 	}
-	return postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) error {
+	return postgres.Within(ctx, s.backend, pgx.ReadCommitted, func(tx *postgres.Tx) error {
+		if err := tx.LockTransportEventOrder(ctx); err != nil {
+			return err
+		}
 		store := tx.TransportIngressStore()
 		if err := store.SaveBusiness(ctx); err != nil {
 			return fmt.Errorf("create transport event savepoint: %w", err)

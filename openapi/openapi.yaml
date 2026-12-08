@@ -138,35 +138,6 @@ paths:
           $ref: "#/components/responses/Problem"
         default:
           $ref: "#/components/responses/Problem"
-  /operations/{operation_id}/events:
-    get:
-      operationId: watchOperationEvents
-      summary: Watch durable operation state changes
-      tags: [operations]
-      parameters:
-        - $ref: "#/components/parameters/OperationId"
-        - name: Last-Event-ID
-          in: header
-          required: false
-          schema:
-            $ref: "#/components/schemas/UuidV7"
-        - name: after
-          in: query
-          required: false
-          schema:
-            $ref: "#/components/schemas/UuidV7"
-          description: Exclusive event cursor alternative to Last-Event-ID.
-      responses:
-        "200":
-          description: SSE stream whose id field is a durable operation event ID.
-          content:
-            text/event-stream:
-              schema:
-                type: string
-        "400":
-          $ref: "#/components/responses/Problem"
-        default:
-          $ref: "#/components/responses/Problem"
   /operations/queue-metrics:
     get:
       operationId: getOperationQueueMetrics
@@ -245,8 +216,10 @@ paths:
           in: query
           required: false
           schema:
-            $ref: "#/components/schemas/UuidV7"
-          description: Exclusive event cursor alternative to Last-Event-ID.
+            oneOf:
+              - $ref: "#/components/schemas/UuidV7"
+              - { type: string, const: latest }
+          description: Without Last-Event-ID, latest (the default) starts strictly after the committed high-water; a UUID resumes exclusively after that retained event.
       responses:
         "200":
           description: SSE stream whose id field is a durable platform event ID.
@@ -255,7 +228,10 @@ paths:
               schema:
                 type: string
         "400":
-          $ref: "#/components/responses/Problem"
+          description: Invalid or expired cursor. Reconnect at latest and refresh the REST snapshot.
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
         "401":
           $ref: "#/components/responses/Problem"
         default:
@@ -2132,12 +2108,18 @@ components:
         excluded:
           type: array
           maxItems: 500
+          items: { $ref: "#/components/schemas/AgentRolloutExclusion" }
+        historical_exclusions:
+          type: array
+          maxItems: 500
+          description: Historical entries that could not fit the typed exclusion model without loss.
           items:
-            anyOf:
-              - { $ref: "#/components/schemas/AgentRolloutExclusion" }
-              - type: [object, array, string, number, boolean, "null"]
-                description: Unclassified historical stored JSON.
-          description: Current entries follow AgentRolloutExclusion. Historical stored JSON values remain readable unchanged.
+            type: object
+            additionalProperties: false
+            required: [ordinal, raw]
+            properties:
+              ordinal: { type: integer, minimum: 1, maximum: 500, description: Position in the original array. }
+              raw: { type: string, description: Original stored JSON value serialized as text. }
       description: Durable server-side orchestration state; failed and unknown node outcomes always pause the rollout.
     AgentRolloutPage:
       type: object
@@ -2601,10 +2583,10 @@ components:
         event_hash: { type: string }
     VpnAuditPage:
       type: object
-      required: [items]
+      required: [items, page]
       properties:
         items: { type: array, items: { $ref: "#/components/schemas/VpnAuditRecord" } }
-        next_cursor: { type: string }
+        page: { $ref: "#/components/schemas/PageInfo" }
     VpnAuditRecord:
       type: object
       required: [node_id, session_id, username, client_ip, last_seen_at, event_type]

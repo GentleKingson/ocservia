@@ -26,7 +26,7 @@ import {
   type NodeListQuery,
   type SessionListQuery,
 } from "../api/nodes";
-import { eventStreamPath, listEvents } from "../api/events";
+import { eventStreamPath } from "../api/events";
 import { refreshSession } from "../api/workspace";
 import { upgradeNodeAgent } from "../api/agents";
 
@@ -142,7 +142,6 @@ export const useFleetStore = defineStore("fleet", () => {
   let selectionTarget: string | undefined;
   let mode: "nodes" | "overview" | "detail" | undefined;
   let activeSection = "";
-  const streamReads = createReadRequest();
   const rebuildReads = createReadRequest();
   const selectReads = createReadRequest();
 
@@ -301,7 +300,6 @@ export const useFleetStore = defineStore("fleet", () => {
   }
 
   function pauseRefresh(): void {
-    streamReads.cancel();
     source?.close();
     source = undefined;
     streamConnected.value = false;
@@ -357,29 +355,16 @@ export const useFleetStore = defineStore("fleet", () => {
     clearSelection();
   }
 
-  async function connect(): Promise<void> {
+  function connect(): void {
     foregroundRefresh.start(false);
-    if (!isPageActive() || streamReads.pending || source) return;
-    const request = streamReads.begin();
+    if (!isPageActive() || source) return;
     try {
-      // Do not replay all retained events on the first visit.
-      if (!eventCursor) {
-        const page = await listEvents(
-          undefined,
-          request.signal,
-          "desc",
-          1,
-        ).catch(() => undefined);
-        if (!request.current() || !isPageActive()) return;
-        eventCursor = page?.items[0]?.id;
-      }
-      if (!request.current() || !isPageActive()) return;
       const stream = new EventSource(eventStreamPath(eventCursor));
       source = stream;
       stream.onopen = () => {
         if (source !== stream) return;
         streamConnected.value = true;
-        // Cover updates between the initial read and the stream positioning.
+        // Rebuild from REST after the server has positioned the stream.
         foregroundRefresh.request(fleetEventRefreshDelay);
       };
       stream.addEventListener("platform", (message) => {
@@ -437,8 +422,6 @@ export const useFleetStore = defineStore("fleet", () => {
       };
     } catch {
       // Snapshot polling continues if the stream cannot be opened.
-    } finally {
-      request.finish();
     }
   }
 

@@ -21,6 +21,7 @@ import (
 	tracecontext "github.com/GentleKingson/ocservia/control-plane/internal/platform/telemetry"
 	userstore "github.com/GentleKingson/ocservia/control-plane/internal/userstate/store"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 var (
@@ -86,26 +87,35 @@ func NewWithOperations(backend postgres.Database, signer *commandauth.Signer, qu
 }
 
 func (s *Service) Mutate(ctx context.Context, request MutationRequest) (operations.Operation, bool, error) {
-	return s.mutate(ctx, request, true)
+	return s.mutate(ctx, request, nil)
+}
+
+type policyEnforcement struct {
+	replayOnly bool
+	recheck    func(*postgres.Tx) error
+	record     func(*postgres.Tx, uuid.UUID) error
 }
 
 // MutatePolicyEnforcement is the scheduler-only entry point for policy-driven
 // enable and disable commands. Browser mutations must use Mutate so a missing
-// session can never become an implicit trusted-principal bypass.
-func (s *Service) MutatePolicyEnforcement(ctx context.Context, request MutationRequest) (operations.Operation, bool, error) {
+// session can never become an implicit trusted-principal bypass. The callbacks
+// are database-only; recheck runs with the node and desired user locked and
+// record joins the intent, outbox and audit transaction. replayOnly repairs
+// an unfinished record from before policy enforcement was atomic.
+func (s *Service) MutatePolicyEnforcement(ctx context.Context, request MutationRequest, replayOnly bool, recheck func(*postgres.Tx) error, record func(*postgres.Tx, uuid.UUID) error) (operations.Operation, bool, error) {
 	if request.ActorID != "scheduler" || request.ActorIdentityID != uuid.Nil || request.ActorSessionID != uuid.Nil || (request.Kind != UserEnable && request.Kind != UserDisable) {
 		return operations.Operation{}, false, ErrInvalidRequest
 	}
-	return s.mutate(ctx, request, false)
+	return s.mutate(ctx, request, &policyEnforcement{replayOnly: replayOnly, recheck: recheck, record: record})
 }
 
-func (s *Service) mutate(ctx context.Context, request MutationRequest, authorizeSession bool) (operations.Operation, bool, error) {
+func (s *Service) mutate(ctx context.Context, request MutationRequest, policy *policyEnforcement) (operations.Operation, bool, error) {
 	if err := validateMutation(request); err != nil {
 		return operations.Operation{}, false, err
 	}
 	request.Members = normalizeMembers(request.Members)
 	digest := requestDigest(request)
-	tx, err := postgres.Begin(ctx, s.backend, database.ReadCommitted)
+	tx, err := postgres.Begin(ctx, s.backend, pgx.ReadCommitted)
 	if err != nil {
 		return operations.Operation{}, false, fmt.Errorf("begin desired state transaction: %w", err)
 	}
@@ -123,7 +133,7 @@ func (s *Service) mutate(ctx context.Context, request MutationRequest, authorize
 		return operations.Operation{}, false, ErrNodeUnavailable
 	}
 	workspaceID := node.WorkspaceID
-	if authorizeSession {
+	if policy == nil {
 		if err := auth.AuthorizeMutationTx(ctx, tx, request.ActorIdentityID, request.ActorSessionID, workspaceID); err != nil {
 			return operations.Operation{}, false, err
 		}
@@ -137,8 +147,47 @@ func (s *Service) mutate(ctx context.Context, request MutationRequest, authorize
 			return operations.Operation{}, false, ErrInvalidRequest
 		}
 	}
-	if existing, err := operations.ReplayTx(ctx, tx, workspaceID, request.IdempotencyKey, digest); err != nil || existing.ID != "" {
-		return existing, err == nil, err
+	var currentVersion, currentRevision int64
+	if policy != nil {
+		currentVersion, currentRevision, err = lockDesired(ctx, users, request)
+		if err != nil {
+			return operations.Operation{}, false, err
+		}
+		if err := policy.recheck(tx); err != nil {
+			return operations.Operation{}, false, err
+		}
+	}
+	existing, err := operations.ReplayTx(ctx, tx, workspaceID, request.IdempotencyKey, digest)
+	if err != nil {
+		return operations.Operation{}, false, err
+	}
+	if policy != nil && policy.replayOnly {
+		var id uuid.UUID
+		if existing.ID != "" {
+			id, err = uuid.Parse(existing.ID)
+			if err != nil {
+				return operations.Operation{}, false, err
+			}
+		}
+		if err := policy.record(tx, id); err != nil {
+			return operations.Operation{}, false, err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			if !errors.Is(err, database.ErrTxAborted) && !errors.Is(err, database.ErrSerialization) && !errors.Is(err, database.ErrDeadlock) {
+				err = errors.Join(database.ErrCommitUnknown, err)
+			}
+			return operations.Operation{}, false, err
+		}
+		return existing, existing.ID != "", nil
+	}
+	if existing.ID != "" {
+		if policy != nil {
+			return operations.Operation{}, false, errors.New("policy operation receipt exists without the expected desired state")
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return operations.Operation{}, false, fmt.Errorf("commit idempotent lookup: %w", err)
+		}
+		return existing, true, nil
 	}
 	if err := operations.RequireAttestation(ctx, operationStore, request.NodeID); err != nil {
 		return operations.Operation{}, false, err
@@ -150,9 +199,11 @@ func (s *Service) mutate(ctx context.Context, request MutationRequest, authorize
 	if !approved {
 		return operations.Operation{}, false, ErrCapabilityMissing
 	}
-	currentVersion, currentRevision, err := lockDesired(ctx, users, request)
-	if err != nil {
-		return operations.Operation{}, false, err
+	if policy == nil {
+		currentVersion, currentRevision, err = lockDesired(ctx, users, request)
+		if err != nil {
+			return operations.Operation{}, false, err
+		}
 	}
 	if currentVersion != request.ExpectedVersion {
 		return operations.Operation{}, false, ErrVersionConflict
@@ -195,6 +246,11 @@ func (s *Service) mutate(ctx context.Context, request MutationRequest, authorize
 		}
 		return err
 	}, func(ids operations.QueueIDs) error {
+		if policy != nil {
+			if err := policy.record(tx, ids.Operation); err != nil {
+				return err
+			}
+		}
 		return audit.AppendChainTx(ctx, tx, audit.ChainRecord{EventID: ids.Audit, WorkspaceID: workspaceID, ActorType: "user", ActorID: request.ActorID, SessionID: optionalUUID(request.ActorSessionID), Action: actionFor(request.Kind), ResourceType: "operation", ResourceID: ids.Operation, NodeID: &request.NodeID, CommandID: &ids.Command, RequestID: request.RequestID, TraceID: tracecontext.TraceID(request.Traceparent), Reason: request.Reason, At: now})
 	})
 	return op, false, err
@@ -202,7 +258,7 @@ func (s *Service) mutate(ctx context.Context, request MutationRequest, authorize
 
 func (s *Service) List(ctx context.Context, nodeID uuid.UUID) ([]ResourceState, error) {
 	result := []ResourceState{}
-	err := postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) error {
+	err := postgres.Within(ctx, s.backend, pgx.ReadCommitted, func(tx *postgres.Tx) error {
 		rows, err := tx.UserStateStore().List(ctx, nodeID)
 		if err != nil {
 			return fmt.Errorf("list desired observed state: %w", err)

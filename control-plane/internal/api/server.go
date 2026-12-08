@@ -61,11 +61,9 @@ type Server struct {
 	userOperations      *useroperations.Service
 	configPlans         ConfigPlans
 	certificates        *certificates.Service
-	eventStreamsMu      sync.Mutex
 	eventConfig         eventstream.Config
 	eventAdmission      *eventstream.Manager
 	platformEvents      *eventstream.Hub
-	operationEvents     *eventstream.Hub
 	requestsMu          sync.Mutex
 	requests            sync.WaitGroup
 	stopping            bool

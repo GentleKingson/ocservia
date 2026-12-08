@@ -1,16 +1,7 @@
-// Package database defines classified Controller database errors and isolation levels.
+// Package database defines classified Controller database errors.
 package database
 
 import "errors"
-
-type Isolation uint8
-
-const (
-	DefaultIsolation Isolation = iota
-	ReadCommitted
-	RepeatableRead
-	Serializable
-)
 
 var (
 	ErrCommitUnknown = errors.New("database: commit outcome unknown")

@@ -45,10 +45,9 @@ var (
 
 type ambiguousDispatchError struct{ err error }
 
-func (e *ambiguousDispatchError) Error() string           { return e.err.Error() }
-func (e *ambiguousDispatchError) Unwrap() error           { return e.err }
-func (e *ambiguousDispatchError) AmbiguousDispatch() bool { return true }
-func (e *ambiguousDispatchError) Is(target error) bool    { return target == ErrDispatchAmbiguous }
+func (e *ambiguousDispatchError) Error() string        { return e.err.Error() }
+func (e *ambiguousDispatchError) Unwrap() error        { return e.err }
+func (e *ambiguousDispatchError) Is(target error) bool { return target == ErrDispatchAmbiguous }
 
 func isAmbiguousGRPCCode(code codes.Code) bool {
 	switch code {
@@ -145,7 +144,7 @@ func (c *Client) SendCommand(ctx context.Context, nodeID, envelope []byte) error
 	response, err := transportv1.NewTransportServiceClient(connection).SendCommand(rpcCtx, &transportv1.SendCommandRequest{NodeId: nodeID, CommandEnvelope: envelope})
 	if err != nil {
 		wrapped := fmt.Errorf("send transport command: %w", err)
-		if isAmbiguousGRPCCode(status.Code(err)) {
+		if isAmbiguousGRPCCode(status.Code(err)) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return &ambiguousDispatchError{err: wrapped}
 		}
 		return wrapped
@@ -510,6 +509,7 @@ func (c *Client) watchOnce(ctx context.Context, cursors CursorStore, handler Eve
 }
 
 func (c *Client) openEventStream(ctx context.Context, cursor []byte) (*grpc.ClientConn, grpc.ServerStreamingClient[transportv1.TransportEvent], context.CancelFunc, error) {
+	// Isolate the long-lived watch and its flow control from bounded RPCs.
 	connection, err := c.dial()
 	if err != nil {
 		return nil, nil, nil, err

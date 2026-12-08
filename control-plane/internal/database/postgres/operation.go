@@ -112,11 +112,6 @@ func (s OperationStore) Get(ctx context.Context, id uuid.UUID) (operationstore.O
 	return scanOperation(s.QueryRow(ctx, `SELECT `+operationColumns+operationJoins+` WHERE o.id=$1`, id), nil)
 }
 
-func (s OperationStore) OperationState(ctx context.Context, id uuid.UUID) (state string, err error) {
-	err = s.QueryRow(ctx, `SELECT state FROM operations WHERE id=$1`, id).Scan(&state)
-	return
-}
-
 func (s OperationStore) ListInWorkspace(ctx context.Context, workspace, after uuid.UUID, limit int, active bool) ([]operationstore.Operation, error) {
 	query := `SELECT ` + operationColumns + operationJoins + ` WHERE o.workspace_id=$2`
 	args := []any{limit, workspace}
@@ -143,24 +138,6 @@ func (s OperationStore) FindIdempotent(ctx context.Context, workspace uuid.UUID,
 	if errors.Is(err, database.ErrNotFound) {
 		return operationstore.Operation{}, nil, nil
 	}
-	return
-}
-
-func (s OperationStore) Events(ctx context.Context, id, after uuid.UUID, limit int) ([]operationstore.Event, error) {
-	query := `SELECT id::text,operation_id::text,state,occurred_at,sequence FROM operation_events WHERE operation_id=$1 ORDER BY sequence LIMIT $2`
-	args := []any{id, limit}
-	if after != uuid.Nil {
-		query = `SELECT id::text,operation_id::text,state,occurred_at,sequence FROM operation_events WHERE operation_id=$1 AND sequence>COALESCE((SELECT sequence FROM operation_events WHERE id=$2 AND operation_id=$1),0) ORDER BY sequence LIMIT $3`
-		args = []any{id, after, limit}
-	}
-	return collectRows(ctx, s.store, query, func(r Rows) (v operationstore.Event, err error) {
-		err = r.Scan(&v.ID, &v.OperationID, &v.State, &v.OccurredAt, &v.Sequence)
-		return
-	}, args...)
-}
-
-func (s OperationStore) EventSequence(ctx context.Context, operation, event uuid.UUID) (sequence int64, err error) {
-	err = s.QueryRow(ctx, `SELECT sequence FROM operation_events WHERE id=$1 AND operation_id=$2`, event, operation).Scan(&sequence)
 	return
 }
 

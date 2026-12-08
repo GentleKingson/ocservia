@@ -4,12 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
-
-	"github.com/GentleKingson/ocservia/control-plane/internal/database"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	operationstore "github.com/GentleKingson/ocservia/control-plane/internal/operations/store"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"time"
 )
 
 type OperationSummary = operationstore.Summary
@@ -22,7 +21,7 @@ type cachedSummary struct {
 
 func (s *Service) Get(ctx context.Context, id uuid.UUID) (Operation, error) {
 	var result Operation
-	err := postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) (err error) {
+	err := postgres.Within(ctx, s.backend, pgx.ReadCommitted, func(tx *postgres.Tx) (err error) {
 		result, err = tx.OperationStore().Get(ctx, id)
 		return err
 	})
@@ -34,7 +33,7 @@ func (s *Service) ListInWorkspace(ctx context.Context, workspaceID, after uuid.U
 		return nil, false, errors.New("operation page size must be between 1 and 200")
 	}
 	var values []Operation
-	err := postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) (err error) {
+	err := postgres.Within(ctx, s.backend, pgx.ReadCommitted, func(tx *postgres.Tx) (err error) {
 		values, err = tx.OperationStore().ListInWorkspace(ctx, workspaceID, after, limit+1, active)
 		return err
 	})
@@ -61,7 +60,7 @@ func (s *Service) SummaryInWorkspace(ctx context.Context, workspaceID uuid.UUID)
 		return cached.counts, nil
 	}
 	var summary OperationSummary
-	err := postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) (err error) {
+	err := postgres.Within(ctx, s.backend, pgx.ReadCommitted, func(tx *postgres.Tx) (err error) {
 		summary, err = tx.OperationStore().SummaryInWorkspace(ctx, workspaceID)
 		return err
 	})

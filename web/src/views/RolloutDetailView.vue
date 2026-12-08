@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ArrowLeft } from "@lucide/vue";
 import { ResponseError } from "@/api/transport";
-import type { AgentRolloutNode } from "@/api/models";
+import type { AgentRollout, AgentRolloutNode } from "@/api/models";
 import {
   computed,
   onBeforeUnmount,
@@ -13,11 +13,7 @@ import {
 import { useI18n } from "vue-i18n";
 import { useRoute } from "vue-router";
 
-import {
-  getAgentRollout,
-  resumeAgentRollout,
-  type RolloutDetail,
-} from "../api/agents";
+import { getAgentRollout, resumeAgentRollout } from "../api/agents";
 import DataState from "../components/common/DataState.vue";
 import PageHeader from "../components/common/PageHeader.vue";
 import SectionCard from "../components/common/SectionCard.vue";
@@ -37,7 +33,7 @@ import {
 const route = useRoute();
 const { t } = useI18n();
 
-const rollout = shallowRef<RolloutDetail | undefined>(undefined);
+const rollout = shallowRef<AgentRollout | undefined>(undefined);
 const loading = ref(true);
 const unavailable = ref(false);
 const notFound = ref(false);
@@ -61,7 +57,15 @@ const foregroundRefresh = createForegroundRefresh(
   },
 );
 
-const exclusions = computed(() => rollout.value?.excluded ?? []);
+const exclusions = computed(() => {
+  const items: Array<
+    | NonNullable<AgentRollout["excluded"]>[number]
+    | NonNullable<AgentRollout["historical_exclusions"]>[number]
+  > = [...(rollout.value?.excluded ?? [])];
+  for (const entry of rollout.value?.historical_exclusions ?? [])
+    items.splice(entry.ordinal - 1, 0, entry);
+  return items;
+});
 
 // Failed and unknown stay separate counts so a batch never reads as
 // successful while any node has no confirmed outcome.
@@ -381,17 +385,14 @@ onBeforeUnmount(() => {
         </ul>
       </SectionCard>
 
-      <SectionCard
-        v-if="rollout.excluded && rollout.excluded.length"
-        :title="$t('excludedNodes')"
-      >
+      <SectionCard v-if="exclusions.length" :title="$t('excludedNodes')">
         <ul class="m-0 grid list-none gap-2 p-0 text-sm">
           <li
             v-for="(exclusion, index) in exclusions"
             :key="index"
             class="flex flex-wrap items-center gap-3"
           >
-            <template v-if="exclusion.node_id">
+            <template v-if="'node_id' in exclusion">
               <code :title="exclusion.node_id">{{
                 exclusion.node_id.slice(0, 8)
               }}</code>

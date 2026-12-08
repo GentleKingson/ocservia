@@ -204,28 +204,6 @@ func actorID(r *http.Request) string {
 	return principal(r).IdentityID.String()
 }
 
-func (s *Server) streamOperationEvents(w http.ResponseWriter, r *http.Request) {
-	if s.operations == nil {
-		writeProblem(w, r, http.StatusServiceUnavailable, "https://ocservia.dev/problems/service-unavailable", "Service is unavailable", "operation service is unavailable")
-		return
-	}
-	operationID, ok := requirePathUUIDv7(w, r, "operation_id", "")
-	if !ok {
-		return
-	}
-	after, valid := eventStreamCursor(r)
-	if !valid {
-		writeProblem(w, r, http.StatusBadRequest, "https://ocservia.dev/problems/invalid-cursor", "Cursor is invalid", "Last-Event-ID or after must be a UUIDv7")
-		return
-	}
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		writeProblem(w, r, http.StatusInternalServerError, "https://ocservia.dev/problems/stream-unavailable", "Stream is unavailable", "streaming is not supported")
-		return
-	}
-	s.serveEventStream(w, r, flusher, true, operationID.String(), "operation:"+operationID.String(), after)
-}
-
 func (s *Server) queueMetrics(w http.ResponseWriter, r *http.Request) {
 	if s.operations == nil {
 		writeProblem(w, r, http.StatusServiceUnavailable, "https://ocservia.dev/problems/service-unavailable", "Service is unavailable", "operation service is unavailable")

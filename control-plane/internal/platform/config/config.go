@@ -208,8 +208,6 @@ func loadEnvSettings(lookup LookupEnv, cfg *Config) error {
 		"OCSERV_SSE_GLOBAL_LIMIT":              &cfg.EventStreams.GlobalStreams,
 		"OCSERV_SSE_IDENTITY_LIMIT":            &cfg.EventStreams.IdentityStreams,
 		"OCSERV_SSE_SESSION_LIMIT":             &cfg.EventStreams.SessionStreams,
-		"OCSERV_SSE_WORKSPACE_LIMIT":           &cfg.EventStreams.WorkspaceStreams,
-		"OCSERV_SSE_RESOURCE_LIMIT":            &cfg.EventStreams.ResourceStreams,
 		"OCSERV_SSE_WATCHER_LIMIT":             &cfg.EventStreams.Watchers,
 		"OCSERV_SSE_QUEUE_CAPACITY":            &cfg.EventStreams.SubscriberQueue,
 	} {

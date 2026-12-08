@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/GentleKingson/ocservia/control-plane/internal/testutil"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/GentleKingson/ocservia/control-plane/internal/database"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
@@ -36,7 +37,7 @@ func testBackend(t *testing.T) *postgres.Backend {
 func TestTransactionCancellationRollbackIntegration(t *testing.T) {
 	b := testBackend(t)
 	ctx := context.Background()
-	for isolation, want := range map[database.Isolation]string{database.DefaultIsolation: "", database.ReadCommitted: "read committed", database.RepeatableRead: "repeatable read", database.Serializable: "serializable"} {
+	for isolation, want := range map[pgx.TxIsoLevel]string{"": "", pgx.ReadCommitted: "read committed", pgx.RepeatableRead: "repeatable read", pgx.Serializable: "serializable"} {
 		err := postgres.Within(ctx, b, isolation, func(tx *postgres.Tx) error {
 			var level string
 			if err := tx.QueryRow(ctx, "SHOW transaction_isolation").Scan(&level); err != nil {
@@ -49,7 +50,7 @@ func TestTransactionCancellationRollbackIntegration(t *testing.T) {
 		})
 		testutil.NoError(t, err)
 	}
-	err := postgres.Within(ctx, b, database.ReadCommitted, func(tx *postgres.Tx) error {
+	err := postgres.Within(ctx, b, pgx.ReadCommitted, func(tx *postgres.Tx) error {
 		cancelled, cancel := context.WithCancel(ctx)
 		cancel()
 		_, err := tx.Exec(cancelled, "SELECT 1")
@@ -60,7 +61,7 @@ func TestTransactionCancellationRollbackIntegration(t *testing.T) {
 	}
 	deadline, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
 	defer cancel()
-	err = postgres.Within(deadline, b, database.ReadCommitted, func(tx *postgres.Tx) error {
+	err = postgres.Within(deadline, b, pgx.ReadCommitted, func(tx *postgres.Tx) error {
 		_, err := tx.Exec(deadline, "SELECT pg_sleep(5)")
 		return err
 	})
@@ -70,7 +71,7 @@ func TestTransactionCancellationRollbackIntegration(t *testing.T) {
 	if err := b.Pool().Ping(ctx); err != nil {
 		t.Fatalf("pool after cleanup: %v", err)
 	}
-	tx, err := postgres.Begin(ctx, b, database.ReadCommitted)
+	tx, err := postgres.Begin(ctx, b, pgx.ReadCommitted)
 	testutil.NoError(t, err)
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatal(err)
@@ -94,7 +95,7 @@ func TestUsageCrossStoreTransactionIntegration(t *testing.T) {
 	}
 	for _, rollback := range []bool{true, false} {
 		sentinel := errors.New("business failure")
-		err := postgres.Within(ctx, b, database.ReadCommitted, func(tx *postgres.Tx) error {
+		err := postgres.Within(ctx, b, pgx.ReadCommitted, func(tx *postgres.Tx) error {
 			checkSessionQuota(t, tx)
 			if rollback {
 				return sentinel

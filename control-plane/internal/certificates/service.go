@@ -11,10 +11,10 @@ import (
 	agentv1 "github.com/GentleKingson/ocservia/control-plane/gen/proto/ocserv/platform/agent/v1"
 	certificatestore "github.com/GentleKingson/ocservia/control-plane/internal/certificates/store"
 	"github.com/GentleKingson/ocservia/control-plane/internal/commandauth"
-	"github.com/GentleKingson/ocservia/control-plane/internal/database"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	"github.com/GentleKingson/ocservia/control-plane/internal/operations"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 var (
@@ -178,13 +178,13 @@ func (s *Service) Create(ctx context.Context, request CreateRequest) (Certificat
 }
 
 func (s *Service) withStore(ctx context.Context, fn func(*postgres.Tx, postgres.CertificateStore) error) error {
-	return postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) error {
+	return postgres.Within(ctx, s.backend, pgx.ReadCommitted, func(tx *postgres.Tx) error {
 		return fn(tx, tx.CertificateStore())
 	})
 }
 
 func (s *Service) withArtifactStore(ctx context.Context, fn func(*postgres.Tx, postgres.ArtifactStore) error) error {
-	return postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) error {
+	return postgres.Within(ctx, s.backend, pgx.ReadCommitted, func(tx *postgres.Tx) error {
 		return fn(tx, tx.ArtifactStore())
 	})
 }

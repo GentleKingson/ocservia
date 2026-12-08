@@ -11,6 +11,7 @@ import (
 	"github.com/GentleKingson/ocservia/control-plane/internal/database"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 func (s *Service) Claim(ctx context.Context, workerID uuid.UUID, limit int, lease time.Duration) ([]Dispatch, error) {
@@ -18,7 +19,7 @@ func (s *Service) Claim(ctx context.Context, workerID uuid.UUID, limit int, leas
 		return nil, ErrInvalidRequest
 	}
 	var claimed []Dispatch
-	err := postgres.WithinRetry(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) error {
+	err := postgres.WithinRetry(ctx, s.backend, pgx.ReadCommitted, func(tx *postgres.Tx) error {
 		claimed = nil
 		available, err := availableCommandSlots(ctx, tx, s.commandLimit)
 		if err != nil {
@@ -59,7 +60,7 @@ func (s *Service) Claim(ctx context.Context, workerID uuid.UUID, limit int, leas
 		// evidence is missing or expired, send nothing and let reaping resolve it.
 		check, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		if confirmed := postgres.Within(check, s.backend, database.ReadCommitted, func(tx *postgres.Tx) error {
+		if confirmed := postgres.Within(check, s.backend, pgx.ReadCommitted, func(tx *postgres.Tx) error {
 			if err := tx.CommandLimitStore().LockAdmission(check); err != nil {
 				return err
 			}
@@ -108,7 +109,7 @@ func (s *Service) MarkFailed(ctx context.Context, dispatch Dispatch, cause error
 }
 
 func (s *Service) withinDispatchTx(ctx context.Context, fn func(*postgres.Tx, postgres.OperationStore) error) error {
-	return postgres.WithinRetry(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) error {
+	return postgres.WithinRetry(ctx, s.backend, pgx.ReadCommitted, func(tx *postgres.Tx) error {
 		if err := tx.CommandLimitStore().LockAdmission(ctx); err != nil {
 			return fmt.Errorf("serialize dispatch completion: %w", err)
 		}
@@ -194,7 +195,7 @@ func (s *Service) markSent(ctx context.Context, d Dispatch, envelope *agentv1.Co
 	if errors.Is(err, database.ErrCommitUnknown) {
 		check, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		if confirmed := postgres.Within(check, s.backend, database.ReadCommitted, func(tx *postgres.Tx) error {
+		if confirmed := postgres.Within(check, s.backend, pgx.ReadCommitted, func(tx *postgres.Tx) error {
 			status, err := tx.OperationStore().CompletedDispatch(check, d)
 			if err != nil {
 				return err
@@ -221,7 +222,7 @@ func validateResultDispatchState(state string) error {
 
 // WorkspaceMetrics reports queue totals for one workspace.
 func (s *Service) WorkspaceMetrics(ctx context.Context, workspaceID uuid.UUID) (m QueueMetrics, err error) {
-	err = postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) error {
+	err = postgres.Within(ctx, s.backend, pgx.ReadCommitted, func(tx *postgres.Tx) error {
 		m, err = tx.OperationStore().QueueMetrics(ctx, workspaceID)
 		return err
 	})

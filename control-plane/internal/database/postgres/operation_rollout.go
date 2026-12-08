@@ -2,21 +2,16 @@ package postgres
 
 import (
 	"context"
-	"encoding/json"
 	"time"
 
 	operationstore "github.com/GentleKingson/ocservia/control-plane/internal/operations/store"
 	"github.com/google/uuid"
 )
 
-const rolloutColumns = `id,workspace_id,target_version,state,batch_size,stop_on_failure,reason,request_hash,created_by,actor_session_id,current_batch,pause_code,exclusions,created_at,updated_at`
+const rolloutColumns = `id,workspace_id,target_version,state,batch_size,stop_on_failure,reason,request_hash,created_by,actor_session_id,current_batch,pause_code,exclusions,historical_exclusions,created_at,updated_at`
 
 func scanRollout(row Row) (v operationstore.Rollout, err error) {
-	var exclusions json.RawMessage
-	err = row.Scan(&v.ID, &v.WorkspaceID, &v.TargetVersion, &v.State, &v.BatchSize, &v.StopOnFailure, &v.Reason, &v.RequestHash, &v.CreatedBy, &v.ActorSession, &v.CurrentBatch, &v.PauseCode, &exclusions, &v.CreatedAt, &v.UpdatedAt)
-	if err == nil {
-		err = json.Unmarshal(exclusions, &v.Excluded)
-	}
+	err = row.Scan(&v.ID, &v.WorkspaceID, &v.TargetVersion, &v.State, &v.BatchSize, &v.StopOnFailure, &v.Reason, &v.RequestHash, &v.CreatedBy, &v.ActorSession, &v.CurrentBatch, &v.PauseCode, &v.Excluded, &v.HistoricalExclusions, &v.CreatedAt, &v.UpdatedAt)
 	return
 }
 

@@ -8,11 +8,12 @@ import (
 
 	"github.com/GentleKingson/ocservia/control-plane/internal/database"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
+	"github.com/jackc/pgx/v5"
 )
 
 func (m *Manager) acquire(ctx context.Context, nodeID, connectionID [16]byte) (int64, error) {
 	var epoch int64
-	err := postgres.WithinRetry(ctx, m.backend, database.ReadCommitted, func(tx *postgres.Tx) (err error) {
+	err := postgres.WithinRetry(ctx, m.backend, pgx.ReadCommitted, func(tx *postgres.Tx) (err error) {
 		epoch, err = tx.ConnectionOwnerStore().Acquire(ctx, nodeID, connectionID)
 		return err
 	})
@@ -26,7 +27,7 @@ func (m *Manager) acquire(ctx context.Context, nodeID, connectionID [16]byte) (i
 }
 
 func (m *Manager) release(ctx context.Context, nodeID, connectionID [16]byte, epoch int64) error {
-	err := postgres.WithinRetry(ctx, m.backend, database.ReadCommitted, func(tx *postgres.Tx) error {
+	err := postgres.WithinRetry(ctx, m.backend, pgx.ReadCommitted, func(tx *postgres.Tx) error {
 		return tx.ConnectionOwnerStore().Release(ctx, nodeID, connectionID, epoch)
 	})
 	if errors.Is(err, database.ErrCommitUnknown) && m.confirmTerm(ctx, nodeID, connectionID, epoch, false) == nil {
@@ -52,7 +53,7 @@ func (m *Manager) confirmTerm(ctx context.Context, nodeID, connectionID [16]byte
 }
 
 func ReadState(ctx context.Context, backend postgres.Database, nodeID [16]byte) (state postgres.OwnerState, err error) {
-	err = postgres.Within(ctx, backend, database.ReadCommitted, func(tx *postgres.Tx) (err error) {
+	err = postgres.Within(ctx, backend, pgx.ReadCommitted, func(tx *postgres.Tx) (err error) {
 		state, err = tx.ConnectionOwnerStore().Read(ctx, nodeID)
 		return err
 	})

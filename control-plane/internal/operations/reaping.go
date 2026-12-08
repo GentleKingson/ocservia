@@ -13,6 +13,7 @@ import (
 	"github.com/GentleKingson/ocservia/control-plane/internal/database"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	operationstore "github.com/GentleKingson/ocservia/control-plane/internal/operations/store"
+	"github.com/jackc/pgx/v5"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -20,7 +21,7 @@ func (s *Service) Reap(ctx context.Context, maxAttempts int) error {
 	if maxAttempts < 1 {
 		return ErrInvalidRequest
 	}
-	return postgres.WithinRetry(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) error {
+	return postgres.WithinRetry(ctx, s.backend, pgx.ReadCommitted, func(tx *postgres.Tx) error {
 		if err := tx.CommandLimitStore().LockAdmission(ctx); err != nil {
 			return fmt.Errorf("serialize dispatch lease reaping: %w", err)
 		}

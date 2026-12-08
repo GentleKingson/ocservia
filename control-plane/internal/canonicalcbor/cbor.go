@@ -48,18 +48,16 @@ func NonNil[T any](value []T) []T {
 }
 
 // IntentDigest encodes normalized HTTP mutation intents.
-type IntentDigest struct {
-	Current [32]byte
-}
+type IntentDigest [sha256.Size]byte
 
 func NewIntentDigest(domain string, value any) IntentDigest {
 	hash, err := Hash("ocservia/http-intent/"+domain+"/v1\x00", value)
 	if err != nil {
 		panic(err)
 	}
-	return IntentDigest{Current: hash}
+	return IntentDigest(hash)
 }
 
 func (d IntentDigest) Matches(stored []byte) bool {
-	return bytes.Equal(d.Current[:], stored)
+	return bytes.Equal(d[:], stored)
 }

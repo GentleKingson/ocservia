@@ -7,12 +7,10 @@ import (
 )
 
 var (
-	ErrGlobalLimit    = errors.New("global event stream capacity reached")
-	ErrIdentityLimit  = errors.New("identity event stream capacity reached")
-	ErrSessionLimit   = errors.New("session event stream capacity reached")
-	ErrWorkspaceLimit = errors.New("workspace event stream capacity reached")
-	ErrResourceLimit  = errors.New("resource event stream capacity reached")
-	ErrClosed         = errors.New("event stream manager is closed")
+	ErrGlobalLimit   = errors.New("global event stream capacity reached")
+	ErrIdentityLimit = errors.New("identity event stream capacity reached")
+	ErrSessionLimit  = errors.New("session event stream capacity reached")
+	ErrClosed        = errors.New("event stream manager is closed")
 )
 
 // Config bounds every stream, watcher, and subscriber-owned queue. The
@@ -22,8 +20,6 @@ type Config struct {
 	GlobalStreams      int
 	IdentityStreams    int
 	SessionStreams     int
-	WorkspaceStreams   int
-	ResourceStreams    int
 	Watchers           int
 	SubscriberQueue    int
 	PollInterval       time.Duration
@@ -36,7 +32,7 @@ type Config struct {
 func DefaultConfig() Config {
 	return Config{
 		GlobalStreams: 128, IdentityStreams: 8, SessionStreams: 4,
-		WorkspaceStreams: 32, ResourceStreams: 16, Watchers: 64,
+		Watchers:        64,
 		SubscriberQueue: 128, PollInterval: 250 * time.Millisecond,
 		DatabaseMaxBackoff: 10 * time.Second, MaxLifetime: 30 * time.Minute,
 		RevalidateInterval: 30 * time.Second, RetryAfter: 5 * time.Second,
@@ -47,8 +43,6 @@ func (c Config) Validate() error {
 	if c.GlobalStreams < 1 || c.GlobalStreams > 4096 ||
 		c.IdentityStreams < 1 || c.IdentityStreams > c.GlobalStreams ||
 		c.SessionStreams < 1 || c.SessionStreams > c.IdentityStreams ||
-		c.WorkspaceStreams < 1 || c.WorkspaceStreams > c.GlobalStreams ||
-		c.ResourceStreams < 1 || c.ResourceStreams > c.WorkspaceStreams ||
 		c.Watchers < 1 || c.Watchers > c.GlobalStreams ||
 		c.SubscriberQueue < 8 || c.SubscriberQueue > 4096 ||
 		c.PollInterval < 100*time.Millisecond || c.PollInterval > 5*time.Second ||
@@ -61,51 +55,24 @@ func (c Config) Validate() error {
 	return nil
 }
 
-type AdmissionKey struct {
-	Identity  string
-	Session   string
-	Workspace string
-	Resource  string
-}
-
-func (k AdmissionKey) valid() bool {
-	return k.Identity != "" && k.Session != "" && k.Workspace != "" && k.Resource != ""
-}
-
-type AdmissionSnapshot struct {
-	Active            int
-	RejectedGlobal    uint64
-	RejectedIdentity  uint64
-	RejectedSession   uint64
-	RejectedWorkspace uint64
-	RejectedResource  uint64
-}
-
 type Manager struct {
-	mu         sync.Mutex
-	config     Config
-	closed     bool
-	active     int
-	identities map[string]int
-	sessions   map[string]int
-	workspaces map[string]int
-	resources  map[string]int
-	rejected   [5]uint64
+	mu       sync.Mutex
+	config   Config
+	closed   bool
+	active   int // All admitted streams belong to the bootstrap administrator.
+	sessions map[string]int
 }
 
 func NewManager(config Config) (*Manager, error) {
 	if err := config.Validate(); err != nil {
 		return nil, err
 	}
-	return &Manager{
-		config: config, identities: make(map[string]int), sessions: make(map[string]int),
-		workspaces: make(map[string]int), resources: make(map[string]int),
-	}, nil
+	return &Manager{config: config, sessions: make(map[string]int)}, nil
 }
 
-func (m *Manager) Acquire(key AdmissionKey) (*Lease, error) {
-	if !key.valid() {
-		return nil, errors.New("event stream admission key is incomplete")
+func (m *Manager) Acquire(session string) (*Lease, error) {
+	if session == "" {
+		return nil, errors.New("event stream session is required")
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -113,31 +80,17 @@ func (m *Manager) Acquire(key AdmissionKey) (*Lease, error) {
 		return nil, ErrClosed
 	}
 	if m.active >= m.config.GlobalStreams {
-		m.rejected[0]++
 		return nil, ErrGlobalLimit
 	}
-	if m.identities[key.Identity] >= m.config.IdentityStreams {
-		m.rejected[1]++
+	if m.active >= m.config.IdentityStreams {
 		return nil, ErrIdentityLimit
 	}
-	if m.sessions[key.Session] >= m.config.SessionStreams {
-		m.rejected[2]++
+	if m.sessions[session] >= m.config.SessionStreams {
 		return nil, ErrSessionLimit
 	}
-	if m.workspaces[key.Workspace] >= m.config.WorkspaceStreams {
-		m.rejected[3]++
-		return nil, ErrWorkspaceLimit
-	}
-	if m.resources[key.Resource] >= m.config.ResourceStreams {
-		m.rejected[4]++
-		return nil, ErrResourceLimit
-	}
 	m.active++
-	m.identities[key.Identity]++
-	m.sessions[key.Session]++
-	m.workspaces[key.Workspace]++
-	m.resources[key.Resource]++
-	return &Lease{manager: m, key: key}, nil
+	m.sessions[session]++
+	return &Lease{manager: m, session: session}, nil
 }
 
 func (m *Manager) Close() {
@@ -146,21 +99,10 @@ func (m *Manager) Close() {
 	m.mu.Unlock()
 }
 
-func (m *Manager) Snapshot() AdmissionSnapshot {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return AdmissionSnapshot{
-		Active:         m.active,
-		RejectedGlobal: m.rejected[0], RejectedIdentity: m.rejected[1],
-		RejectedSession: m.rejected[2], RejectedWorkspace: m.rejected[3],
-		RejectedResource: m.rejected[4],
-	}
-}
-
 type Lease struct {
 	once    sync.Once
 	manager *Manager
-	key     AdmissionKey
+	session string
 }
 
 func (l *Lease) Release() {
@@ -172,17 +114,10 @@ func (l *Lease) Release() {
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		m.active--
-		decrement(m.identities, l.key.Identity)
-		decrement(m.sessions, l.key.Session)
-		decrement(m.workspaces, l.key.Workspace)
-		decrement(m.resources, l.key.Resource)
+		if m.sessions[l.session] == 1 {
+			delete(m.sessions, l.session)
+		} else {
+			m.sessions[l.session]--
+		}
 	})
-}
-
-func decrement(values map[string]int, key string) {
-	if values[key] <= 1 {
-		delete(values, key)
-		return
-	}
-	values[key]--
 }
