@@ -76,7 +76,6 @@ func IngestCommandResult(ctx context.Context, tx *postgres.Tx, eventID, nodeID u
 	}
 	envelopeBytes, currentState := stored.Envelope, stored.State
 	dispatchInFlight := stored.DispatchInFlight
-	inFlightAttemptID, inFlightLeaseToken := stored.AttemptID, stored.LeaseToken
 	if currentState == "queued" && !dispatchInFlight {
 		return invalidCommandResult("queued command result has no current sending attempt")
 	}
@@ -195,10 +194,11 @@ func IngestCommandResult(ctx context.Context, tx *postgres.Tx, eventID, nodeID u
 		if err := store.CompleteOutbox(ctx, commandID, at); err != nil {
 			return fmt.Errorf("complete command reconciliation outbox: %w", err)
 		}
-	}
-	if dispatchInFlight {
-		if err := store.CloseDispatch(ctx, nodeID, commandID, inFlightAttemptID, inFlightLeaseToken); err != nil {
-			return fmt.Errorf("close result-observed dispatch: %w", err)
+		// Publishing also retires the matching attempt if its lease just expired.
+		if stored.AttemptID != uuid.Nil {
+			if err := store.CloseDispatch(ctx, nodeID, commandID, stored.AttemptID, stored.LeaseToken); err != nil {
+				return fmt.Errorf("close result-observed dispatch: %w", err)
+			}
 		}
 	}
 	if err := outcome.apply(ctx, store, &envelope, &result, verification, operation, nodeID, operationState, at); err != nil {

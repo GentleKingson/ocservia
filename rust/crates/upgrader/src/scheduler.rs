@@ -207,7 +207,8 @@ impl UpgradeScheduler {
             if Some(candidate) == exclude {
                 continue;
             }
-            if let OperationPieces::Complete {
+            if let OperationPieces::Partial { intent: Some(_) }
+            | OperationPieces::Complete {
                 state: OperationState::Accepted | OperationState::Running,
                 ..
             } = read_operation_pieces(&entry.path())?

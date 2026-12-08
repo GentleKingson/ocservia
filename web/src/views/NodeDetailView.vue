@@ -57,7 +57,7 @@ const section = computed(() =>
 const { t } = useI18n();
 const routeNodeId = computed(() => {
   const value = route.params.nodeId;
-  return Array.isArray(value) ? (value[0] ?? "") : value;
+  return (Array.isArray(value) ? value[0] : value) ?? "";
 });
 const currentNode = computed<NodeObservedState | undefined>(() =>
   fleet.selected?.id === routeNodeId.value ? fleet.selected : undefined,
@@ -604,6 +604,7 @@ function openPolicy(username: string): void {
     />
 
     <NodeConfigurationDialog
+      :key="routeNodeId"
       ref="configuration"
       :context="dialogContext"
       :action-available="actionAvailable"

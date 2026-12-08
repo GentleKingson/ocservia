@@ -81,7 +81,7 @@ func (h transportEventHandler) ReconcileEventGap(ctx context.Context, readConnec
 		// the handshake response that lets transportd publish NodeConnection.
 		// A gap recovery racing that bounded publication window must retry rather
 		// than misclassify the new authoritative term as disconnected.
-		if reconciliationTime.Before(result.snapshot.openedAt.Add(h.manager.publicationGrace)) {
+		if !result.snapshot.closing && reconciliationTime.Before(result.snapshot.openedAt.Add(h.manager.publicationGrace)) {
 			publicationPending = true
 			continue
 		}
@@ -102,6 +102,7 @@ type sessionTermSnapshot struct {
 	connectionID [16]byte
 	sessionEpoch int64
 	openedAt     time.Time
+	closing      bool
 }
 
 type sessionInventoryResult struct {
@@ -124,6 +125,9 @@ func readSessionInventory(ctx context.Context, snapshots []sessionTermSnapshot, 
 			defer workers.Done()
 			for index := range jobs {
 				results[index].snapshot = snapshots[index]
+				if snapshots[index].closing { // Retry the exact release already in progress.
+					continue
+				}
 				if err := ctx.Err(); err != nil {
 					results[index].err = err
 					continue
@@ -159,6 +163,7 @@ func (m *Manager) snapshotSessionTerms() []sessionTermSnapshot {
 			connectionID: session.ConnectionID,
 			sessionEpoch: int64(session.SessionEpoch),
 			openedAt:     session.openedAt,
+			closing:      session.closing,
 		})
 	}
 	m.mu.Unlock()

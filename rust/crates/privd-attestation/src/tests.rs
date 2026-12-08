@@ -1,43 +1,16 @@
 use super::*;
 use ocservia_test_support::PrivateTempDir;
-use prost_types::Timestamp;
 use std::os::unix::fs::symlink;
 
-fn fixture() -> (PrivdResultReceiptV1, SigningKey) {
-    let key = SigningKey::from_bytes(&[7; 32]);
-    let id = hex::decode("018f2a3b4c5d70008000000000000001").expect("id");
+fn fixture() -> (PrivdResultReceiptV1, SigningKey, &'static str) {
+    let (wire, digest) = include_str!("../../../../testdata/privd-p12-receipt-v1.txt")
+        .trim()
+        .split_once('\n')
+        .expect("receipt and CBOR digest");
     (
-        PrivdResultReceiptV1 {
-            receipt_version: 1,
-            node_id: id.clone(),
-            privd_attestation_key_id: key_id(&key.verifying_key()),
-            command_id: hex::decode("018f2a3b4c5d70008000000000000002").expect("command"),
-            operation_id: hex::decode("018f2a3b4c5d70008000000000000003").expect("operation"),
-            idempotency_key: hex::decode("018f2a3b4c5d70008000000000000004").expect("idempotency"),
-            semantic_payload_hash_version: SemanticPayloadHashVersion::V2.into(),
-            semantic_payload_sha256: vec![0x11; 32],
-            command_kind: PrivilegedCommandKind::CertificateCsr.into(),
-            result_kind: PrivilegedResultKind::CertificateCsr.into(),
-            terminal_state: CommandResultState::Succeeded.into(),
-            result_cbor_sha256: vec![0x22; 32],
-            error_code: String::new(),
-            effect_sequence: 9,
-            accepted_at: Some(Timestamp {
-                seconds: 1_700_000_000,
-                nanos: 123,
-            }),
-            completed_at: Some(Timestamp {
-                seconds: 1_700_000_001,
-                nanos: 456,
-            }),
-            replayed: false,
-            certificate: Some(PrivdCertificateReceiptBindingV1 {
-                certificate_id: id,
-                csr_der_sha256: vec![0x33; 32],
-                public_key_sha256: vec![0x44; 32],
-            }),
-        },
-        key,
+        PrivdResultReceiptV1::decode(hex::decode(wire).expect("hex").as_slice()).expect("receipt"),
+        SigningKey::from_bytes(&[7; 32]),
+        digest,
     )
 }
 
@@ -54,13 +27,9 @@ fn empty_result_encodes_as_cbor_empty_map() {
 
 #[test]
 fn receipt_signature_binds_every_security_identity() {
-    let (receipt, key) = fixture();
+    let (receipt, key, digest) = fixture();
     let canonical = canonical_receipt_v1(&receipt).expect("canonical");
-    assert!(canonical.starts_with(RECEIPT_DOMAIN.as_bytes()));
-    assert_eq!(
-        canonical,
-        canonical_receipt_v1(&receipt).expect("determinism")
-    );
+    assert_eq!(hex::encode(Sha256::digest(canonical)), digest);
     let proof = sign_receipt(receipt, &key).expect("sign");
     verify_receipt(&proof, &key.verifying_key()).expect("verify");
     for mutate in [
@@ -122,7 +91,7 @@ fn upgrade_result_signature_binds_durable_identity() {
 
 #[test]
 fn unknown_version_and_malformed_signature_fail_closed() {
-    let (receipt, key) = fixture();
+    let (receipt, key, _) = fixture();
     let mut proof = sign_receipt(receipt, &key).expect("sign");
     proof.version = 77;
     assert_eq!(

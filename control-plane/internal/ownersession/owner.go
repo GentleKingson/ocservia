@@ -37,6 +37,7 @@ type nodeSession struct {
 	Session
 	endpointID [32]byte
 	openedAt   time.Time
+	closing    bool
 }
 
 type nodeLock struct {
@@ -130,7 +131,7 @@ func (m *Manager) CloseSession(ctx context.Context, nodeID [16]byte, connectionI
 			m.mu.Unlock()
 			return nil
 		}
-		delete(m.sessions, nodeID)
+		session.closing = true
 	}
 	m.mu.Unlock()
 	// Controller restarts clear m.sessions while pre-restart transportd
@@ -139,6 +140,9 @@ func (m *Manager) CloseSession(ctx context.Context, nodeID [16]byte, connectionI
 	if err := m.release(ctx, nodeID, connectionID, int64(epoch)); err != nil && !errors.Is(err, ErrNotOwner) {
 		return fmt.Errorf("ownersession: release node session: %w", err)
 	}
+	m.mu.Lock()
+	delete(m.sessions, nodeID)
+	m.mu.Unlock()
 	return nil
 }
 
@@ -152,7 +156,7 @@ func (m *Manager) OwnsTerm(nodeID, connectionID [16]byte, epoch uint64) bool {
 	m.mu.Lock()
 	session, ok := m.sessions[nodeID]
 	m.mu.Unlock()
-	return ok && session.ConnectionID == connectionID && session.SessionEpoch == epoch
+	return ok && !session.closing && session.ConnectionID == connectionID && session.SessionEpoch == epoch
 }
 
 func fixed16(value []byte) ([16]byte, error) {

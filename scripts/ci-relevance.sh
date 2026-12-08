@@ -90,8 +90,7 @@ classify_path() {
   # inputs, not the product suites (e.g. OpenAPI is not read by image builds).
   [[ "${event}" == push ]] || return 0
   case "${path}" in
-    .dockerignore|scripts/build-release-controller.sh|scripts/buildx-cache.sh|scripts/release-common.sh|scripts/controller_release_manifest.py|.github/workflows/ci.yml|.github/actions/build-cache-credentials/*) select_controller_images "${RELEASE_CONTROLLER_ROLES[@]}" ;;
-    toolchains.lock|scripts/checksums.txt) select_controller_images relay ;;
+    .dockerignore|scripts/build-release-controller.sh|scripts/buildx-cache.sh|scripts/release-common.sh|scripts/controller_release_manifest.py|.github/actions/build-cache-credentials/*) select_controller_images "${RELEASE_CONTROLLER_ROLES[@]}" ;;
     control-plane/*_test.go|signer/*_test.go|web/e2e/*|web/test/*|web/playwright.*) ;;
     web/*|deploy/production/gateway.Dockerfile|deploy/production/Caddyfile) select_controller_images gateway ;;
     control-plane/*|THIRD_PARTY_NOTICES.md) select_controller_images control ;;

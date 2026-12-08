@@ -213,6 +213,10 @@ export const useFleetStore = defineStore("fleet", () => {
     try {
       const node = await getNode(nodeId, request.signal);
       if (!request.current()) return;
+      if (selected.value && selected.value.boot_id !== node.boot_id) {
+        sessionSection.reset();
+        sessionsNav.reset();
+      }
       selected.value = node;
     } catch (error) {
       if (!request.current()) return;

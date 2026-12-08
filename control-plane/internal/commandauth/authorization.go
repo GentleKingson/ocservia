@@ -292,9 +292,7 @@ func CanonicalSessionGrantV1(claims SessionGrantClaimsV1) ([]byte, error) {
 			return nil, errors.New("session grant capabilities are invalid")
 		}
 	}
-	if len(claims.NegotiatedCapabilities) == 0 {
-		claims.NegotiatedCapabilities = []string{}
-	}
+	claims.NegotiatedCapabilities = canonicalcbor.NonNil(claims.NegotiatedCapabilities)
 	return canonicalcbor.Marshal(sessionGrantV1Domain, claims)
 }
 

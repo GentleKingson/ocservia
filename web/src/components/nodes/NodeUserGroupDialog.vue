@@ -140,7 +140,7 @@ async function submitDesired(): Promise<void> {
         await fleet.runUserGroupOperation((node, signal) =>
           applyGroup(
             node.id,
-            name,
+            dialog.name || name,
             dialog.version,
             groupMembers.value
               .split(",")
@@ -208,7 +208,11 @@ defineExpose({ open: openDesired, close });
       <Input
         id="desired-name"
         v-model="desiredName"
-        :disabled="desiredDialog.kind === 'create' && desiredDialog.version > 0"
+        :disabled="
+          desiredDialog.kind === 'group'
+            ? !!desiredDialog.name
+            : desiredDialog.version > 0
+        "
         maxlength="64"
         required
       />

@@ -161,16 +161,7 @@ func decodeClaimedEnvelope(dispatch Dispatch) (*agentv1.CommandEnvelope, error) 
 }
 
 func markRecoveryProjection(ctx context.Context, store postgres.OperationStore, operationID uuid.UUID, envelope *agentv1.CommandEnvelope, at time.Time) error {
-	if envelope.GetAgentUpgrade() != nil {
-		acked, err := store.UpgradeSchedulingAcked(ctx, operationID)
-		if err != nil {
-			return err
-		}
-		if acked {
-			return nil
-		}
-	}
-	projection := operationstore.RecoveryProjection{OperationID: operationID, ConfigApply: envelope.GetCompleteConfigApply() != nil, Artifact: envelope.GetCertificateP12() != nil, At: at}
+	projection := operationstore.RecoveryProjection{OperationID: operationID, ConfigApply: envelope.GetCompleteConfigApply() != nil, Artifact: envelope.GetCertificateP12() != nil, AgentUpgrade: envelope.GetAgentUpgrade() != nil, At: at}
 	var certificateID []byte
 	if csr := envelope.GetCertificateCsr(); csr != nil {
 		certificateID = csr.GetCertificateId()

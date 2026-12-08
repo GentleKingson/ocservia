@@ -384,6 +384,10 @@ func (s OperationStore) UpgradeSchedulingAcked(ctx context.Context, operation uu
 }
 
 func (s OperationStore) MarkRecoveryProjection(ctx context.Context, v operationstore.RecoveryProjection) error {
+	if v.AgentUpgrade {
+		_, err := s.Exec(ctx, `UPDATE agent_upgrade_operations SET state='unknown',updated_at=$2 WHERE operation_id=$1 AND state='queued' AND completed_at IS NULL`, v.OperationID, v.At)
+		return err
+	}
 	if v.ConfigApply {
 		if _, err := s.Exec(ctx, `UPDATE config_apply_operations SET state='unknown',updated_at=$2 WHERE operation_id=$1 AND state IN ('queued','dispatched','accepted','running','unknown')`, v.OperationID, v.At); err != nil {
 			return err

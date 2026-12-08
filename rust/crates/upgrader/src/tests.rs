@@ -210,6 +210,11 @@ fn boot_resume_completes_only_committed_intents() {
         .expect("schedule");
     let directory = root.ops().join(intent.operation_id.to_string());
     fs::remove_file(directory.join("state")).expect("interrupt commit");
+    assert!(matches!(
+        root.scheduler()
+            .schedule_and_trigger(&new_intent([0x73; 32])),
+        Err(UpgradeStoreError::ActiveConflict)
+    ));
     root.scheduler().resume().expect("recover intent");
     assert_eq!(
         load_state(&directory).expect("state"),

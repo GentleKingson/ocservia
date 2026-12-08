@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"os"
 	"testing"
 	"time"
 
@@ -21,25 +22,18 @@ import (
 
 func TestCanonicalReceiptV1DeterministicCBOR(t *testing.T) {
 	t.Parallel()
-	id := mustHex(t, "018f2a3b4c5d70008000000000000001")
-	receipt := &agentv1.PrivdResultReceiptV1{
-		ReceiptVersion: 1,
-		NodeId:         id, PrivdAttestationKeyId: "ed25519-sha256:fe812c12f3ab4ce6ac5db69ac352f906cb1b11ef43fb33e252ef7ff552263889",
-		CommandId: id, OperationId: id, IdempotencyKey: id,
-		SemanticPayloadHashVersion: agentv1.SemanticPayloadHashVersion_SEMANTIC_PAYLOAD_HASH_VERSION_V2,
-		SemanticPayloadSha256:      bytes.Repeat([]byte{0x11}, 32), CommandKind: agentv1.PrivilegedCommandKind_PRIVILEGED_COMMAND_KIND_CERTIFICATE_CSR,
-		ResultKind: agentv1.PrivilegedResultKind_PRIVILEGED_RESULT_KIND_CERTIFICATE_CSR, TerminalState: agentv1.CommandResultState_COMMAND_RESULT_STATE_SUCCEEDED,
-		ResultCborSha256: bytes.Repeat([]byte{0x22}, 32), EffectSequence: 9,
-		AcceptedAt:  &timestamppb.Timestamp{Seconds: 1_700_000_000, Nanos: 123},
-		CompletedAt: &timestamppb.Timestamp{Seconds: 1_700_000_001, Nanos: 456},
-		Certificate: &agentv1.PrivdCertificateReceiptBindingV1{CertificateId: id, CsrDerSha256: bytes.Repeat([]byte{0x33}, 32), PublicKeySha256: bytes.Repeat([]byte{0x44}, 32)},
-	}
-	canonical, err := CanonicalReceiptV1(receipt)
+	vector, err := os.ReadFile("../../../testdata/privd-p12-receipt-v1.txt")
 	testutil.NoError(t, err)
-	again, err := CanonicalReceiptV1(receipt)
+	wire, want, _ := bytes.Cut(bytes.TrimSpace(vector), []byte("\n"))
+	raw, err := hex.DecodeString(string(wire))
 	testutil.NoError(t, err)
-	if !bytes.HasPrefix(canonical, []byte(receiptDomain)) || !bytes.Equal(canonical, again) {
-		t.Fatal("canonical CBOR receipt transcript is non-deterministic or missing domain prefix")
+	var receipt agentv1.PrivdResultReceiptV1
+	testutil.NoError(t, proto.Unmarshal(raw, &receipt))
+	canonical, err := CanonicalReceiptV1(&receipt)
+	testutil.NoError(t, err)
+	digest := sha256.Sum256(canonical)
+	if hex.EncodeToString(digest[:]) != string(want) {
+		t.Fatalf("P12 receipt CBOR digest = %x, want %s", digest, want)
 	}
 }
 
@@ -196,10 +190,3 @@ func lookupFor(publicKey ed25519.PublicKey, state string, activatedAt time.Time,
 }
 
 func timePointer(value time.Time) *time.Time { return &value }
-
-func mustHex(t *testing.T, value string) []byte {
-	t.Helper()
-	decoded, err := hex.DecodeString(value)
-	testutil.NoError(t, err)
-	return decoded
-}

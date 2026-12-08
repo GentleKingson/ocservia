@@ -12,13 +12,18 @@ const pendingAction = ref<{
   kind: "disconnect" | "terminate" | "unban" | "reload" | "upgradeAgent";
   target: string;
   label: string;
+  bootId: string | undefined;
 }>();
 const actionReady = computed(() => {
   if (!fleet.selected || fleet.selecting || fleet.selectionError) return false;
   switch (pendingAction.value?.kind) {
     case "disconnect":
     case "terminate":
-      return fleet.sessionsState === "ready";
+      return (
+        fleet.sessionsState === "ready" &&
+        !!pendingAction.value.bootId &&
+        pendingAction.value.bootId === fleet.selected.boot_id
+      );
     case "unban":
       return fleet.ipBansState === "ready";
     case "reload":
@@ -34,7 +39,12 @@ function openAction(
   label: string,
 ): void {
   reason.value = "";
-  pendingAction.value = { kind, target, label };
+  pendingAction.value = {
+    kind,
+    target,
+    label,
+    bootId: fleet.selected?.boot_id,
+  };
 }
 
 async function submitAction(): Promise<void> {

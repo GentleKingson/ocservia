@@ -3,19 +3,25 @@
 package operations_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"strings"
 	"testing"
 	"time"
 
+	agentv1 "github.com/GentleKingson/ocservia/control-plane/gen/proto/ocserv/platform/agent/v1"
+	transportv1 "github.com/GentleKingson/ocservia/control-plane/gen/proto/ocserv/platform/transport/v1"
 	"github.com/GentleKingson/ocservia/control-plane/internal/auth"
 	"github.com/GentleKingson/ocservia/control-plane/internal/commandauth"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	"github.com/GentleKingson/ocservia/control-plane/internal/operations"
 	"github.com/GentleKingson/ocservia/control-plane/internal/testfixture"
 	"github.com/GentleKingson/ocservia/control-plane/internal/testutil"
+	"github.com/GentleKingson/ocservia/control-plane/internal/transportevents"
 	"github.com/google/uuid"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 type outboxFixture struct {
@@ -137,9 +143,69 @@ func TestOutboxBackendIntegration(t *testing.T) {
 	if f.count(t, `SELECT count(*) FROM operation_events WHERE state='dispatched'`) != 1 {
 		t.Fatal("duplicate dispatch projection")
 	}
+	t.Run("lost dispatch commit and late result", func(t *testing.T) { testLateResult(t, f) })
 
 	f.exec(t, `UPDATE auth_sessions SET revoked_at=now() WHERE id=$1`, outboxSessionID)
 	if _, _, err := service.Create(ctx, outboxRequest(f.node(t))); !errors.Is(err, auth.ErrForbidden) {
 		t.Fatalf("revoked session created operation: %v", err)
+	}
+}
+
+func testLateResult(t *testing.T, f *outboxFixture) {
+	ctx := context.Background()
+	fault := &testfixture.CommitFaultBackend{Database: f.backend, Err: lostCommit}
+	s := operations.New(fault, 2, f.signer)
+	req := outboxRequest(f.node(t))
+	_, _, err := s.Create(ctx, req)
+	testutil.NoError(t, err)
+	claim := func() operations.Dispatch {
+		jobs, err := s.Claim(ctx, uuid.Must(uuid.NewV7()), 1, time.Minute)
+		if err != nil || len(jobs) != 1 {
+			t.Fatalf("claim = %v, %v", jobs, err)
+		}
+		return jobs[0]
+	}
+	first := claim()
+	var sent agentv1.CommandEnvelope
+	testutil.NoError(t, proto.Unmarshal(first.Envelope, &sent))
+	fault.Arm()
+	if err := s.MarkSent(ctx, first); !errors.Is(err, lostCommit) {
+		t.Fatal("MarkSent", err)
+	}
+	expireLease := func() {
+		f.exec(t, `UPDATE node_command_leases SET leased_until=now() WHERE command_id=$1`, first.CommandID)
+	}
+	expireLease()
+	s = operations.New(f.backend, 2, f.signer)
+	testutil.NoError(t, s.Reap(ctx, 3))
+	var recovery agentv1.CommandEnvelope
+	testutil.NoError(t, proto.Unmarshal(claim().Envelope, &recovery))
+	if !bytes.Equal(recovery.CommandId, sent.CommandId) || recovery.DeliveryMode != agentv1.CommandDeliveryMode_COMMAND_DELIVERY_MODE_RECONCILE_ONLY {
+		t.Fatal("recovery changed command identity or authorized execution")
+	}
+	expireLease()
+	at := timestamppb.Now()
+	payload, err := proto.Marshal(&agentv1.CommandResult{CommandId: sent.CommandId, IdempotencyKey: sent.IdempotencyKey, PayloadSha256: sent.SemanticPayloadSha256, SemanticPayloadHashVersion: sent.SemanticPayloadHashVersion, State: agentv1.CommandResultState_COMMAND_RESULT_STATE_SUCCEEDED, AcceptedAt: at, CompletedAt: at})
+	testutil.NoError(t, err)
+	id := uuid.Must(uuid.NewV7())
+	var endpoint [32]byte
+	copy(endpoint[:], req.NodeID[:])
+	event := &transportv1.TransportEvent{EventId: id[:], NodeId: req.NodeID[:], EndpointId: endpoint[:], Type: transportv1.TransportEventType_TRANSPORT_EVENT_TYPE_COMMAND_RESULT, OccurredAt: at, Traceparent: req.Traceparent, Payload: payload}
+	ingress := transportevents.New(fault, f.signer)
+	fault.Arm()
+	if err := ingress.Ingest(ctx, event); !errors.Is(err, lostCommit) {
+		t.Fatal("result commit", err)
+	}
+	cursor, err := ingress.LastEventID(ctx)
+	testutil.NoError(t, err)
+	if len(cursor) != 0 || f.count(t, `SELECT count(*) FROM agent_command_results`) != 0 {
+		t.Fatal("partial result commit")
+	}
+	testutil.NoError(t, ingress.Ingest(ctx, event))
+	testutil.NoError(t, ingress.Ingest(ctx, event))
+	cursor, err = ingress.LastEventID(ctx)
+	testutil.NoError(t, err)
+	if !bytes.Equal(cursor, id[:]) || f.count(t, `SELECT count(*) FROM operation_events WHERE operation_id=$1 AND state='succeeded'`, first.OperationID) != 1 || f.count(t, `SELECT count(*) FROM node_command_leases WHERE command_id=$1`, first.CommandID) != 0 {
+		t.Fatal("replayed result failed to close exactly one operation and release its lease")
 	}
 }

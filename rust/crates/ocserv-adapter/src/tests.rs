@@ -162,6 +162,17 @@ fn effect_store_rollback_tamper_and_receipt_sequence() {
         store.replay_authorized(auth).expect("rep").as_deref(),
         Some(b"ok".as_slice())
     );
+    store
+        .connection
+        .execute(
+            "UPDATE authorized_effects SET response=x'00' WHERE command_id=?1",
+            [auth.command_id.as_slice()],
+        )
+        .expect("alter cached response");
+    assert!(matches!(
+        store.replay_authorized(auth),
+        Err(AdapterError::InvalidResource)
+    ));
 
     let adapter = Adapter::new(res.clone(), Limits::default());
     assert_eq!(adapter.next_receipt_sequence().expect("seq 1"), 1);

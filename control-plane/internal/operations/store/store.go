@@ -104,9 +104,9 @@ type AmbiguousDispatch struct {
 }
 
 type RecoveryProjection struct {
-	OperationID, CertificateID uuid.UUID
-	ConfigApply, Artifact      bool
-	At                         time.Time
+	OperationID, CertificateID          uuid.UUID
+	ConfigApply, Artifact, AgentUpgrade bool
+	At                                  time.Time
 }
 
 type Rollout struct {

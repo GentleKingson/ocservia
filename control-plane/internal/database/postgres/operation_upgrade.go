@@ -61,14 +61,19 @@ func (s OperationStore) PendingUpgrades(ctx context.Context, limit int) ([]opera
 // A lost conditional update aborts the caller's transaction, including any
 // preceding projection writes, rather than committing a partial transition.
 func (s OperationStore) UpgradeTerminal(ctx context.Context, v operationstore.UpgradeTransition) error {
-	if !v.GenericTerminal && v.State != v.OperationState {
-		if _, err := s.Exec(ctx, `UPDATE outbox_events SET published_at=COALESCE(published_at,$2),locked_by=NULL,locked_until=NULL,last_error=NULL WHERE command_id=$1`, v.CommandID, v.At); err != nil {
+	if !v.GenericTerminal && (v.State != v.OperationState || v.State == "unknown") {
+		// Let MarkSent or Reap retire a sending attempt before closing its outbox.
+		n, err := s.Exec(ctx, `UPDATE outbox_events SET published_at=COALESCE(published_at,$2),last_error=NULL WHERE command_id=$1 AND locked_by IS NULL`, v.CommandID, v.At)
+		if err != nil {
 			return err
+		}
+		if n == 0 {
+			return database.ErrNotFound
 		}
 		if _, err := s.Exec(ctx, `UPDATE commands SET state=$2,updated_at=$3 WHERE id=$1 AND state IN ('queued','dispatched','accepted','running','unknown')`, v.CommandID, v.CommandState, v.At); err != nil {
 			return err
 		}
-		count, err := s.Exec(ctx, `UPDATE operations SET state=$2,version=version+1,updated_at=$3,completed_at=GREATEST(COALESCE(completed_at,$3),$3) WHERE id=$1 AND state IN ('queued','dispatched','accepted','running','unknown')`, v.OperationID, v.State, v.At)
+		count, err := s.Exec(ctx, `UPDATE operations SET state=$2,version=version+1,updated_at=$3,completed_at=GREATEST(COALESCE(completed_at,$3),$3) WHERE id=$1 AND state=$4 AND state IN ('queued','dispatched','accepted','running','unknown')`, v.OperationID, v.State, v.At, v.OperationState)
 		if err != nil {
 			return err
 		}
