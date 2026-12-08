@@ -93,26 +93,7 @@ async fn process_command(
         now_unix_seconds,
         cancelled: false,
     };
-    let external = matches!(
-        envelope.payload,
-        Some(
-            command_envelope::Payload::SessionDisconnect(_)
-                | command_envelope::Payload::SessionTerminate(_)
-                | command_envelope::Payload::IpBanRemove(_)
-                | command_envelope::Payload::ServiceReload(_)
-                | command_envelope::Payload::UserCreate(_)
-                | command_envelope::Payload::UserDisable(_)
-                | command_envelope::Payload::UserEnable(_)
-                | command_envelope::Payload::UserPasswordRotate(_)
-                | command_envelope::Payload::GroupApply(_)
-                | command_envelope::Payload::CompleteConfigPlan(_)
-                | command_envelope::Payload::CompleteConfigApply(_)
-                | command_envelope::Payload::CertificateCsr(_)
-                | command_envelope::Payload::CertificateRevoke(_)
-                | command_envelope::Payload::CertificateP12(_)
-                | command_envelope::Payload::AgentUpgrade(_)
-        )
-    );
+    let external = envelope.privileged_command_kind().is_some();
     tracing::info!(
         event_type = "command_delivery_authorized",
         message_id = %hex::encode(&envelope.message_id),

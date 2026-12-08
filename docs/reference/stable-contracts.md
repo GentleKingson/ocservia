@@ -1440,6 +1440,13 @@ In the Web console, the Create user and Rotate password dialogs accept a plainte
 
 [`openapi/openapi.yaml`](../../openapi/openapi.yaml) and the Protobuf definitions under [`proto/`](../../proto/) are the normative sources for HTTP endpoints, messages, and field tags. The schemas under `proto/` are the source of truth for the Go/`transportd` gRPC services (`TransportService`, `TrustService`) and the Agent protocol messages they carry. Running `make generate` (`scripts/generate.sh`, [`proto/buf.gen.yaml`](../../proto/buf.gen.yaml)) regenerates `control-plane/gen/proto`, `rust/crates/contracts/src/generated`, and `web/src/api/generated`; never edit files under those generated directories by hand. The local `Agent`/`privd` IPC protocol is not defined in `proto/`. It is maintained as handwritten Rust types in `rust/crates/agent-protocol`.
 
+The local protocol reuses generated Agent message types when their fields and
+semantics match, including `ArtifactConsumeRequest` and structured command
+results. Artifact finalization forwards the validated request intact to privd,
+which still independently checks the grant and root-owned ledger. The Rust
+contracts crate owns the privileged-command classification used both to route
+Agent execution and to bind privd receipts; classification grants no authority.
+
 Internal source renames do not rewrite external representations: `local_slice_jobs`,
 `local-simulator`, historical `i14-` idempotency keys, signed canonical inputs,
 journals and executed SQL receipts retain their bytes. Browser workflow

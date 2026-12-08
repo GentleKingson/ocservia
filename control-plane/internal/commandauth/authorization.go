@@ -36,25 +36,25 @@ const (
 // ClaimsV1 is the independent, non-Protobuf CommandAuthorizationV1 signing
 // input. CanonicalV1 defines its exact cross-language CBOR representation.
 type ClaimsV1 struct {
-	AuthorizationVersion  uint32
-	KeyID                 string
-	ProtocolVersion       string
-	CommandID             [16]byte
-	IdempotencyKey        [16]byte
-	NodeID                [16]byte
-	OperationID           [16]byte
-	ActorIdentity         string
-	Action                string
-	RequiredCapability    string
-	ExpectedRevision      uint64
-	SemanticHashVersion   uint32
-	SemanticPayloadSHA256 [32]byte
-	PayloadKind           uint32
-	DeliveryMode          uint32
-	IssuedAtSeconds       int64
-	IssuedAtNanos         uint32
-	ExpiresAtSeconds      int64
-	ExpiresAtNanos        uint32
+	AuthorizationVersion  uint32   `cbor:"version"`
+	KeyID                 string   `cbor:"key_id"`
+	ProtocolVersion       string   `cbor:"protocol_version"`
+	CommandID             [16]byte `cbor:"command_id"`
+	IdempotencyKey        [16]byte `cbor:"idempotency_key"`
+	NodeID                [16]byte `cbor:"node_id"`
+	OperationID           [16]byte `cbor:"operation_id"`
+	ActorIdentity         string   `cbor:"actor_identity"`
+	Action                string   `cbor:"action"`
+	RequiredCapability    string   `cbor:"required_capability"`
+	ExpectedRevision      uint64   `cbor:"expected_revision"`
+	SemanticHashVersion   uint32   `cbor:"semantic_hash_version"`
+	SemanticPayloadSHA256 [32]byte `cbor:"semantic_payload_sha256"`
+	PayloadKind           uint32   `cbor:"payload_kind"`
+	DeliveryMode          uint32   `cbor:"delivery_mode"`
+	IssuedAtSeconds       int64    `cbor:"issued_at_seconds"`
+	IssuedAtNanos         uint32   `cbor:"issued_at_nanos"`
+	ExpiresAtSeconds      int64    `cbor:"expires_at_seconds"`
+	ExpiresAtNanos        uint32   `cbor:"expires_at_nanos"`
 }
 
 // Signer owns one active Ed25519 Controller command signing key.
@@ -66,70 +66,12 @@ type Signer struct {
 // SessionGrantClaimsV1 is the independent canonical authorization for one
 // mutation-capable Agent session, binding a monotonic session_epoch.
 type SessionGrantClaimsV1 struct {
-	Version                uint32
-	KeyID                  string
-	ProtocolMajor          uint32
-	ProtocolMinor          uint32
-	NodeID                 [16]byte
-	EndpointID             [32]byte
-	AuthorizationRevision  uint64
-	SessionEpoch           uint64
-	NegotiatedCapabilities []string
-	IssuedAtSeconds        int64
-	IssuedAtNanos          uint32
-	ExpiresAtSeconds       int64
-	ExpiresAtNanos         uint32
-}
-
-// ArtifactGrantClaimsV1 is the independent canonical authorization for one
-// bounded P12 fetch. It is never derived from Protobuf serialization bytes.
-type ArtifactGrantClaimsV1 struct {
-	Version            uint32
-	KeyID              string
-	NodeID             [16]byte
-	ArtifactID         [16]byte
-	CertificateID      [16]byte
-	CertificateVersion uint64
-	OperationID        [16]byte
-	AuthorizedSubject  string
-	Purpose            string
-	MaxBytes           uint64
-	IssuedAtSeconds    int64
-	IssuedAtNanos      uint32
-	ExpiresAtSeconds   int64
-	ExpiresAtNanos     uint32
-	GrantID            [16]byte
-}
-
-type cborCommandClaimsV1 struct {
-	Version               uint32 `cbor:"version"`
-	KeyID                 string `cbor:"key_id"`
-	ProtocolVersion       string `cbor:"protocol_version"`
-	CommandID             []byte `cbor:"command_id"`
-	IdempotencyKey        []byte `cbor:"idempotency_key"`
-	NodeID                []byte `cbor:"node_id"`
-	OperationID           []byte `cbor:"operation_id"`
-	ActorIdentity         string `cbor:"actor_identity"`
-	Action                string `cbor:"action"`
-	RequiredCapability    string `cbor:"required_capability"`
-	ExpectedRevision      uint64 `cbor:"expected_revision"`
-	SemanticHashVersion   uint32 `cbor:"semantic_hash_version"`
-	SemanticPayloadSHA256 []byte `cbor:"semantic_payload_sha256"`
-	PayloadKind           uint32 `cbor:"payload_kind"`
-	DeliveryMode          uint32 `cbor:"delivery_mode"`
-	IssuedAtSeconds       int64  `cbor:"issued_at_seconds"`
-	IssuedAtNanos         uint32 `cbor:"issued_at_nanos"`
-	ExpiresAtSeconds      int64  `cbor:"expires_at_seconds"`
-	ExpiresAtNanos        uint32 `cbor:"expires_at_nanos"`
-}
-
-type cborSessionGrantV1 struct {
 	Version                uint32   `cbor:"version"`
 	KeyID                  string   `cbor:"key_id"`
 	ProtocolMajor          uint32   `cbor:"protocol_major"`
 	ProtocolMinor          uint32   `cbor:"protocol_minor"`
-	NodeID                 []byte   `cbor:"node_id"`
-	EndpointID             []byte   `cbor:"endpoint_id"`
+	NodeID                 [16]byte `cbor:"node_id"`
+	EndpointID             [32]byte `cbor:"endpoint_id"`
 	AuthorizationRevision  uint64   `cbor:"authorization_revision"`
 	SessionEpoch           uint64   `cbor:"session_epoch"`
 	NegotiatedCapabilities []string `cbor:"negotiated_capabilities"`
@@ -139,22 +81,24 @@ type cborSessionGrantV1 struct {
 	ExpiresAtNanos         uint32   `cbor:"expires_at_nanos"`
 }
 
-type cborArtifactGrantV1 struct {
-	Version            uint32 `cbor:"version"`
-	KeyID              string `cbor:"key_id"`
-	NodeID             []byte `cbor:"node_id"`
-	ArtifactID         []byte `cbor:"artifact_id"`
-	CertificateID      []byte `cbor:"certificate_id"`
-	CertificateVersion uint64 `cbor:"certificate_version"`
-	OperationID        []byte `cbor:"operation_id"`
-	AuthorizedSubject  string `cbor:"authorized_subject"`
-	Purpose            string `cbor:"purpose"`
-	MaxBytes           uint64 `cbor:"max_bytes"`
-	IssuedAtSeconds    int64  `cbor:"issued_at_seconds"`
-	IssuedAtNanos      uint32 `cbor:"issued_at_nanos"`
-	ExpiresAtSeconds   int64  `cbor:"expires_at_seconds"`
-	ExpiresAtNanos     uint32 `cbor:"expires_at_nanos"`
-	GrantID            []byte `cbor:"grant_id"`
+// ArtifactGrantClaimsV1 is the independent canonical authorization for one
+// bounded P12 fetch. It is never derived from Protobuf serialization bytes.
+type ArtifactGrantClaimsV1 struct {
+	Version            uint32   `cbor:"version"`
+	KeyID              string   `cbor:"key_id"`
+	NodeID             [16]byte `cbor:"node_id"`
+	ArtifactID         [16]byte `cbor:"artifact_id"`
+	CertificateID      [16]byte `cbor:"certificate_id"`
+	CertificateVersion uint64   `cbor:"certificate_version"`
+	OperationID        [16]byte `cbor:"operation_id"`
+	AuthorizedSubject  string   `cbor:"authorized_subject"`
+	Purpose            string   `cbor:"purpose"`
+	MaxBytes           uint64   `cbor:"max_bytes"`
+	IssuedAtSeconds    int64    `cbor:"issued_at_seconds"`
+	IssuedAtNanos      uint32   `cbor:"issued_at_nanos"`
+	ExpiresAtSeconds   int64    `cbor:"expires_at_seconds"`
+	ExpiresAtNanos     uint32   `cbor:"expires_at_nanos"`
+	GrantID            [16]byte `cbor:"grant_id"`
 }
 
 // NewSignerFromSeed constructs a signer from an Ed25519 seed.
@@ -331,23 +275,7 @@ func CanonicalArtifactGrantV1(claims ArtifactGrantClaimsV1) ([]byte, error) {
 		(claims.ExpiresAtSeconds == claims.IssuedAtSeconds && claims.ExpiresAtNanos <= claims.IssuedAtNanos) {
 		return nil, errors.New("artifact grant v1 claims are invalid")
 	}
-	return canonicalcbor.Marshal(artifactGrantV1Domain, cborArtifactGrantV1{
-		Version:            claims.Version,
-		KeyID:              claims.KeyID,
-		NodeID:             claims.NodeID[:],
-		ArtifactID:         claims.ArtifactID[:],
-		CertificateID:      claims.CertificateID[:],
-		CertificateVersion: claims.CertificateVersion,
-		OperationID:        claims.OperationID[:],
-		AuthorizedSubject:  claims.AuthorizedSubject,
-		Purpose:            claims.Purpose,
-		MaxBytes:           claims.MaxBytes,
-		IssuedAtSeconds:    claims.IssuedAtSeconds,
-		IssuedAtNanos:      claims.IssuedAtNanos,
-		ExpiresAtSeconds:   claims.ExpiresAtSeconds,
-		ExpiresAtNanos:     claims.ExpiresAtNanos,
-		GrantID:            claims.GrantID[:],
-	})
+	return canonicalcbor.Marshal(artifactGrantV1Domain, claims)
 }
 
 // CanonicalSessionGrantV1 returns the domain-separated RFC 8949 Core
@@ -364,25 +292,10 @@ func CanonicalSessionGrantV1(claims SessionGrantClaimsV1) ([]byte, error) {
 			return nil, errors.New("session grant capabilities are invalid")
 		}
 	}
-	caps := claims.NegotiatedCapabilities
-	if len(caps) == 0 {
-		caps = []string{}
+	if len(claims.NegotiatedCapabilities) == 0 {
+		claims.NegotiatedCapabilities = []string{}
 	}
-	return canonicalcbor.Marshal(sessionGrantV1Domain, cborSessionGrantV1{
-		Version:                claims.Version,
-		KeyID:                  claims.KeyID,
-		ProtocolMajor:          claims.ProtocolMajor,
-		ProtocolMinor:          claims.ProtocolMinor,
-		NodeID:                 claims.NodeID[:],
-		EndpointID:             claims.EndpointID[:],
-		AuthorizationRevision:  claims.AuthorizationRevision,
-		SessionEpoch:           claims.SessionEpoch,
-		NegotiatedCapabilities: caps,
-		IssuedAtSeconds:        claims.IssuedAtSeconds,
-		IssuedAtNanos:          claims.IssuedAtNanos,
-		ExpiresAtSeconds:       claims.ExpiresAtSeconds,
-		ExpiresAtNanos:         claims.ExpiresAtNanos,
-	})
+	return canonicalcbor.Marshal(sessionGrantV1Domain, claims)
 }
 
 // ClaimsFromEnvelopeV1 validates and projects a command envelope into the
@@ -470,27 +383,7 @@ func CanonicalV1(claims ClaimsV1) ([]byte, error) {
 	if claims.AuthorizationVersion != 1 || claims.KeyID == "" || claims.ProtocolVersion == "" || claims.ActorIdentity == "" || claims.Action == "" || claims.RequiredCapability == "" || claims.SemanticHashVersion == 0 || claims.PayloadKind == 0 || claims.DeliveryMode == 0 || claims.IssuedAtNanos >= 1_000_000_000 || claims.ExpiresAtNanos >= 1_000_000_000 || claims.ExpiresAtSeconds < claims.IssuedAtSeconds || (claims.ExpiresAtSeconds == claims.IssuedAtSeconds && claims.ExpiresAtNanos <= claims.IssuedAtNanos) {
 		return nil, errors.New("command authorization v1 claims are invalid")
 	}
-	return canonicalcbor.Marshal(authorizationV1Domain, cborCommandClaimsV1{
-		Version:               claims.AuthorizationVersion,
-		KeyID:                 claims.KeyID,
-		ProtocolVersion:       claims.ProtocolVersion,
-		CommandID:             claims.CommandID[:],
-		IdempotencyKey:        claims.IdempotencyKey[:],
-		NodeID:                claims.NodeID[:],
-		OperationID:           claims.OperationID[:],
-		ActorIdentity:         claims.ActorIdentity,
-		Action:                claims.Action,
-		RequiredCapability:    claims.RequiredCapability,
-		ExpectedRevision:      claims.ExpectedRevision,
-		SemanticHashVersion:   claims.SemanticHashVersion,
-		SemanticPayloadSHA256: claims.SemanticPayloadSHA256[:],
-		PayloadKind:           claims.PayloadKind,
-		DeliveryMode:          claims.DeliveryMode,
-		IssuedAtSeconds:       claims.IssuedAtSeconds,
-		IssuedAtNanos:         claims.IssuedAtNanos,
-		ExpiresAtSeconds:      claims.ExpiresAtSeconds,
-		ExpiresAtNanos:        claims.ExpiresAtNanos,
-	})
+	return canonicalcbor.Marshal(authorizationV1Domain, claims)
 }
 
 func payloadAuthorization(envelope *agentv1.CommandEnvelope) (uint32, string, string, error) {

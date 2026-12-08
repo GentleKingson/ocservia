@@ -12,7 +12,7 @@ mod tests;
 use std::fmt;
 
 use ed25519_dalek::VerifyingKey;
-use ocservia_canonical_cbor::{Bytes, marshal};
+use ocservia_canonical_cbor::{marshal, serialize_bytes};
 use ocservia_contracts::generated::ocserv::platform::agent::v1::{
     ArtifactGrantV1, CommandEnvelope, SemanticPayloadHashVersion, SessionGrantV1, command_envelope,
 };
@@ -43,20 +43,26 @@ const KEY_ID_PREFIX: &str = "ed25519-sha256:";
 pub(crate) const MAX_FUTURE_SKEW_SECONDS: i64 = 300;
 
 /// Independent, non-Protobuf `CommandAuthorizationV1` claims.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct CommandAuthorizationV1 {
+    #[serde(rename = "version")]
     pub authorization_version: u32,
     pub key_id: String,
     pub protocol_version: String,
+    #[serde(serialize_with = "serialize_bytes")]
     pub command_id: [u8; 16],
+    #[serde(serialize_with = "serialize_bytes")]
     pub idempotency_key: [u8; 16],
+    #[serde(serialize_with = "serialize_bytes")]
     pub node_id: [u8; 16],
+    #[serde(serialize_with = "serialize_bytes")]
     pub operation_id: [u8; 16],
     pub actor_identity: String,
     pub action: String,
     pub required_capability: String,
     pub expected_revision: u64,
     pub semantic_hash_version: u32,
+    #[serde(serialize_with = "serialize_bytes")]
     pub semantic_payload_sha256: [u8; 32],
     pub payload_kind: u32,
     pub delivery_mode: u32,
@@ -67,13 +73,15 @@ pub struct CommandAuthorizationV1 {
 }
 
 /// Independent, non-Protobuf canonical claims for one Agent session.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct SessionGrantClaimsV1 {
     pub version: u32,
     pub key_id: String,
     pub protocol_major: u32,
     pub protocol_minor: u32,
+    #[serde(serialize_with = "serialize_bytes")]
     pub node_id: [u8; 16],
+    #[serde(serialize_with = "serialize_bytes")]
     pub endpoint_id: [u8; 32],
     pub authorization_revision: u64,
     pub session_epoch: u64,
@@ -85,14 +93,18 @@ pub struct SessionGrantClaimsV1 {
 }
 
 /// Independent, non-Protobuf canonical claims for one bounded artifact fetch.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct ArtifactGrantClaimsV1 {
     pub version: u32,
     pub key_id: String,
+    #[serde(serialize_with = "serialize_bytes")]
     pub node_id: [u8; 16],
+    #[serde(serialize_with = "serialize_bytes")]
     pub artifact_id: [u8; 16],
+    #[serde(serialize_with = "serialize_bytes")]
     pub certificate_id: [u8; 16],
     pub certificate_version: u64,
+    #[serde(serialize_with = "serialize_bytes")]
     pub operation_id: [u8; 16],
     pub authorized_subject: String,
     pub purpose: String,
@@ -101,6 +113,7 @@ pub struct ArtifactGrantClaimsV1 {
     pub issued_at_nanos: u32,
     pub expires_at_seconds: i64,
     pub expires_at_nanos: u32,
+    #[serde(serialize_with = "serialize_bytes")]
     pub grant_id: [u8; 16],
 }
 
@@ -111,65 +124,6 @@ pub struct VerifiedSessionGrant {
     pub session_epoch: u64,
     pub negotiated_capabilities: Vec<String>,
     pub expires_at_seconds: i64,
-}
-
-#[derive(Serialize)]
-struct CborCommandClaimsV1<'a> {
-    version: u32,
-    key_id: &'a str,
-    protocol_version: &'a str,
-    command_id: Bytes<'a>,
-    idempotency_key: Bytes<'a>,
-    node_id: Bytes<'a>,
-    operation_id: Bytes<'a>,
-    actor_identity: &'a str,
-    action: &'a str,
-    required_capability: &'a str,
-    expected_revision: u64,
-    semantic_hash_version: u32,
-    semantic_payload_sha256: Bytes<'a>,
-    payload_kind: u32,
-    delivery_mode: u32,
-    issued_at_seconds: i64,
-    issued_at_nanos: u32,
-    expires_at_seconds: i64,
-    expires_at_nanos: u32,
-}
-
-#[derive(Serialize)]
-struct CborSessionGrantV1<'a> {
-    version: u32,
-    key_id: &'a str,
-    protocol_major: u32,
-    protocol_minor: u32,
-    node_id: Bytes<'a>,
-    endpoint_id: Bytes<'a>,
-    authorization_revision: u64,
-    session_epoch: u64,
-    negotiated_capabilities: &'a [String],
-    issued_at_seconds: i64,
-    issued_at_nanos: u32,
-    expires_at_seconds: i64,
-    expires_at_nanos: u32,
-}
-
-#[derive(Serialize)]
-struct CborArtifactGrantV1<'a> {
-    version: u32,
-    key_id: &'a str,
-    node_id: Bytes<'a>,
-    artifact_id: Bytes<'a>,
-    certificate_id: Bytes<'a>,
-    certificate_version: u64,
-    operation_id: Bytes<'a>,
-    authorized_subject: &'a str,
-    purpose: &'a str,
-    max_bytes: u64,
-    issued_at_seconds: i64,
-    issued_at_nanos: u32,
-    expires_at_seconds: i64,
-    expires_at_nanos: u32,
-    grant_id: Bytes<'a>,
 }
 
 /// A fail-closed authorization validation error.
@@ -279,27 +233,8 @@ pub fn canonical_artifact_grant_v1(
             "artifact_grant_claims_invalid",
         ));
     }
-    marshal(
-        ARTIFACT_GRANT_DOMAIN_SEPARATOR,
-        &CborArtifactGrantV1 {
-            version: claims.version,
-            key_id: &claims.key_id,
-            node_id: Bytes(&claims.node_id),
-            artifact_id: Bytes(&claims.artifact_id),
-            certificate_id: Bytes(&claims.certificate_id),
-            certificate_version: claims.certificate_version,
-            operation_id: Bytes(&claims.operation_id),
-            authorized_subject: &claims.authorized_subject,
-            purpose: &claims.purpose,
-            max_bytes: claims.max_bytes,
-            issued_at_seconds: claims.issued_at_seconds,
-            issued_at_nanos: claims.issued_at_nanos,
-            expires_at_seconds: claims.expires_at_seconds,
-            expires_at_nanos: claims.expires_at_nanos,
-            grant_id: Bytes(&claims.grant_id),
-        },
-    )
-    .map_err(|_| AuthorizationError::ClaimsInvalid("artifact_grant_claims_invalid"))
+    marshal(ARTIFACT_GRANT_DOMAIN_SEPARATOR, claims)
+        .map_err(|_| AuthorizationError::ClaimsInvalid("artifact_grant_claims_invalid"))
 }
 
 /// Projects a Protobuf carrier into the independent session grant claims.
@@ -376,25 +311,8 @@ pub fn canonical_session_grant_v1(
         }
         previous = Some(capability);
     }
-    marshal(
-        SESSION_GRANT_DOMAIN_SEPARATOR,
-        &CborSessionGrantV1 {
-            version: claims.version,
-            key_id: &claims.key_id,
-            protocol_major: claims.protocol_major,
-            protocol_minor: claims.protocol_minor,
-            node_id: Bytes(&claims.node_id),
-            endpoint_id: Bytes(&claims.endpoint_id),
-            authorization_revision: claims.authorization_revision,
-            session_epoch: claims.session_epoch,
-            negotiated_capabilities: &claims.negotiated_capabilities,
-            issued_at_seconds: claims.issued_at_seconds,
-            issued_at_nanos: claims.issued_at_nanos,
-            expires_at_seconds: claims.expires_at_seconds,
-            expires_at_nanos: claims.expires_at_nanos,
-        },
-    )
-    .map_err(|_| AuthorizationError::ClaimsInvalid("session_grant_claims_invalid"))
+    marshal(SESSION_GRANT_DOMAIN_SEPARATOR, claims)
+        .map_err(|_| AuthorizationError::ClaimsInvalid("session_grant_claims_invalid"))
 }
 
 /// Returns the stable key ID carried in authorization proofs.
@@ -529,31 +447,8 @@ pub fn canonical_v1(claims: &CommandAuthorizationV1) -> Result<Vec<u8>, Authoriz
             "command_authorization_claims_invalid",
         ));
     }
-    marshal(
-        DOMAIN_SEPARATOR,
-        &CborCommandClaimsV1 {
-            version: claims.authorization_version,
-            key_id: &claims.key_id,
-            protocol_version: &claims.protocol_version,
-            command_id: Bytes(&claims.command_id),
-            idempotency_key: Bytes(&claims.idempotency_key),
-            node_id: Bytes(&claims.node_id),
-            operation_id: Bytes(&claims.operation_id),
-            actor_identity: &claims.actor_identity,
-            action: &claims.action,
-            required_capability: &claims.required_capability,
-            expected_revision: claims.expected_revision,
-            semantic_hash_version: claims.semantic_hash_version,
-            semantic_payload_sha256: Bytes(&claims.semantic_payload_sha256),
-            payload_kind: claims.payload_kind,
-            delivery_mode: claims.delivery_mode,
-            issued_at_seconds: claims.issued_at_seconds,
-            issued_at_nanos: claims.issued_at_nanos,
-            expires_at_seconds: claims.expires_at_seconds,
-            expires_at_nanos: claims.expires_at_nanos,
-        },
-    )
-    .map_err(|_| AuthorizationError::ClaimsInvalid("command_authorization_claims_invalid"))
+    marshal(DOMAIN_SEPARATOR, claims)
+        .map_err(|_| AuthorizationError::ClaimsInvalid("command_authorization_claims_invalid"))
 }
 
 fn payload_authorization(

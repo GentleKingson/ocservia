@@ -73,6 +73,13 @@ Strings undergo no Unicode normalization. The expiration timestamp must be
 strictly later than the issuance timestamp, and
 `CommandAuthorizationProof.signature` is excluded from the signing preimage.
 
+The Go and Rust command, session-grant, and artifact-grant claims types own
+their CBOR field names and encode directly after validation, without a second
+field-copying transcript model. Fixed-width byte arrays encode as byte strings;
+Rust uses an explicit byte serializer for those fields. Empty negotiated
+capability lists encode as arrays, including a nil Go slice. Protobuf carriers
+still project into these claims with the existing width and timestamp checks.
+
 Binding the delivery mode into the signature stops an untrusted relay from
 turning an observation-only reconciliation request into an execution or retry.
 The payload kind, action, and required capability must match the typed command

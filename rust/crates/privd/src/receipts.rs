@@ -4,7 +4,7 @@ use ocservia_agent_protocol::{ErrorKind, PrivdError, privd_response};
 use ocservia_command_authorization::CommandAuthorizationV1;
 use ocservia_contracts::generated::ocserv::platform::agent::v1::{
     CommandEnvelope, CommandResultState, PrivdCertificateReceiptBindingV1, PrivdResultReceiptV1,
-    PrivilegedCommandKind, PrivilegedResultKind, PrivilegedResultProof, command_envelope,
+    PrivilegedResultKind, PrivilegedResultProof, command_envelope,
 };
 use ocservia_privd_attestation::{result_payload_cbor_hash, sign_receipt_with_key_id};
 use prost::Message as _;
@@ -47,7 +47,7 @@ pub(crate) fn build_result_proof(
         semantic_payload_hash_version: i32::try_from(claims.semantic_hash_version)
             .map_err(|_| ())?,
         semantic_payload_sha256: claims.semantic_payload_sha256.to_vec(),
-        command_kind: privileged_command_kind(command).ok_or(())?.into(),
+        command_kind: command.privileged_command_kind().ok_or(())?.into(),
         result_kind: result_kind.into(),
         terminal_state: match result_kind {
             PrivilegedResultKind::Error => CommandResultState::Failed.into(),
@@ -96,37 +96,6 @@ fn receipt_result(
         _ => return None,
     };
     Some((kind, bytes, ""))
-}
-
-fn privileged_command_kind(command: &CommandEnvelope) -> Option<PrivilegedCommandKind> {
-    match command.payload.as_ref()? {
-        command_envelope::Payload::SessionDisconnect(_) => {
-            Some(PrivilegedCommandKind::SessionDisconnect)
-        }
-        command_envelope::Payload::SessionTerminate(_) => {
-            Some(PrivilegedCommandKind::SessionTerminate)
-        }
-        command_envelope::Payload::IpBanRemove(_) => Some(PrivilegedCommandKind::IpBanRemove),
-        command_envelope::Payload::ServiceReload(_) => Some(PrivilegedCommandKind::ServiceReload),
-        command_envelope::Payload::UserCreate(_) => Some(PrivilegedCommandKind::UserCreate),
-        command_envelope::Payload::UserDisable(_) => Some(PrivilegedCommandKind::UserDisable),
-        command_envelope::Payload::UserEnable(_) => Some(PrivilegedCommandKind::UserEnable),
-        command_envelope::Payload::UserPasswordRotate(_) => {
-            Some(PrivilegedCommandKind::UserPasswordRotate)
-        }
-        command_envelope::Payload::GroupApply(_) => Some(PrivilegedCommandKind::GroupApply),
-        command_envelope::Payload::CompleteConfigPlan(_) => Some(PrivilegedCommandKind::ConfigPlan),
-        command_envelope::Payload::CompleteConfigApply(_) => {
-            Some(PrivilegedCommandKind::ConfigApply)
-        }
-        command_envelope::Payload::CertificateCsr(_) => Some(PrivilegedCommandKind::CertificateCsr),
-        command_envelope::Payload::CertificateP12(_) => Some(PrivilegedCommandKind::CertificateP12),
-        command_envelope::Payload::CertificateRevoke(_) => {
-            Some(PrivilegedCommandKind::CertificateRevoke)
-        }
-        command_envelope::Payload::AgentUpgrade(_) => Some(PrivilegedCommandKind::AgentUpgrade),
-        _ => None,
-    }
 }
 
 fn certificate_binding(

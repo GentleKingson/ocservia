@@ -1,13 +1,9 @@
 use crate::HANDSHAKE_TIMEOUT;
 use crate::session::{SessionContext, SessionGrantAuthority, refresh_fence_epoch_floor};
 use crate::startup::invalid;
-use ocservia_agent_protocol::{
-    ArtifactConsumeRequest, ArtifactReadRequest, privd_request, privd_response,
-};
+use ocservia_agent_protocol::{ArtifactReadRequest, privd_request, privd_response};
 use ocservia_contracts::generated::ocserv::platform::agent::v1::{
-    ArtifactConsumeRequest as ArtifactConsumeFinalizeRequest,
-    ArtifactConsumeResponse as ArtifactConsumeFinalizeResponse, ArtifactFetchRequest,
-    ArtifactPayload,
+    ArtifactConsumeRequest, ArtifactConsumeResponse, ArtifactFetchRequest, ArtifactPayload,
 };
 use prost::Message;
 use std::time::{Duration, SystemTime};
@@ -118,7 +114,7 @@ pub(super) async fn handle_artifact_consume(
     tokio::time::timeout(HANDSHAKE_TIMEOUT, recv.read_exact(&mut bytes))
         .await
         .map_err(|_| invalid("artifact finalize request timed out"))??;
-    let request = ArtifactConsumeFinalizeRequest::decode(bytes.as_slice())?;
+    let request = ArtifactConsumeRequest::decode(bytes.as_slice())?;
     let grant = request
         .grant
         .as_ref()
@@ -166,27 +162,23 @@ pub(super) async fn handle_artifact_consume(
             now_unix_seconds,
         )?;
     }
+    let confirm_only = request.confirm_only;
     let response = session
         .privd
         .call_with_session(
-            privd_request::Operation::ArtifactConsume(ArtifactConsumeRequest {
-                grant: Some(grant.clone()),
-                sha256: request.sha256,
-                size: request.size,
-                confirm_only: request.confirm_only,
-            }),
+            privd_request::Operation::ArtifactConsume(request),
             &authority.raw_grant,
         )
         .await?;
     let Some(privd_response::Result::Mutation(result)) = response.result else {
         return Err(invalid("artifact consumption failed").into());
     };
-    if !request.confirm_only && !result.applied {
+    if !confirm_only && !result.applied {
         return Err(invalid("artifact consumption failed").into());
     }
-    let response = ArtifactConsumeFinalizeResponse {
-        artifact_id: grant.artifact_id.clone(),
-        grant_id: grant.grant_id.clone(),
+    let response = ArtifactConsumeResponse {
+        artifact_id: artifact.as_bytes().to_vec(),
+        grant_id: grant_id.as_bytes().to_vec(),
         consumed: result.applied,
     }
     .encode_to_vec();

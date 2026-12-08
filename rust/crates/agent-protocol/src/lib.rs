@@ -7,8 +7,9 @@ use std::io;
 #[cfg(test)]
 use ocservia_contracts::generated::ocserv::platform::agent::v1::AgentUpgradeOutcomeState;
 pub use ocservia_contracts::generated::ocserv::platform::agent::v1::{
-    AgentUpgradeResultReport, AgentUpgradeScheduledResult, CertificateArtifactResult,
-    CertificateCsrResult, CertificateRevokeResult, ConfigApplyResult, ConfigPlanResult,
+    AgentUpgradeResultReport, AgentUpgradeScheduledResult, ArtifactConsumeRequest,
+    CertificateArtifactResult, CertificateCsrResult, CertificateRevokeResult, ConfigApplyResult,
+    ConfigPlanResult,
 };
 use ocservia_contracts::generated::ocserv::platform::agent::v1::{
     ArtifactGrantV1, CommandEnvelope, PrivilegedResultProof, SessionGrantV1,
@@ -142,18 +143,6 @@ pub struct UpgradeResultList {
 pub struct ArtifactReadRequest {
     #[prost(message, optional, tag = "1")]
     pub grant: Option<ArtifactGrantV1>,
-}
-
-#[derive(Clone, PartialEq, Eq, Message)]
-pub struct ArtifactConsumeRequest {
-    #[prost(message, optional, tag = "1")]
-    pub grant: Option<ArtifactGrantV1>,
-    #[prost(bytes = "vec", tag = "2")]
-    pub sha256: Vec<u8>,
-    #[prost(uint64, tag = "3")]
-    pub size: u64,
-    #[prost(bool, tag = "4")]
-    pub confirm_only: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, Message)]

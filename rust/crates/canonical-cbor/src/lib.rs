@@ -16,8 +16,17 @@ pub struct Bytes<'a>(pub &'a [u8]);
 
 impl Serialize for Bytes<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_bytes(self.0)
+        serialize_bytes(self.0, serializer)
     }
+}
+
+/// Serializes an owned claims byte field as `bstr` through Serde's `serialize_with`.
+///
+/// # Errors
+///
+/// Propagates the serializer's error.
+pub fn serialize_bytes<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_bytes(bytes)
 }
 
 /// Optional byte-string wrapper that encodes `None` as CBOR `null` and `Some`
