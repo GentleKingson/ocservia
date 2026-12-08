@@ -20,16 +20,11 @@ pub(super) struct EffectStore {
 }
 
 impl EffectStore {
-    pub(super) fn open_for_mutation(resources: &FixedResources) -> Result<Self, AdapterError> {
-        Self::open(resources, true)
-    }
-
-    pub(super) fn open_existing(resources: &FixedResources) -> Result<Self, AdapterError> {
-        Self::open(resources, false)
-    }
-
     #[allow(clippy::too_many_lines)]
-    fn open(resources: &FixedResources, allow_initialize: bool) -> Result<Self, AdapterError> {
+    pub(super) fn open(
+        resources: &FixedResources,
+        allow_initialize: bool,
+    ) -> Result<Self, AdapterError> {
         let parent = resources
             .effect_store
             .parent()

@@ -25,7 +25,7 @@ impl Shared {
         let mut registry = self.inner.connections.lock().await;
         if registry
             .get(node_id)
-            .is_some_and(|entry| entry.authorization_revision < revision)
+            .is_some_and(|entry| entry.metadata.authorization_revision < revision)
         {
             let reason = if state == NodeTrustState::Revoked {
                 b"node revoked".as_slice()
@@ -61,7 +61,7 @@ impl Shared {
                 TransportEventType::Disconnected,
                 reason.to_vec(),
                 &registered.connection_id,
-                registered.session_epoch,
+                registered.metadata.session_epoch,
             ))
             .await;
         }
@@ -118,9 +118,6 @@ impl Shared {
                 metadata: metadata.clone(),
                 connection: connection.clone(),
                 max_message_size: session.handshake.max_message_size as usize,
-                negotiated_capabilities: session.negotiated_capabilities,
-                authorization_revision: session.authorization_revision,
-                session_epoch,
                 connection_id,
                 session_expires_at: session.session_expires_at,
             },
@@ -135,7 +132,7 @@ impl Shared {
                 TransportEventType::Disconnected,
                 b"connection superseded".to_vec(),
                 &previous.connection_id,
-                previous.session_epoch,
+                previous.metadata.session_epoch,
             ))
             .await;
         }
@@ -187,7 +184,7 @@ pub(super) async fn finish_session(
     let finishing = registry
         .get(node_id)
         .filter(|entry| entry.connection.stable_id() == connection.stable_id())
-        .map(|entry| (entry.connection_id, entry.session_epoch));
+        .map(|entry| (entry.connection_id, entry.metadata.session_epoch));
     if let Some((connection_id, session_epoch)) = finishing {
         registry.remove(node_id);
         tracing::info!(

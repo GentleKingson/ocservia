@@ -114,45 +114,33 @@ impl UpgradeScheduler {
         let outcome = {
             let _schedule = UpgradeLock::acquire_schedule(&self.operations_dir)?;
             cleanup_stale_temporaries(&operation_dir, TempOwner::Schedule)?;
-            match read_operation_pieces(&operation_dir)? {
-                OperationPieces::Absent => {
-                    if self.active_sibling(Some(intent.operation_id))?.is_some() {
-                        return Err(UpgradeStoreError::ActiveConflict);
-                    }
-                    create_operation_dir(&operation_dir)?;
-                    self.commit_intent(intent)?;
-                    ScheduleOutcome::Scheduled
-                }
-                OperationPieces::Partial { intent: None } => {
-                    if self.active_sibling(Some(intent.operation_id))?.is_some() {
-                        return Err(UpgradeStoreError::ActiveConflict);
-                    }
-                    self.commit_intent(intent)?;
-                    ScheduleOutcome::Scheduled
-                }
-                OperationPieces::Partial {
-                    intent: Some(existing),
-                } => {
-                    if existing != *intent {
-                        return Err(UpgradeStoreError::IdentityConflict);
-                    }
-                    if self.active_sibling(Some(intent.operation_id))?.is_some() {
-                        return Err(UpgradeStoreError::ActiveConflict);
-                    }
-                    self.commit_intent(intent)?;
-                    ScheduleOutcome::Scheduled
-                }
-                OperationPieces::Complete {
-                    intent: existing,
-                    state,
-                } => {
-                    if existing != *intent {
-                        return Err(UpgradeStoreError::IdentityConflict);
-                    }
+            let pieces = read_operation_pieces(&operation_dir)?;
+            if let OperationPieces::Partial {
+                intent: Some(existing),
+            }
+            | OperationPieces::Complete {
+                intent: existing, ..
+            } = &pieces
+                && existing != intent
+            {
+                return Err(UpgradeStoreError::IdentityConflict);
+            }
+            match pieces {
+                OperationPieces::Complete { state, .. } => {
                     if !state.is_terminal() {
                         self.record_active_operation(intent.operation_id)?;
                     }
                     ScheduleOutcome::AlreadyScheduled
+                }
+                OperationPieces::Absent | OperationPieces::Partial { .. } => {
+                    if self.active_sibling(Some(intent.operation_id))?.is_some() {
+                        return Err(UpgradeStoreError::ActiveConflict);
+                    }
+                    if matches!(pieces, OperationPieces::Absent) {
+                        create_operation_dir(&operation_dir)?;
+                    }
+                    self.commit_intent(intent)?;
+                    ScheduleOutcome::Scheduled
                 }
             }
         };
@@ -341,23 +329,6 @@ pub struct DurableUpgradeResult {
     pub result_sha256: [u8; 32],
 }
 
-/// Reads the bounded most-recent terminal upgrade outcomes from the fixed
-/// root-owned store. This is the only public read surface of the durable
-/// evidence: callers cannot select operation IDs, paths, or content, and
-/// every present record must parse fail-closed.
-///
-/// # Errors
-///
-/// Returns [`UpgradeStoreError`] when the hierarchy or any present result
-/// record fails its fail-closed validation.
-#[cfg(test)]
-pub fn read_recent_results(
-    operations_dir: &Path,
-    limit: usize,
-) -> Result<Vec<DurableUpgradeResult>, UpgradeStoreError> {
-    read_recent_results_inner(operations_dir, limit, false).map(|(results, _)| results)
-}
-
 /// Reads the bounded most-recent terminal upgrade outcomes while isolating
 /// individual corrupt or unsafe operation subdirectories instead of discarding
 /// all historical outcomes. Returns `(results, skipped_corrupt_entries)`.
@@ -369,14 +340,6 @@ pub fn read_recent_results(
 pub fn read_recent_results_resilient(
     operations_dir: &Path,
     limit: usize,
-) -> Result<(Vec<DurableUpgradeResult>, usize), UpgradeStoreError> {
-    read_recent_results_inner(operations_dir, limit, true)
-}
-
-fn read_recent_results_inner(
-    operations_dir: &Path,
-    limit: usize,
-    isolate_entry_errors: bool,
 ) -> Result<(Vec<DurableUpgradeResult>, usize), UpgradeStoreError> {
     let limit = limit.clamp(1, 32);
     let mut results = Vec::new();
@@ -397,14 +360,9 @@ fn read_recent_results_inner(
     for entry in entries {
         let entry = entry.map_err(UpgradeStoreError::Io)?;
         let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-            if isolate_entry_errors {
-                skipped = skipped.saturating_add(1);
-                tracing::warn!("skipping non-UTF-8 durable upgrade operation entry");
-                continue;
-            }
-            return Err(UpgradeStoreError::Unsafe(
-                "durable operations hierarchy has a non-UTF-8 entry",
-            ));
+            skipped = skipped.saturating_add(1);
+            tracing::warn!("skipping non-UTF-8 durable upgrade operation entry");
+            continue;
         };
         let Ok(candidate) = Uuid::parse_str(&name) else {
             continue;
@@ -415,7 +373,7 @@ fn read_recent_results_inner(
         match read_operation_result(&entry.path(), candidate) {
             Ok(Some(record)) => results.push(record),
             Ok(None) => {}
-            Err(error) if isolate_entry_errors => {
+            Err(error) => {
                 skipped = skipped.saturating_add(1);
                 tracing::warn!(
                     operation = %candidate,
@@ -423,7 +381,6 @@ fn read_recent_results_inner(
                     "skipping corrupt historical upgrade operation record"
                 );
             }
-            Err(error) => return Err(error),
         }
     }
     // UUIDv7 ordering is creation-time ordering, so the newest outcomes win

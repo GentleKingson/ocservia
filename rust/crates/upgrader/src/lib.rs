@@ -30,8 +30,6 @@ use crate::fs::{
     require_uuid_v7,
 };
 pub use crate::runner::UpgradeRunner;
-#[cfg(test)]
-pub use crate::scheduler::read_recent_results;
 pub use crate::scheduler::{DurableUpgradeResult, UpgradeScheduler, read_recent_results_resilient};
 use std::io;
 use uuid::Uuid;

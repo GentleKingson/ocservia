@@ -74,7 +74,7 @@ fn effect_store_rollback_tamper_and_receipt_sequence() {
         let r = d.effects();
         (d, r)
     };
-    let mut store = EffectStore::open_for_mutation(&res).expect("open");
+    let mut store = EffectStore::open(&res, true).expect("open");
     store
         .prepare(
             "user_password_rotate",

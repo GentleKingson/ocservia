@@ -170,27 +170,9 @@ impl CommandExecutor {
         context: &CommandContext,
     ) -> Result<CommandOutcome, CommandError> {
         let validated = validate_command(envelope, context)?;
-        let acceptance = self
-            .journal
-            .accept_command(
-                &validated.key,
-                &validated.command_id,
-                &validated.payload_hash,
-                validated.hash_version as i32,
-                context.now_unix_seconds,
-            )
-            .map_err(pre_effect_failure)?;
-        match acceptance {
-            AcceptOutcome::PayloadConflict(_) => {
-                return Err(CommandError::PayloadConflict);
-            }
-            AcceptOutcome::IdentityConflict(_) => {
-                return Err(CommandError::IdentityConflict);
-            }
-            AcceptOutcome::Replay(record) => {
-                return self.reconcile_replay(record, &validated, context, false);
-            }
-            AcceptOutcome::Accepted(_) => {}
+        let accepted = self.accept(&validated, context.now_unix_seconds)?;
+        if accepted.replayed {
+            return self.reconcile_replay(accepted.record, &validated, context, false);
         }
         self.journal
             .transition_command(
@@ -262,66 +244,33 @@ impl CommandExecutor {
         {
             self.require_current_desired_revision(envelope)?;
         }
-        let acceptance = self
-            .journal
-            .accept_command(
+        let accepted = self.accept(&validated, context.now_unix_seconds)?;
+        if accepted.replayed {
+            let record = self.require_reconciliation(
+                accepted.record,
+                "outcome_requires_reconciliation",
+                context.now_unix_seconds,
+            )?;
+            return Ok(ExternalPreparation::Replay(CommandOutcome {
+                record,
+                replayed: true,
+            }));
+        }
+        self.journal
+            .transition_command(
                 &validated.key,
-                &validated.command_id,
-                &validated.payload_hash,
-                validated.hash_version as i32,
+                &[CommandState::Accepted],
+                CommandState::Running,
+                None,
+                None,
                 context.now_unix_seconds,
             )
             .map_err(pre_effect_failure)?;
-        match acceptance {
-            AcceptOutcome::PayloadConflict(_) => Err(CommandError::PayloadConflict),
-            AcceptOutcome::IdentityConflict(_) => Err(CommandError::IdentityConflict),
-            AcceptOutcome::Replay(record) => {
-                let terminal_or_reconciling =
-                    matches!(record.state, CommandState::Succeeded | CommandState::Failed)
-                        || (record.state == CommandState::Unknown
-                            && record.error_code.as_deref()
-                                == Some("outcome_requires_reconciliation"));
-                let record = if terminal_or_reconciling {
-                    record
-                } else {
-                    self.journal
-                        .transition_command(
-                            &validated.key,
-                            &[
-                                CommandState::Accepted,
-                                CommandState::Running,
-                                CommandState::Unknown,
-                            ],
-                            CommandState::Unknown,
-                            None,
-                            Some("outcome_requires_reconciliation"),
-                            context.now_unix_seconds,
-                        )
-                        .map_err(pre_effect_failure)?
-                };
-                Ok(ExternalPreparation::Replay(CommandOutcome {
-                    record,
-                    replayed: true,
-                }))
-            }
-            AcceptOutcome::Accepted(_) => {
-                self.journal
-                    .transition_command(
-                        &validated.key,
-                        &[CommandState::Accepted],
-                        CommandState::Running,
-                        None,
-                        None,
-                        context.now_unix_seconds,
-                    )
-                    .map_err(pre_effect_failure)?;
-                Ok(ExternalPreparation::Execute(ExternalCommand {
-                    key: validated.key,
-                    command_id: validated.command_id,
-                    accepted_at: context.now_unix_seconds,
-                }))
-            }
-        }
+        Ok(ExternalPreparation::Execute(ExternalCommand {
+            key: validated.key,
+            command_id: validated.command_id,
+            accepted_at: context.now_unix_seconds,
+        }))
     }
 
     /// Replays a settled command or resumes an unfinished command after privd
@@ -340,29 +289,7 @@ impl CommandExecutor {
         if !validated.external {
             return Err(CommandError::Rejected("external_command_required"));
         }
-        let record = match self.matching_record(&validated) {
-            Ok(record) => record,
-            Err(CommandError::Rejected("command_not_accepted")) => {
-                match self
-                    .journal
-                    .accept_command(
-                        &validated.key,
-                        &validated.command_id,
-                        &validated.payload_hash,
-                        validated.hash_version as i32,
-                        context.now_unix_seconds,
-                    )
-                    .map_err(pre_effect_failure)?
-                {
-                    AcceptOutcome::Accepted(record) | AcceptOutcome::Replay(record) => record,
-                    AcceptOutcome::PayloadConflict(_) => return Err(CommandError::PayloadConflict),
-                    AcceptOutcome::IdentityConflict(_) => {
-                        return Err(CommandError::IdentityConflict);
-                    }
-                }
-            }
-            Err(error) => return Err(error),
-        };
+        let (record, _) = self.recover_record(&validated, context.now_unix_seconds)?;
         if matches!(record.state, CommandState::Succeeded | CommandState::Failed)
             && record.privileged_result_proof.is_some()
         {
@@ -505,30 +432,8 @@ impl CommandExecutor {
         if !validated.external {
             return Err(CommandError::Rejected("external_command_required"));
         }
-        let (record, rebuilt_journal) = match self.matching_record(&validated) {
-            Ok(record) => (record, false),
-            Err(CommandError::Rejected("command_not_accepted")) => {
-                let record = match self
-                    .journal
-                    .accept_command(
-                        &validated.key,
-                        &validated.command_id,
-                        &validated.payload_hash,
-                        validated.hash_version as i32,
-                        context.now_unix_seconds,
-                    )
-                    .map_err(pre_effect_failure)?
-                {
-                    AcceptOutcome::Accepted(record) | AcceptOutcome::Replay(record) => record,
-                    AcceptOutcome::PayloadConflict(_) => return Err(CommandError::PayloadConflict),
-                    AcceptOutcome::IdentityConflict(_) => {
-                        return Err(CommandError::IdentityConflict);
-                    }
-                };
-                (record, true)
-            }
-            Err(error) => return Err(error),
-        };
+        let (record, rebuilt_journal) =
+            self.recover_record(&validated, context.now_unix_seconds)?;
         if matches!(record.state, CommandState::Succeeded | CommandState::Failed) {
             return Ok(CommandOutcome {
                 record,
@@ -547,26 +452,14 @@ impl CommandExecutor {
             }
             DesiredRevisionFence::Gap => return Err(CommandError::Rejected("revision_gap")),
         };
-        let (state, result, code) = match observation {
+        let code = match observation {
             // Observation can authorize a retry after proven absence, but it
             // cannot replace the exact root receipt required for any terminal
             // privileged outcome.
-            ExternalEffectObservation::AppliedExact => {
-                (CommandState::Unknown, None, Some("attested_result_missing"))
-            }
-            ExternalEffectObservation::SupersededByNewerRevision => (
-                CommandState::Unknown,
-                None,
-                Some("attested_result_superseded"),
-            ),
-            ExternalEffectObservation::Absent => {
-                (CommandState::Unknown, None, Some("effect_absent"))
-            }
-            ExternalEffectObservation::Unknown => (
-                CommandState::Unknown,
-                None,
-                Some("manual_reconciliation_required"),
-            ),
+            ExternalEffectObservation::AppliedExact => "attested_result_missing",
+            ExternalEffectObservation::SupersededByNewerRevision => "attested_result_superseded",
+            ExternalEffectObservation::Absent => "effect_absent",
+            ExternalEffectObservation::Unknown => "manual_reconciliation_required",
         };
         let record = self
             .journal
@@ -577,9 +470,9 @@ impl CommandExecutor {
                     CommandState::Running,
                     CommandState::Unknown,
                 ],
-                state,
-                result,
-                code,
+                CommandState::Unknown,
+                None,
+                Some(code),
                 context.now_unix_seconds,
             )
             .map_err(pre_effect_failure)?;
@@ -740,6 +633,49 @@ impl CommandExecutor {
         self.reconcile_replay(record, &validated, context, true)
     }
 
+    fn accept(
+        &mut self,
+        validated: &ValidatedCommand,
+        now: i64,
+    ) -> Result<CommandOutcome, CommandError> {
+        match self
+            .journal
+            .accept_command(
+                &validated.key,
+                &validated.command_id,
+                &validated.payload_hash,
+                validated.hash_version as i32,
+                now,
+            )
+            .map_err(pre_effect_failure)?
+        {
+            AcceptOutcome::Accepted(record) => Ok(CommandOutcome {
+                record,
+                replayed: false,
+            }),
+            AcceptOutcome::Replay(record) => Ok(CommandOutcome {
+                record,
+                replayed: true,
+            }),
+            AcceptOutcome::PayloadConflict(_) => Err(CommandError::PayloadConflict),
+            AcceptOutcome::IdentityConflict(_) => Err(CommandError::IdentityConflict),
+        }
+    }
+
+    fn recover_record(
+        &mut self,
+        validated: &ValidatedCommand,
+        now: i64,
+    ) -> Result<(CommandRecord, bool), CommandError> {
+        match self.matching_record(validated) {
+            Ok(record) => Ok((record, false)),
+            Err(CommandError::Rejected("command_not_accepted")) => {
+                Ok((self.accept(validated, now)?.record, true))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     fn matching_record(&self, validated: &ValidatedCommand) -> Result<CommandRecord, CommandError> {
         let by_key = self
             .journal
@@ -818,14 +754,28 @@ impl CommandExecutor {
         } else {
             "outcome_requires_reconciliation"
         };
-        let record = if record.state == CommandState::Unknown
-            && record.error_code.as_deref() == Some(error_code)
+        let record = self.require_reconciliation(record, error_code, context.now_unix_seconds)?;
+        Ok(CommandOutcome {
+            record,
+            replayed: true,
+        })
+    }
+
+    fn require_reconciliation(
+        &self,
+        record: CommandRecord,
+        error_code: &str,
+        now: i64,
+    ) -> Result<CommandRecord, CommandError> {
+        if matches!(record.state, CommandState::Succeeded | CommandState::Failed)
+            || (record.state == CommandState::Unknown
+                && record.error_code.as_deref() == Some(error_code))
         {
-            record
+            Ok(record)
         } else {
             self.journal
                 .transition_command(
-                    &validated.key,
+                    &record.idempotency_key,
                     &[
                         CommandState::Accepted,
                         CommandState::Running,
@@ -834,14 +784,10 @@ impl CommandExecutor {
                     CommandState::Unknown,
                     None,
                     Some(error_code),
-                    context.now_unix_seconds,
+                    now,
                 )
-                .map_err(pre_effect_failure)?
-        };
-        Ok(CommandOutcome {
-            record,
-            replayed: true,
-        })
+                .map_err(pre_effect_failure)
+        }
     }
 }
 

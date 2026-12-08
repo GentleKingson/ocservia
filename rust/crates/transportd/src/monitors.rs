@@ -43,7 +43,7 @@ pub(crate) struct SessionHandler {
 
 pub(crate) struct NegotiatedSession {
     pub(crate) handshake: SessionHandshake,
-    pub(crate) negotiated_capabilities: HashSet<String>,
+    pub(crate) negotiated_capabilities: Vec<String>,
     pub(crate) authorization_revision: u64,
     pub(crate) session_epoch: u64,
     pub(crate) connection_id: [u8; 16],
@@ -103,7 +103,7 @@ impl SessionHandler {
         {
             return Err(protocol_error("negotiated message size is invalid"));
         }
-        let (negotiated_capabilities, grant) = validate_negotiated_session(&handshake, &response)?;
+        let grant = validate_negotiated_session(&handshake, &response)?;
         let node_id: [u8; 16] = handshake
             .node_id
             .as_slice()
@@ -124,7 +124,7 @@ impl SessionHandler {
         handshake.max_message_size = response.max_message_size;
         Ok(Some(NegotiatedSession {
             handshake,
-            negotiated_capabilities,
+            negotiated_capabilities: verified.negotiated_capabilities,
             authorization_revision: verified.authorization_revision,
             session_epoch: verified.session_epoch,
             connection_id,
@@ -442,7 +442,7 @@ async fn wait_for_delivery(send: &iroh::endpoint::SendStream) -> Result<(), Acce
 pub(crate) fn validate_negotiated_session<'a>(
     handshake: &SessionHandshake,
     response: &'a SessionHandshakeResponse,
-) -> Result<(HashSet<String>, &'a SessionGrantV1), AcceptError> {
+) -> Result<&'a SessionGrantV1, AcceptError> {
     if response.protocol_major != PROTOCOL_MAJOR
         || response.protocol_minor != PROTOCOL_MINOR
         || response.protocol_minor > handshake.protocol_minor
@@ -473,10 +473,7 @@ pub(crate) fn validate_negotiated_session<'a>(
             "Controller session grant claims are inconsistent",
         ));
     }
-    Ok((
-        response.negotiated_capabilities.iter().cloned().collect(),
-        grant,
-    ))
+    Ok(grant)
 }
 
 pub(crate) fn validate_enrollment(
@@ -603,15 +600,7 @@ async fn metadata(session: &NegotiatedSession, connection: &Connection) -> NodeC
         agent_instance_id: handshake.agent_instance_id.clone(),
         path_detail: detail,
         last_seen: Some(now),
-        negotiated_capabilities: {
-            let mut capabilities = session
-                .negotiated_capabilities
-                .iter()
-                .cloned()
-                .collect::<Vec<_>>();
-            capabilities.sort();
-            capabilities
-        },
+        negotiated_capabilities: session.negotiated_capabilities.clone(),
         authorization_revision: session.authorization_revision,
         session_expires_at: Some(session.session_expires_at.into()),
         session_epoch: session.session_epoch,

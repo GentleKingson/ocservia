@@ -2,7 +2,9 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+#[cfg(test)]
+use std::collections::HashSet;
 use std::pin::Pin;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -136,9 +138,6 @@ struct RegisteredConnection {
     metadata: NodeConnection,
     connection: Connection,
     max_message_size: usize,
-    negotiated_capabilities: HashSet<String>,
-    authorization_revision: u64,
-    session_epoch: u64,
     connection_id: [u8; 16],
     session_expires_at: SystemTime,
 }
@@ -318,16 +317,18 @@ impl IrohTransportService {
         let entry = registry
             .get(node_id)
             .ok_or_else(|| Status::failed_precondition("node is not connected"))?;
-        if !entry
+        if entry
+            .metadata
             .negotiated_capabilities
-            .contains(&command.required_capability)
+            .binary_search(&command.required_capability)
+            .is_err()
         {
             return Err(Status::permission_denied(
                 "command capability was not negotiated for this session",
             ));
         }
-        if entry.authorization_revision != 0
-            && command.expected_revision != entry.authorization_revision
+        if entry.metadata.authorization_revision != 0
+            && command.expected_revision != entry.metadata.authorization_revision
         {
             return Err(Status::failed_precondition(
                 "command authorization revision does not match the active session",
@@ -347,7 +348,7 @@ impl IrohTransportService {
             entry.connection.clone(),
             entry.max_message_size,
             entry.connection_id,
-            entry.session_epoch,
+            entry.metadata.session_epoch,
         ))
     }
 }

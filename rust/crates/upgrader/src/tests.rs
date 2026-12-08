@@ -249,7 +249,8 @@ fn read_recent_results_ordering_drift_and_permissions() {
     )
     .expect("tb");
 
-    let res = read_recent_results(&root.ops(), 8).expect("res");
+    let (res, skipped) = read_recent_results_resilient(&root.ops(), 8).expect("res");
+    assert_eq!(skipped, 0);
     assert_eq!(
         (res.len(), res[0].operation_id, res[1].operation_id),
         (2, b.operation_id, a.operation_id)
@@ -257,10 +258,11 @@ fn read_recent_results_ordering_drift_and_permissions() {
 
     let a_res = root.ops().join(a.operation_id.to_string()).join("result");
     fs::set_permissions(&a_res, fs::Permissions::from_mode(0o644)).expect("644");
-    assert!(matches!(
-        read_recent_results(&root.ops(), 8),
-        Err(UpgradeStoreError::Unsafe(_))
-    ));
+    let (res, skipped) = read_recent_results_resilient(&root.ops(), 8).expect("isolate unsafe");
+    assert_eq!(
+        (skipped, res.len(), res[0].operation_id),
+        (1, 1, b.operation_id)
+    );
     fs::set_permissions(&a_res, fs::Permissions::from_mode(0o600)).expect("600");
 
     let mut drifted = a.clone();
@@ -272,11 +274,6 @@ fn read_recent_results_ordering_drift_and_permissions() {
         "drift",
     )
     .expect("td");
-    assert!(matches!(
-        read_recent_results(&root.ops(), 8),
-        Err(UpgradeStoreError::Unsafe(_))
-    ));
-
     let (resilient, skipped) = read_recent_results_resilient(&root.ops(), 8).expect("resilient");
     assert_eq!(
         (skipped, resilient.len(), resilient[0].operation_id),

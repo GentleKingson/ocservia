@@ -860,13 +860,7 @@ async fn reconcile_command(verified: &VerifiedCommand<'_>, adapter: &Adapter) ->
     match adapter.replay_authorized_effect(authorized_effect(command, claims, &root_binding)) {
         Ok(Some(encoded)) => return decode_cached_response(&encoded),
         Ok(None) => {}
-        Err(error) => {
-            return PrivdResponse {
-                request_id: Vec::new(),
-                privileged_result_proof: None,
-                result: Some(privd_response::Result::Error(PrivdError::from(error))),
-            };
-        }
+        Err(error) => return adapter_error_response(error),
     }
     let Some(binding) = desired_effect_binding(command) else {
         return response_error(

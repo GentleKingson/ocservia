@@ -467,12 +467,7 @@ impl Adapter {
             .lock()
             .map_err(|_| AdapterError::Unavailable)?;
         if slot.is_none() {
-            let store = if allow_initialize {
-                EffectStore::open_for_mutation(&self.resources)?
-            } else {
-                EffectStore::open_existing(&self.resources)?
-            };
-            *slot = Some(store);
+            *slot = Some(EffectStore::open(&self.resources, allow_initialize)?);
         }
         let store = slot.as_mut().ok_or(AdapterError::Unavailable)?;
         let result = run(store);

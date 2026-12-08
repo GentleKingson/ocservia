@@ -20,6 +20,9 @@ pub(crate) fn effect_binding(
     command: &CommandEnvelope,
     claims: &CommandAuthorizationV1,
 ) -> Option<CommandEffectBinding> {
+    if let Some(binding) = desired_effect_binding(command) {
+        return Some(binding);
+    }
     let (effect_kind, resource_key, effect_revision) = match command.payload.as_ref()? {
         command_envelope::Payload::SessionDisconnect(payload) => (
             "session_disconnect",
@@ -41,40 +44,10 @@ pub(crate) fn effect_binding(
             "ocserv.service".to_owned(),
             claims.expected_revision,
         ),
-        command_envelope::Payload::UserCreate(payload) => (
-            "user_create",
-            payload.username.clone(),
-            payload.desired_revision,
-        ),
-        command_envelope::Payload::UserDisable(payload) => (
-            "user_disable",
-            payload.username.clone(),
-            payload.desired_revision,
-        ),
-        command_envelope::Payload::UserEnable(payload) => (
-            "user_enable",
-            payload.username.clone(),
-            payload.desired_revision,
-        ),
-        command_envelope::Payload::UserPasswordRotate(payload) => (
-            "user_password_rotate",
-            payload.username.clone(),
-            payload.desired_revision,
-        ),
-        command_envelope::Payload::GroupApply(payload) => (
-            "group_apply",
-            payload.group_name.clone(),
-            payload.desired_revision,
-        ),
         command_envelope::Payload::CompleteConfigPlan(payload) => (
             "config_plan",
             hex::encode(&payload.candidate_hash),
             claims.expected_revision,
-        ),
-        command_envelope::Payload::CompleteConfigApply(payload) => (
-            "config_apply",
-            "ocserv.conf".to_owned(),
-            payload.desired_revision,
         ),
         command_envelope::Payload::CertificateCsr(payload) => (
             "certificate_csr",
@@ -244,11 +217,7 @@ pub(crate) fn replay_only_response(
             ErrorKind::Unavailable,
             "authorized effect outcome requires reconciliation",
         ),
-        Err(failure) => PrivdResponse {
-            request_id: Vec::new(),
-            privileged_result_proof: None,
-            result: Some(privd_response::Result::Error(PrivdError::from(failure))),
-        },
+        Err(failure) => super::adapter_error_response(failure),
     }
 }
 
