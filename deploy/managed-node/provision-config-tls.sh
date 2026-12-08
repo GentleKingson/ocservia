@@ -69,9 +69,11 @@ if [[ -n ${ca} ]]; then install -o root -g root -m 400 -- "${ca}" "${stage}/ca-c
 openssl x509 -in "${stage}/server-cert.pem" -noout -ext basicConstraints | grep -Eq '^[[:space:]]*CA:FALSE$' || die 'server certificate must explicitly be a non-CA leaf'
 openssl verify -no-CAfile -no-CApath -no-CAstore -trusted "${stage}/server-cert.pem" -partial_chain -purpose sslserver "${stage}/server-cert.pem" >&2
 certificate_hash=$(openssl x509 -in "${stage}/server-cert.pem" -outform DER | sha256sum | cut -d' ' -f1)
-spki_hash=$(openssl x509 -in "${stage}/server-cert.pem" -pubkey -noout | openssl pkey -pubin -outform DER | sha256sum | cut -d' ' -f1)
-key_spki_hash=$(openssl pkey -in "${stage}/server-key.pem" -pubout -outform DER | sha256sum | cut -d' ' -f1)
-[[ ${spki_hash} == "${key_spki_hash}" ]] || die 'certificate/private key mismatch'
+openssl x509 -in "${stage}/server-cert.pem" -pubkey -noout | openssl pkey -pubin -outform DER >"${stage}/cert.spki"
+openssl pkey -in "${stage}/server-key.pem" -pubout -outform DER >"${stage}/key.spki"
+cmp -s -- "${stage}/cert.spki" "${stage}/key.spki" || die 'certificate/private key mismatch'
+spki_hash=$(sha256sum "${stage}/cert.spki" | cut -d' ' -f1)
+rm -- "${stage}/cert.spki" "${stage}/key.spki"
 ca_hash=
 if [[ -n ${ca} ]]; then
   openssl x509 -in "${stage}/ca-cert.pem" -noout -ext basicConstraints | grep -Eq '^[[:space:]]*CA:TRUE(,|$)' || die 'CA certificate must explicitly have CA:TRUE'

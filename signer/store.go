@@ -269,7 +269,6 @@ func (s *service) sign(id uuid.UUID, der []byte) (issuance, error) {
 	if err != nil {
 		return issuance{}, err
 	}
-	s.mark("signed")
 	candidate := issuance{CSR: der, Digest: csrDigest, Chain: string(chain), Serial: serial.String()}
 	data, err := json.Marshal(candidate)
 	if err != nil {
@@ -284,11 +283,7 @@ func (s *service) sign(id uuid.UUID, der []byte) (issuance, error) {
 		if err := tx.Bucket([]byte("issued")).Put(key, data); err != nil {
 			return err
 		}
-		if err := audit(tx, "issue", idStr); err != nil {
-			return err
-		}
-		s.mark("commit")
-		return nil
+		return audit(tx, "issue", idStr)
 	})
 	if err != nil {
 		return issuance{}, err
@@ -298,7 +293,7 @@ func (s *service) sign(id uuid.UUID, der []byte) (issuance, error) {
 }
 
 func (s *service) revoke(id, serial, reason string) error {
-	err := s.db.Update(func(tx *bolt.Tx) error {
+	return s.db.Update(func(tx *bolt.Tx) error {
 		old := tx.Bucket([]byte("issued")).Get([]byte(id))
 		if old == nil {
 			return statusError(404)
@@ -323,16 +318,8 @@ func (s *service) revoke(id, serial, reason string) error {
 		if err := tx.Bucket([]byte("issued")).Put([]byte(id), data); err != nil {
 			return err
 		}
-		if err := audit(tx, "revoke", id); err != nil {
-			return err
-		}
-		s.mark("commit")
-		return nil
+		return audit(tx, "revoke", id)
 	})
-	if err == nil {
-		s.mark("reply")
-	}
-	return err
 }
 
 func (s *service) backup(path string) error {

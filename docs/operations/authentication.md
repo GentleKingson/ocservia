@@ -174,13 +174,6 @@ host, because Quick reruns accept an already-initialized database.
    digests; in Integrated mode, run `compose.sh` as root with the Integrated
    environment exported.
 
-   For candidate deployments, source `scripts/release-common.sh` only in
-   the Bash process that generates the candidate manifest. Run administrator
-   initialization in a separate Bash process and export the image references from
-   `.current.images` in `release-history.json` (under
-   `/var/lib/ocservia-controller` by default) before calling Compose. The release
-   helper declares the PostgreSQL and OpenTelemetry image variables read-only
-   in its shell.
 2. Obtain the UUIDv7 of the management workspace. `--bootstrap-local-admin`
    requires an existing workspace, so an authorized database operator must
    provision one first when starting from an empty database. Run the PostgreSQL

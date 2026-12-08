@@ -74,10 +74,6 @@ func (k AdmissionKey) valid() bool {
 
 type AdmissionSnapshot struct {
 	Active            int
-	IdentityEntries   int
-	SessionEntries    int
-	WorkspaceEntries  int
-	ResourceEntries   int
 	RejectedGlobal    uint64
 	RejectedIdentity  uint64
 	RejectedSession   uint64
@@ -154,8 +150,7 @@ func (m *Manager) Snapshot() AdmissionSnapshot {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return AdmissionSnapshot{
-		Active: m.active, IdentityEntries: len(m.identities), SessionEntries: len(m.sessions),
-		WorkspaceEntries: len(m.workspaces), ResourceEntries: len(m.resources),
+		Active:         m.active,
 		RejectedGlobal: m.rejected[0], RejectedIdentity: m.rejected[1],
 		RejectedSession: m.rejected[2], RejectedWorkspace: m.rejected[3],
 		RejectedResource: m.rejected[4],

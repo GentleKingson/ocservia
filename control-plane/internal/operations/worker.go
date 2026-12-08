@@ -24,7 +24,6 @@ type Worker struct {
 	sender  Sender
 	logger  *slog.Logger
 	id      uuid.UUID
-	workerFaults
 }
 
 const (
@@ -171,18 +170,8 @@ func (e *sentDispatchError) Error() string { return e.err.Error() }
 func (e *sentDispatchError) Unwrap() error { return e.err }
 
 func (w *Worker) dispatchFenced(ctx context.Context, job Dispatch) error {
-	if faultInjection {
-		if err := w.beforeSend(ctx, job); err != nil {
-			return err
-		}
-	}
 	if err := w.sender.SendCommand(ctx, job.NodeID[:], job.Envelope); err != nil {
 		return err
-	}
-	if faultInjection {
-		if err := w.afterSend(ctx, job); err != nil {
-			return &sentDispatchError{err: err}
-		}
 	}
 	if err := w.service.MarkSent(ctx, job); err != nil {
 		return &sentDispatchError{err: err}

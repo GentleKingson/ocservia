@@ -6,7 +6,6 @@ import (
 	"net/http"
 
 	"github.com/GentleKingson/ocservia/control-plane/internal/database"
-	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	"github.com/google/uuid"
 )
 
@@ -24,30 +23,6 @@ type localCredential struct {
 	passwordHash string
 	disabled     bool
 	attemptLease uuid.UUID
-}
-
-// CreateLocalCredential is a provisioning primitive for trusted callers, not
-// self-registration. It grants no roles and never links an existing identity.
-func (s *Service) CreateLocalCredential(ctx context.Context, username, password string) (uuid.UUID, error) {
-	if !s.localEnabled {
-		return uuid.Nil, ErrLocalDisabled
-	}
-	username, err := normalizeLocalUsername(username)
-	if err != nil {
-		return uuid.Nil, err
-	}
-	hash, err := hashPassword(password)
-	if err != nil {
-		return uuid.Nil, err
-	}
-	id := uuid.Must(uuid.NewV7())
-	err = s.withAuthentication(ctx, func(_ *postgres.Tx, store postgres.AuthenticationStore) error {
-		return store.InsertCredential(ctx, id, username, hash, s.now())
-	})
-	if err != nil {
-		return uuid.Nil, err
-	}
-	return id, nil
 }
 
 func (s *Service) localCredential(ctx context.Context, username string) (localCredential, error) {

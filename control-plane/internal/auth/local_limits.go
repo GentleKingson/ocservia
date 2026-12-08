@@ -11,17 +11,15 @@ import (
 )
 
 const (
-	localAttemptCapacity        = 16384
-	localAttemptWindow          = 15 * time.Minute
-	localAttemptLease           = 30 * time.Second
-	localAttemptDBTimeout       = 2 * time.Second
-	localAttemptLockID    int64 = 734821033
+	localAttemptCapacity  = 16384
+	localAttemptWindow    = 15 * time.Minute
+	localAttemptLease     = 30 * time.Second
+	localAttemptDBTimeout = 2 * time.Second
 )
 
 var (
 	ErrLocalAccountLimited  = fmt.Errorf("%w: account admission refused", ErrUnauthenticated)
 	ErrLocalAttemptCapacity = authstore.ErrAttemptCapacity
-	errLocalAttemptCapacity = ErrLocalAttemptCapacity
 )
 
 // reserveLocalAttempt receives only normalizeLocalUsername output. A durable

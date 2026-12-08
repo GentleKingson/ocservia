@@ -130,7 +130,7 @@ fn assert_exec_rejected(
     expected: &'static str,
 ) {
     assert!(
-        matches!(executor.execute(env, ctx, None), Err(CommandError::Rejected(c)) if c == expected),
+        matches!(executor.execute(env, ctx), Err(CommandError::Rejected(c)) if c == expected),
         "expected rejection {expected}"
     );
 }
@@ -252,7 +252,7 @@ fn desired_revision_fences_and_idempotency_conflicts() {
 
     let key = *Uuid::now_v7().as_bytes();
     let first = command(node, key, "first", 101);
-    ex.execute(&first, &ctx, None).expect("first");
+    ex.execute(&first, &ctx).expect("first");
     let mut diff_payload = first.clone();
     diff_payload.payload = Some(command_envelope::Payload::SyntheticEcho(SyntheticEcho {
         message: "second".into(),
@@ -261,7 +261,7 @@ fn desired_revision_fences_and_idempotency_conflicts() {
         semantic_payload_hash_v2(&diff_payload).expect("h").to_vec();
     authorize_test_command(&mut diff_payload);
     assert!(matches!(
-        ex.execute(&diff_payload, &ctx, None),
+        ex.execute(&diff_payload, &ctx),
         Err(CommandError::PayloadConflict)
     ));
 
@@ -269,7 +269,7 @@ fn desired_revision_fences_and_idempotency_conflicts() {
     diff_cmd.command_id = Uuid::now_v7().as_bytes().to_vec();
     authorize_test_command(&mut diff_cmd);
     assert!(matches!(
-        ex.execute(&diff_cmd, &ctx, None),
+        ex.execute(&diff_cmd, &ctx),
         Err(CommandError::IdentityConflict)
     ));
 }

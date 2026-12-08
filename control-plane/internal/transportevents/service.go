@@ -36,9 +36,8 @@ type Service struct {
 	signer            *commandauth.Signer
 	commandRecovery   *operations.Service
 	recoveryAuthority *ownersession.Manager
-	resultCommitFault
-	ingressHook IngressHook
-	gapHook     GapHook
+	ingressHook       IngressHook
+	gapHook           GapHook
 }
 
 const (

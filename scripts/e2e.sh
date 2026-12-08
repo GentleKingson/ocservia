@@ -51,7 +51,6 @@ if [[ -n "${ARTIFACT_DIR}" ]]; then
   mkdir -p "${ARTIFACT_DIR}"
   "${COMPOSE[@]}" --profile e2e run --rm \
     -v "${ARTIFACT_DIR}:/artifacts" \
-    -e PLAYWRIGHT_HTML_OUTPUT_DIR=/artifacts/playwright-report \
     -e PLAYWRIGHT_OUTPUT_DIR=/artifacts/test-results \
     e2e
 else

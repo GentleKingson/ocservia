@@ -30,9 +30,6 @@ func TestNewPasswordPolicyAndEntrypoints(t *testing.T) {
 			t.Fatalf("%s: policy result: %v", tc.name, err)
 		}
 		if !tc.valid {
-			if _, err := s.CreateLocalCredential(context.Background(), "alice", tc.password); !errors.Is(err, ErrPasswordPolicy) {
-				t.Fatalf("%s: write entrypoint bypassed policy: %v", tc.name, err)
-			}
 			if _, err := s.BootstrapLocalAdmin(context.Background(), "alice", tc.password, id); !errors.Is(err, ErrPasswordPolicy) {
 				t.Fatalf("%s: bootstrap bypassed policy: %v", tc.name, err)
 			}

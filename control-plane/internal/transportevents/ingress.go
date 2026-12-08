@@ -157,15 +157,9 @@ func (s *Service) ingestTransportEventTx(ctx context.Context, tx *postgres.Tx, e
 			return workspaceID, false, fmt.Errorf("ingest telemetry payload: %w", err)
 		}
 	}
-	structuredCommandResult := eventType == "command_result"
-	if structuredCommandResult {
+	if eventType == "command_result" {
 		if err := IngestCommandResult(ctx, tx, eventID, nodeID, event.GetPayload(), occurredTime, observedAt, s.signer); err != nil {
 			return workspaceID, false, err
-		}
-		if faultInjection {
-			if err := s.beforeResultCommit(ctx, event, observedAt); err != nil {
-				return workspaceID, false, err
-			}
 		}
 	}
 	status := "active"

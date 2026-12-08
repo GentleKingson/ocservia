@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use super::super::{
     AdapterError, ArtifactLeaseIdentity, Connection, MAX_ARTIFACT_BYTES, OptionalExtension,
     TransactionBehavior, Uuid, params,
@@ -368,14 +370,14 @@ impl EffectStore {
         Ok(artifact_ids)
     }
 
-    pub(crate) fn reconcile_artifacts(&mut self) -> Result<ReconciledArtifacts, AdapterError> {
+    pub(crate) fn reconcile_artifacts(&mut self) -> Result<HashSet<[u8; 16]>, AdapterError> {
         let now = effect_now()?;
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(sqlite_io)?;
         let records = query_active_artifact_records(&transaction)?;
-        let mut reconciled = ReconciledArtifacts::default();
+        let mut active = HashSet::new();
         let mut update_stmt = transaction
             .prepare_cached(
                 "UPDATE certificate_artifacts SET state=?2,active_grant_id=?3,active_subject=?4,grant_expires_at=?5,record_hmac=?6,updated_at=?7 WHERE artifact_id=?1",
@@ -396,10 +398,8 @@ impl EffectStore {
                 record.grant_expires_at = None;
                 changed = true;
             }
-            if record.state == "expired" {
-                reconciled.expired.push(record.artifact_id);
-            } else {
-                reconciled.active.push(record.artifact_id);
+            if record.state != "expired" {
+                active.insert(record.artifact_id);
             }
             if changed {
                 record.record_hmac = authenticate_artifact_record(&self.hmac_key, &record);
@@ -418,15 +418,8 @@ impl EffectStore {
         }
         drop(update_stmt);
         transaction.commit().map_err(sqlite_io)?;
-        Ok(reconciled)
+        Ok(active)
     }
-}
-
-#[derive(Default)]
-pub(crate) struct ReconciledArtifacts {
-    pub(crate) active: Vec<[u8; 16]>,
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) expired: Vec<[u8; 16]>,
 }
 
 fn validate_artifact_identity(

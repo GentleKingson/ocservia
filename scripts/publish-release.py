@@ -211,7 +211,7 @@ def generate_release_manifests(version, sha, directory, image_digests):
     images.update(PINNED_IMAGES)
     for arch in ARCHES:
         output = directory / f'controller-release-{arch}.json'
-        manifest_data = build_manifest(version, 'v' + version, sha, f'linux/{arch}', MIGRATIONS, 2, images)
+        manifest_data = build_manifest(version, 'v' + version, sha, f'linux/{arch}', MIGRATIONS, images)
         with output.open('x') as stream:
             stream.write(json.dumps(manifest_data, indent=2) + '\n')
     require(not (directory / 'controller-release.json').exists(),

@@ -168,7 +168,6 @@ fn delivery_result(
             tracing::error!(command_id = %hex::encode(&envelope.command_id), error = %source, "command outcome requires reconciliation");
             unknown_result(record.as_ref(), code)
         }
-        Err(CommandError::InjectedCrash(_)) => unreachable!("crash injection is test-only"),
     }
 }
 

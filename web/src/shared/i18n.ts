@@ -195,7 +195,6 @@ export const i18n = createI18n({
       audit: "Audit",
       auditRecords: "Audit records",
       auditRecentBound: "Workspace audit records, newest first",
-      auditEmpty: "No audit records yet",
       auditForbidden:
         "You do not have permission to read this workspace's audit records.",
       auditUnavailable: "Audit records could not be loaded. Try again.",
@@ -262,7 +261,6 @@ export const i18n = createI18n({
       overviewSourceNodes: "All nodes in this workspace's latest snapshot.",
       overviewSourceSessions:
         "Sessions on online nodes with fresh observations.",
-      overviewStaleReports: "Nodes with stale data: {count}.",
       overviewSourceOperations: "Active and unknown cover the whole workspace.",
       fleetUpdatedAt: "Node snapshot updated {time}",
       overviewStaleSource: "Refresh failed. Showing the last successful data.",
@@ -318,7 +316,6 @@ export const i18n = createI18n({
       direct: "Direct",
       relay: "Relay",
       unknown: "Unknown",
-      milliseconds: "ms",
       fresh: "Fresh",
       stale: "Stale",
       never: "Never observed",

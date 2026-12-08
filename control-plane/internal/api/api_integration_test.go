@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/GentleKingson/ocservia/control-plane/internal/auth"
-	"github.com/GentleKingson/ocservia/control-plane/internal/database"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	"github.com/GentleKingson/ocservia/control-plane/internal/testfixture"
 	"github.com/GentleKingson/ocservia/control-plane/internal/testutil"
@@ -28,11 +27,10 @@ func TestAuthenticationBackendHTTPIntegration(t *testing.T) {
 
 	name := "http-" + uuid.NewString()
 	password := "a long unique authentication test password"
-	id, err := service.CreateLocalCredential(ctx, name, password)
+	workspace := uuid.Must(uuid.NewV7())
+	testutil.Exec(t, ctx, owner, `INSERT INTO workspaces(id,name,slug,created_at,updated_at) VALUES($1,'HTTP management',$2,now(),now())`, workspace, name)
+	id, err := service.BootstrapLocalAdmin(ctx, name, password, workspace)
 	testutil.NoError(t, err)
-	if _, err = service.CreateLocalCredential(ctx, name, password); !errors.Is(err, database.ErrUnique) {
-		t.Fatalf("duplicate credential: %v", err)
-	}
 
 	server := newTestServer(t, testHTTPConfig(false), backend, Modules{}, Authorization{Authentication: service})
 	login := func(pw string) *httptest.ResponseRecorder {
@@ -68,15 +66,7 @@ func TestAuthenticationBackendHTTPIntegration(t *testing.T) {
 		t.Fatalf("revoked cookie accepted: %v", err)
 	}
 
-	workspace := uuid.Must(uuid.NewV7())
-	if _, err := owner.Exec(ctx, `INSERT INTO workspaces(id,name,slug,created_at,updated_at) VALUES($1,'HTTP management',$2,now(),now())`, workspace, name); err != nil {
-		t.Fatal(err)
-	}
-	const adminName, bootstrapPassword = "admin", "nA6/X2kZ"
-	if _, err := service.BootstrapLocalAdmin(ctx, adminName, bootstrapPassword, workspace); err != nil {
-		t.Fatal(err)
-	}
-	adminCookie, _, err := service.AuthenticateLocal(ctx, adminName, bootstrapPassword)
+	adminCookie, _, err := service.AuthenticateLocal(ctx, name, password)
 	testutil.NoError(t, err)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/nodes/"+uuid.Must(uuid.NewV7()).String(), nil)
@@ -87,7 +77,7 @@ func TestAuthenticationBackendHTTPIntegration(t *testing.T) {
 		t.Fatalf("missing node status = %d", rec.Code)
 	}
 
-	change := httptest.NewRequest(http.MethodPost, "/api/v1/auth/change-password", strings.NewReader(`{"current_password":"`+bootstrapPassword+`","new_password":"f8V!q2xR"}`))
+	change := httptest.NewRequest(http.MethodPost, "/api/v1/auth/change-password", strings.NewReader(`{"current_password":"`+password+`","new_password":"f8V!q2xR"}`))
 	change.Header.Set("Origin", authTestOrigin)
 	change.Header.Set("Content-Type", "application/json")
 	change.Header.Set("X-Workspace-ID", workspace.String())

@@ -1144,7 +1144,7 @@ A bounded retention job can clear aged reason strings and before/after detail su
 
 ### Local authentication core
 
-The internal `auth.Service` backs local single-administrator authentication (`auth.Config.LocalEnabled`), provisions credentials with `CreateLocalCredential`, and verifies passwords through `AuthenticateLocal`.
+The internal `auth.Service` backs local single-administrator authentication (`auth.Config.LocalEnabled`), provisions the initial administrator through `BootstrapLocalAdmin`, and verifies passwords through `AuthenticateLocal`.
 
 Password hashes live only in `local_credentials`, keyed by `identity_id`. Local identities set their issuer to `local` and their subject to the normalized username (trimmed, lowercased, up to 128 bytes, starting with an ASCII letter or digit and containing only ASCII letters, digits, `.`, `_`, and `-`). Bootstrap and password changes both enforce the eight-character minimum in `ValidateNewPassword` before hashing. Historical 1..1024-byte credentials continue to verify as stored. See the [Local password policy](../operations/authentication.md#local-new-password-policy).
 

@@ -144,13 +144,11 @@ func (s EnrollmentStore) TrustSnapshot(ctx context.Context) ([]enrollmentstore.N
 }
 
 type AttestationKey struct {
-	NodeID                uuid.UUID
-	KeyID                 string
-	PublicKey             []byte
-	CreatedAt, ApprovedAt time.Time
-	ActivatedAt           time.Time
-	ValidUntil            *time.Time
-	PredecessorKeyID      *string
+	NodeID           uuid.UUID
+	KeyID            string
+	PublicKey        []byte
+	CreatedAt        time.Time
+	PredecessorKeyID *string
 }
 
 type AttestationVerificationKey struct {

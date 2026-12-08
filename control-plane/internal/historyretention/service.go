@@ -13,8 +13,6 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-const BatchSize = 32
-
 type Policy struct{ RetiredNodeDays, CommandDays, AuditDays int }
 
 func DefaultPolicy() Policy { return Policy{90, 90, 365} }

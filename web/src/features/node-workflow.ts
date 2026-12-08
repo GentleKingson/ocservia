@@ -38,7 +38,7 @@ export function createNodeWorkflow(
   return { begin, cancel, isCurrent };
 }
 
-export function waitForNodePoll(signal: AbortSignal): Promise<void> {
+function waitForNodePoll(signal: AbortSignal): Promise<void> {
   return abortableDelay(500, signal, "Node workflow polling aborted");
 }
 
@@ -76,7 +76,7 @@ export function readNodeWorkflowReference(
   }
 }
 
-export interface NodeMutationTicket {
+interface NodeMutationTicket {
   key: string;
   settled: Promise<void>;
   resolve(): void;
@@ -86,7 +86,7 @@ export interface NodeMutationTicket {
 // fails. A reopened view waits for it instead of sending a new idempotency key.
 const pendingMutations = new Map<string, NodeMutationTicket>();
 
-export function beginNodeMutation(
+function beginNodeMutation(
   context: NodeWorkflowContext,
   kind: "config" | "certificate",
 ): NodeMutationTicket | undefined {
@@ -101,7 +101,7 @@ export function beginNodeMutation(
   return ticket;
 }
 
-export function finishNodeMutation(ticket: NodeMutationTicket): void {
+function finishNodeMutation(ticket: NodeMutationTicket): void {
   if (pendingMutations.get(ticket.key) !== ticket) return;
   pendingMutations.delete(ticket.key);
   ticket.resolve();
@@ -213,7 +213,7 @@ export function consumeCertificateGrant(
   }
 }
 
-export interface NodeMutationOptions {
+interface NodeMutationOptions {
   workflow: ReturnType<typeof createNodeWorkflow>;
   context: NodeWorkflowContext | undefined;
   kind: "config" | "certificate";

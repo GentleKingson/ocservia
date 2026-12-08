@@ -18,7 +18,7 @@ export const optionalNodeColumns = ["path", "ocserv", "platform"] as const;
 export type OptionalNodeColumn = (typeof optionalNodeColumns)[number];
 
 export const nodeSorts = ["name", "heartbeat"] as const;
-export type NodeSort = (typeof nodeSorts)[number];
+type NodeSort = (typeof nodeSorts)[number];
 
 export interface NodeListState {
   search: string;

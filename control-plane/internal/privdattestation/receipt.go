@@ -53,7 +53,6 @@ type UpgradeResultVerification struct {
 	KeyID         string
 	EncodedProof  []byte
 	PackageSHA256 []byte
-	ResultSHA256  []byte
 	CompletedAt   time.Time
 }
 
@@ -433,7 +432,6 @@ func VerifyUpgradeResultWithLookup(ctx context.Context, lookup func(context.Cont
 	}
 	verification.KeyID = proof.GetPrivdAttestationKeyId()
 	verification.PackageSHA256 = slices.Clone(proof.GetPackageSha256())
-	verification.ResultSHA256 = slices.Clone(proof.GetResultSha256())
 	verification.CompletedAt = time.UnixMilli(int64(proof.GetCompletedUnixMs())).UTC()
 	attestedAt := time.UnixMilli(int64(proof.GetAttestedUnixMs())).UTC()
 	if completedAt.IsZero() || completedAt.UnixMilli() < 0 || uint64(completedAt.UnixMilli()) != proof.GetCompletedUnixMs() ||

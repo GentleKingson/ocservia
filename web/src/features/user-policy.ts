@@ -41,7 +41,7 @@ export function expiryInputType(expiry: string): "datetime-local" | "text" {
     : "text";
 }
 
-export function formToRequest(
+function formToRequest(
   form: UserPolicyForm,
   reason: string,
 ): UserPolicyRequest {

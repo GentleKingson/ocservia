@@ -270,7 +270,7 @@ func (s *Service) RegisterInstallationKey(ctx context.Context, request Installat
 		return "", ErrInvalidToken
 	}
 	now := s.now().UTC()
-	if err := keys.InsertKey(ctx, postgres.AttestationKey{NodeID: request.NodeID, KeyID: registration.PrivdAttestationKeyId, PublicKey: registration.PublicKey, CreatedAt: now, ApprovedAt: now, ActivatedAt: now}); err != nil {
+	if err := keys.InsertKey(ctx, postgres.AttestationKey{NodeID: request.NodeID, KeyID: registration.PrivdAttestationKeyId, PublicKey: registration.PublicKey, CreatedAt: now}); err != nil {
 		return "", err
 	}
 	if err := keys.ApproveCapability(ctx, request.NodeID, privdattestation.AttestationCapability); err != nil {

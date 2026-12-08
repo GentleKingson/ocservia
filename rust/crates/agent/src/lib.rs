@@ -34,15 +34,6 @@ pub struct CommandContext {
     pub cancelled: bool,
 }
 
-/// Deterministic crash boundaries used by the fault-injection harness.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum CrashPoint {
-    AfterAccepted,
-    BeforeSideEffect,
-    AfterSideEffect,
-    AfterResult,
-}
-
 /// Persisted result plus whether it came from a duplicate delivery or reconciliation.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CommandOutcome {
@@ -115,7 +106,7 @@ enum DesiredRevisionFence {
     Gap,
 }
 
-/// Refusal, storage failure, or an intentional fault boundary.
+/// Refusal or storage failure.
 #[derive(Debug)]
 pub enum CommandError {
     Rejected(&'static str),
@@ -127,7 +118,6 @@ pub enum CommandError {
         record: Box<CommandRecord>,
         source: Box<rusqlite::Error>,
     },
-    InjectedCrash(CrashPoint),
 }
 
 impl fmt::Display for CommandError {
@@ -142,7 +132,6 @@ impl fmt::Display for CommandError {
             Self::OutcomeUnknown { code, .. } => {
                 write!(formatter, "command outcome unknown: {code}")
             }
-            Self::InjectedCrash(point) => write!(formatter, "injected crash at {point:?}"),
         }
     }
 }
@@ -179,7 +168,6 @@ impl CommandExecutor {
         &mut self,
         envelope: &CommandEnvelope,
         context: &CommandContext,
-        crash: Option<CrashPoint>,
     ) -> Result<CommandOutcome, CommandError> {
         let validated = validate_command(envelope, context)?;
         let acceptance = self
@@ -204,7 +192,6 @@ impl CommandExecutor {
             }
             AcceptOutcome::Accepted(_) => {}
         }
-        inject(crash, CrashPoint::AfterAccepted)?;
         self.journal
             .transition_command(
                 &validated.key,
@@ -215,7 +202,6 @@ impl CommandExecutor {
                 context.now_unix_seconds,
             )
             .map_err(pre_effect_failure)?;
-        inject(crash, CrashPoint::BeforeSideEffect)?;
         let record = self
             .journal
             .execute_and_complete_synthetic(
@@ -226,8 +212,6 @@ impl CommandExecutor {
                 context.now_unix_seconds,
             )
             .map_err(pre_effect_failure)?;
-        inject(crash, CrashPoint::AfterSideEffect)?;
-        inject(crash, CrashPoint::AfterResult)?;
         Ok(CommandOutcome {
             record,
             replayed: false,
@@ -247,7 +231,7 @@ impl CommandExecutor {
         match CommandDeliveryMode::try_from(envelope.delivery_mode)
             .unwrap_or(CommandDeliveryMode::Unspecified)
         {
-            CommandDeliveryMode::ExecuteOrReplay => self.execute(envelope, context, None),
+            CommandDeliveryMode::ExecuteOrReplay => self.execute(envelope, context),
             CommandDeliveryMode::ReconcileOnly => self.reconcile(envelope, context),
             CommandDeliveryMode::RetryIfEffectAbsent => self.retry_unknown(envelope, context),
             CommandDeliveryMode::Unspecified => {
@@ -863,14 +847,6 @@ impl CommandExecutor {
 
 fn pre_effect_failure(source: rusqlite::Error) -> CommandError {
     CommandError::PreEffectJournalFailure(Box::new(source))
-}
-
-fn inject(selected: Option<CrashPoint>, point: CrashPoint) -> Result<(), CommandError> {
-    if selected == Some(point) {
-        Err(CommandError::InjectedCrash(point))
-    } else {
-        Ok(())
-    }
 }
 
 mod privd_client;

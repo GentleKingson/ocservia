@@ -8,7 +8,7 @@ export type NodeListQuery = NonNullable<
 export type SessionListQuery = NonNullable<
   operations["listNodeSessions"]["parameters"]["query"]
 >;
-export type BanListQuery = NonNullable<
+type BanListQuery = NonNullable<
   operations["listNodeIpBans"]["parameters"]["query"]
 >;
 

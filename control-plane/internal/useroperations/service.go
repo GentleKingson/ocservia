@@ -241,7 +241,6 @@ func (s *Service) RunOnce(ctx context.Context) error {
 }
 
 type policyTransition struct {
-	keyPrefix        string
 	kind             userstate.MutationKind
 	reason           string
 	alreadySatisfied func(userstore.Candidate) bool
@@ -251,7 +250,6 @@ type policyTransition struct {
 
 func (s *Service) resetMonthlyPolicies(ctx context.Context, limit int) (int, error) {
 	return s.runPolicyTransition(ctx, limit, policyTransition{
-		keyPrefix:        "policy-reset",
 		kind:             userstate.UserEnable,
 		reason:           "monthly quota reset",
 		alreadySatisfied: func(item userstore.Candidate) bool { return item.Enabled },
@@ -281,7 +279,6 @@ func (s *Service) cleanupEnforcement(ctx context.Context, item userstore.Candida
 
 func (s *Service) enforcePolicies(ctx context.Context, limit int) (int, error) {
 	return s.runPolicyTransition(ctx, limit, policyTransition{
-		keyPrefix:        "policy",
 		kind:             userstate.UserDisable,
 		reason:           "quota or expiry policy enforcement",
 		alreadySatisfied: func(item userstore.Candidate) bool { return !item.Enabled },

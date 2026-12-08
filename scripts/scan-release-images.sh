@@ -1,16 +1,11 @@
 #!/usr/bin/env bash
 # CI-only OS vulnerability gate; temporary scan data is never a Release asset.
 set -euo pipefail
-mode=scan
-if (($# > 1)); then
-  exit 2
-elif (($# == 1)); then
-  case "$1" in
-    --update-db-only) mode=update-db-only ;;
-    --use-prefetched-db) mode=use-prefetched-db ;;
-    *) exit 2 ;;
-  esac
-fi
+(($# == 1)) || exit 2
+case "$1" in
+  --update-db-only|--use-prefetched-db) ;;
+  *) exit 2 ;;
+esac
 
 work="$(mktemp -d)"
 trap 'rm -rf -- "$work"' EXIT INT TERM
@@ -33,19 +28,15 @@ update_and_verify_db() {
   printf 'controller-scan-timing stage=database seconds=%s\n' "$((SECONDS - db_started))"
 }
 
-if [[ "${mode}" == update-db-only ]]; then
+if [[ "$1" == --update-db-only ]]; then
   update_and_verify_db
   exit 0
 fi
 
 image_archives_tsv="${IMAGE_ARCHIVES_TSV:?IMAGE_ARCHIVES_TSV is required}"
 [[ -f "$image_archives_tsv" && ! -L "$image_archives_tsv" && -s "$image_archives_tsv" ]] || exit 2
-if [[ "${mode}" == use-prefetched-db ]]; then
-  [[ -n "${GRYPE_DB_CACHE_DIR:-}" && -d "${GRYPE_DB_CACHE_DIR}" && ! -L "${GRYPE_DB_CACHE_DIR}" ]] || exit 2
-  grype db status -o json | jq -e '(.built | type == "string" and length > 0)' >/dev/null
-else
-  update_and_verify_db
-fi
+[[ -n "${GRYPE_DB_CACHE_DIR:-}" && -d "${GRYPE_DB_CACHE_DIR}" && ! -L "${GRYPE_DB_CACHE_DIR}" ]] || exit 2
+grype db status -o json | jq -e '(.built | type == "string" and length > 0)' >/dev/null
 
 declare -A seen=()
 row_names=()

@@ -71,11 +71,11 @@ classify_path() {
       run_web=true ;;
     scripts/transport-boundary-check.sh)
       run_go=true; run_rust=true ;;
-    scripts/generate.sh|scripts/generated-clean.sh|scripts/check-breaking.sh|scripts/lint.sh|scripts/ci-tools-check.sh|scripts/ci-preflight.sh)
+    scripts/generate.sh|scripts/generated-clean.sh|scripts/check-breaking.sh|scripts/lint.sh|scripts/ci-tools-check.sh)
       contracts=true ;;
     testdata/*)
       run_go=true; run_rust=true ;;
-    scripts/*|deploy/*|.agents/*|.github/*|Makefile|.tool-versions|.dockerignore|.gitattributes|.gitignore|.gitleaksignore|.claude/settings.json|*.md|docs/upstream/*|LICENSE|LICENSE.*) ;;
+    scripts/*|deploy/*|.agents/*|.github/*|Makefile|.tool-versions|.dockerignore|.gitattributes|.gitignore|.claude/settings.json|*.md|docs/upstream/*|LICENSE|LICENSE.*) ;;
     *)
       fail_closed unknown_path
       select_controller_images "${controller_images[@]}" ;;

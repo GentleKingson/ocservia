@@ -1,5 +1,4 @@
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, RwLock};
 use std::time::Instant;
 
@@ -44,19 +43,6 @@ impl TrustClass {
             Self::AgentRegistrationRecheck => 2,
             Self::UnknownEnrollmentPreAuth => 3,
             Self::EnrollmentCompletion => 4,
-        }
-    }
-
-    /// Stable bounded metric label.
-    #[cfg(test)]
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::KnownAgentHandshake => "known_agent_handshake",
-            Self::AgentAuthorization => "agent_authorization",
-            Self::AgentRegistrationRecheck => "agent_registration_recheck",
-            Self::UnknownEnrollmentPreAuth => "unknown_enrollment_pre_auth",
-            Self::EnrollmentCompletion => "enrollment_completion",
         }
     }
 }
@@ -107,20 +93,6 @@ impl Default for TrustBudgetConfig {
 }
 
 impl TrustBudgetConfig {
-    /// Replaces one class limit after validating the complete safe range.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when either limit is outside the enforced safe range.
-    pub fn with_limit(
-        mut self,
-        class: TrustClass,
-        limit: TrustClassLimit,
-    ) -> Result<Self, &'static str> {
-        self.update_limit(class, |entry| *entry = limit)?;
-        Ok(self)
-    }
-
     /// Updates one class limit in place after validating the complete safe range.
     ///
     /// # Errors
@@ -147,10 +119,6 @@ impl TrustBudgetConfig {
 struct TrustClassBudget {
     attempts: StdMutex<VecDeque<Instant>>,
     checks: Arc<Semaphore>,
-    accepted: AtomicU64,
-    rate_rejected: AtomicU64,
-    capacity_rejected: AtomicU64,
-    in_flight: AtomicU64,
     limit: TrustClassLimit,
 }
 
@@ -167,10 +135,6 @@ impl TrustBudgetSet {
                 TrustClassBudget {
                     attempts: StdMutex::new(VecDeque::with_capacity(limit.attempts_per_minute)),
                     checks: Arc::new(Semaphore::new(limit.concurrency)),
-                    accepted: AtomicU64::new(0),
-                    rate_rejected: AtomicU64::new(0),
-                    capacity_rejected: AtomicU64::new(0),
-                    in_flight: AtomicU64::new(0),
                     limit,
                 }
             }),
@@ -178,71 +142,36 @@ impl TrustBudgetSet {
     }
 
     pub(crate) fn acquire(
-        self: &Arc<Self>,
+        &self,
         class: TrustClass,
-    ) -> Result<TrustBudgetPermit, AttemptRejection> {
+    ) -> Result<OwnedSemaphorePermit, AttemptRejection> {
         self.acquire_at(class, Instant::now())
     }
 
     pub(crate) fn acquire_at(
-        self: &Arc<Self>,
+        &self,
         class: TrustClass,
         now: Instant,
-    ) -> Result<TrustBudgetPermit, AttemptRejection> {
+    ) -> Result<OwnedSemaphorePermit, AttemptRejection> {
         let budget = &self.classes[class.index()];
-        let Ok(permit) = budget.checks.clone().try_acquire_owned() else {
-            budget.capacity_rejected.fetch_add(1, Ordering::Relaxed);
-            return Err(AttemptRejection::Capacity);
-        };
+        let permit = self.acquire_capacity(class)?;
         let mut attempts = budget
             .attempts
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Err(rejection) =
-            record_global_attempt(&mut attempts, now, budget.limit.attempts_per_minute)
-        {
-            budget.rate_rejected.fetch_add(1, Ordering::Relaxed);
-            return Err(rejection);
-        }
-        drop(attempts);
-        budget.accepted.fetch_add(1, Ordering::Relaxed);
-        budget.in_flight.fetch_add(1, Ordering::Relaxed);
-        Ok(TrustBudgetPermit {
-            budgets: Arc::clone(self),
-            class,
-            _permit: permit,
-        })
+        record_global_attempt(&mut attempts, now, budget.limit.attempts_per_minute)?;
+        Ok(permit)
     }
 
     fn acquire_capacity(
-        self: &Arc<Self>,
+        &self,
         class: TrustClass,
-    ) -> Result<TrustBudgetPermit, AttemptRejection> {
-        let budget = &self.classes[class.index()];
-        let permit = budget.checks.clone().try_acquire_owned().map_err(|_| {
-            budget.capacity_rejected.fetch_add(1, Ordering::Relaxed);
-            AttemptRejection::Capacity
-        })?;
-        budget.in_flight.fetch_add(1, Ordering::Relaxed);
-        Ok(TrustBudgetPermit {
-            budgets: Arc::clone(self),
-            class,
-            _permit: permit,
-        })
-    }
-}
-
-pub(crate) struct TrustBudgetPermit {
-    budgets: Arc<TrustBudgetSet>,
-    class: TrustClass,
-    _permit: OwnedSemaphorePermit,
-}
-
-impl Drop for TrustBudgetPermit {
-    fn drop(&mut self) {
-        self.budgets.classes[self.class.index()]
-            .in_flight
-            .fetch_sub(1, Ordering::Relaxed);
+    ) -> Result<OwnedSemaphorePermit, AttemptRejection> {
+        self.classes[class.index()]
+            .checks
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| AttemptRejection::Capacity)
     }
 }
 

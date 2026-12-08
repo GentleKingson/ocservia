@@ -39,7 +39,6 @@ type HubSnapshot struct {
 	Watchers                int64
 	UnhealthyWatchers       int64
 	Queries                 uint64
-	DatabaseErrors          uint64
 	SlowConsumerDisconnects uint64
 	DatabaseBackoff         time.Duration
 }
@@ -96,12 +95,11 @@ func (b *WatcherBudget) release() {
 }
 
 type hubMetrics struct {
-	watchers       atomic.Int64
-	unhealthy      atomic.Int64
-	queries        atomic.Uint64
-	databaseErrors atomic.Uint64
-	slowConsumers  atomic.Uint64
-	backoffNanos   atomic.Int64
+	watchers      atomic.Int64
+	unhealthy     atomic.Int64
+	queries       atomic.Uint64
+	slowConsumers atomic.Uint64
+	backoffNanos  atomic.Int64
 }
 
 func NewHubWithWatcherBudget(config Config, budget *WatcherBudget, fetch FetchFunc, resolve ResolveFunc) (*Hub, error) {
@@ -221,7 +219,6 @@ func (h *Hub) Snapshot() HubSnapshot {
 	return HubSnapshot{
 		Watchers: h.metrics.watchers.Load(), Queries: h.metrics.queries.Load(),
 		UnhealthyWatchers:       h.metrics.unhealthy.Load(),
-		DatabaseErrors:          h.metrics.databaseErrors.Load(),
 		SlowConsumerDisconnects: h.metrics.slowConsumers.Load(),
 		DatabaseBackoff:         time.Duration(h.metrics.backoffNanos.Load()),
 	}
@@ -461,12 +458,7 @@ func (w *watcher) fetchPage(cursor uuid.UUID) ([]Event, error) {
 	w.hub.metrics.queries.Add(1)
 	ctx, cancel := context.WithTimeout(w.ctx, w.hub.queryTimeout())
 	defer cancel()
-	events, err := w.hub.fetch(ctx, w.scope, cursor, watcherPageSize)
-	if err != nil {
-		w.hub.metrics.databaseErrors.Add(1)
-		return nil, err
-	}
-	return events, nil
+	return w.hub.fetch(ctx, w.scope, cursor, watcherPageSize)
 }
 
 func (s *subscriber) finishCatchup() {

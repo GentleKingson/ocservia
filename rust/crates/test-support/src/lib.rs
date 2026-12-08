@@ -58,14 +58,6 @@ pub fn host_architecture() -> &'static str {
     ocservia_contracts::agent_upgrade::runtime_architecture().expect("test host architecture")
 }
 
-pub fn foreign_architecture() -> &'static str {
-    if host_architecture() == "amd64" {
-        "arm64"
-    } else {
-        "amd64"
-    }
-}
-
 pub fn user_password_secret(ciphertext: Vec<u8>) -> SealedSecretV1 {
     SealedSecretV1 {
         version: 1,
