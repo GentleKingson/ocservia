@@ -230,6 +230,13 @@ fn runner_input_validation_terminal_replay_and_spool_failure_recovery() {
 fn boot_resume_completes_only_committed_intents() {
     let root = TempRoot::new("resume");
     root.scheduler().resume().expect("no history");
+    crate::fs::ensure_operations_root(&root.ops()).expect("interrupted first creation");
+    write_atomic(
+        &root.ops().join(".result-count"),
+        b"0\n",
+        TempOwner::Schedule,
+    )
+    .expect("interrupted index initialization");
     let intent = new_intent([0x72; 32]);
     root.scheduler()
         .schedule_and_trigger(&intent)
@@ -250,6 +257,16 @@ fn boot_resume_completes_only_committed_intents() {
     fs::remove_file(directory.join("intent")).expect("no authorization committed");
     root.scheduler().resume().expect("empty slot");
     assert!(!directory.join("state").exists());
+    let intent = new_intent([0x74; 32]);
+    assert_eq!(
+        root.scheduler()
+            .schedule_and_trigger(&intent)
+            .expect("empty slot is not authorized"),
+        ScheduleOutcome::Scheduled
+    );
+    let directory = root.ops().join(intent.operation_id.to_string());
+    fs::remove_file(directory.join("state")).expect("remove state");
+    fs::remove_file(directory.join("intent")).expect("no authorization committed");
     fs::remove_file(root.ops().join(".active-operation")).expect("lost index");
     assert!(matches!(
         root.scheduler().schedule_and_trigger(&intent),

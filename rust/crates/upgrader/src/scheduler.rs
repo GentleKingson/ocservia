@@ -106,8 +106,7 @@ impl UpgradeScheduler {
         &self,
         intent: &UpgradeIntent,
     ) -> Result<ScheduleOutcome, UpgradeStoreError> {
-        let fresh = !self.open_existing_root()?;
-        if fresh {
+        if !self.open_existing_root()? {
             ensure_operations_root(&self.operations_dir)?;
         }
         let operation_dir = self.operations_dir.join(intent.operation_id.to_string());
@@ -129,14 +128,21 @@ impl UpgradeScheduler {
                     .ok_or(REPAIR_REQUIRED)?;
                 return Ok(ScheduleOutcome::AlreadyScheduled);
             }
-            // A newly created store starts empty. If creation raced with another
-            // scheduler, that writer will have published the index under this lock.
-            if fresh
+            if matches!(pieces, OperationPieces::Partial { intent: None })
+                && read_operation_result(&operation_dir, intent.operation_id)?.is_some()
+            {
+                return Err(REPAIR_REQUIRED);
+            }
+            // Complete interrupted first initialization only if there is no
+            // history. A third entry is necessarily outside this allowlist.
+            if optional_text_record(&self.operations_dir.join(ACTIVE), 64)?.is_none()
+                && self.result_count()?.unwrap_or(0) == 0
                 && fs::read_dir(&self.operations_dir)?
-                    .take(2)
+                    .take(3)
+                    .map(|entry| entry.map(|entry| entry.file_name()))
                     .collect::<Result<Vec<_>, _>>()?
                     .iter()
-                    .all(|entry| entry.file_name() == SCHEDULE_LOCK_FILE)
+                    .all(|name| name == SCHEDULE_LOCK_FILE || name == INDEX)
             {
                 self.record_result_count(0)?;
                 self.record_active_operation(None)?;
@@ -160,6 +166,14 @@ impl UpgradeScheduler {
                                 || self.result_slot(count - 1)? != operation
                                 || read_operation_result(&directory, operation)?
                                     .is_none_or(|result| result.state != state)
+                            {
+                                return Err(REPAIR_REQUIRED);
+                            }
+                        }
+                        OperationPieces::Partial { intent: None } => {
+                            // Publishing the pointer does not authorize an upgrade.
+                            if read_operation_result(&directory, operation)?.is_some()
+                                || (count > 0 && self.result_slot(count - 1)? == operation)
                             {
                                 return Err(REPAIR_REQUIRED);
                             }

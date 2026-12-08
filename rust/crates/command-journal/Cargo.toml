@@ -8,10 +8,11 @@ publish = false
 
 [dependencies]
 rusqlite.workspace = true
+rustix.workspace = true
+uuid = { workspace = true, features = ["v7"] }
 
 [dev-dependencies]
 ocservia-test-support = { version = "=0.1.0", path = "../test-support" }
-uuid = { workspace = true, features = ["v7"] }
 
 [lints]
 workspace = true

@@ -7,9 +7,11 @@ mod telemetry;
 #[allow(clippy::too_many_lines)]
 mod tests;
 
+use std::fs::{self, File, OpenOptions};
+use std::io;
+use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::Path;
 use std::time::Duration;
-use std::{fs, os::unix::fs::PermissionsExt as _};
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 
@@ -17,6 +19,9 @@ pub use crate::telemetry::{OFFLINE_RECOVERY_RETENTION_SECONDS, PendingTelemetry,
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const OWNER_FENCE_EPOCH_FLOOR_KEY: &str = "owner_fence_epoch_floor";
+const OPEN_FLAGS: OpenFlags = OpenFlags::SQLITE_OPEN_READ_WRITE
+    .union(OpenFlags::SQLITE_OPEN_NO_MUTEX)
+    .union(OpenFlags::SQLITE_OPEN_NOFOLLOW);
 
 /// SQLite-backed Agent local state.
 #[derive(Debug)]
@@ -99,29 +104,50 @@ impl Journal {
     ///
     /// Returns an error when the database cannot be opened, configured, or migrated.
     pub fn open(path: &Path) -> Result<Self, rusqlite::Error> {
-        let existed = path.exists();
-        let mut connection = Connection::open_with_flags(
-            path,
-            OpenFlags::SQLITE_OPEN_READ_WRITE
-                | OpenFlags::SQLITE_OPEN_CREATE
-                | OpenFlags::SQLITE_OPEN_NO_MUTEX
-                | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-        )?;
-        if existed {
-            let metadata = fs::symlink_metadata(path)
-                .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
-            if metadata.file_type().is_symlink() || metadata.permissions().mode() & 0o022 != 0 {
-                return Err(rusqlite::Error::InvalidPath(path.to_path_buf()));
+        let metadata = match fs::symlink_metadata(path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                Self::initialize(path)?;
+                fs::symlink_metadata(path).map_err(journal_io)?
             }
-        } else {
-            fs::set_permissions(path, fs::Permissions::from_mode(0o600))
-                .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+            Err(error) => return Err(journal_io(error)),
+        };
+        if !metadata.is_file() || metadata.permissions().mode() & 0o022 != 0 {
+            return Err(rusqlite::Error::InvalidPath(path.to_path_buf()));
         }
+        let mut connection = Connection::open_with_flags(path, OPEN_FLAGS)?;
         connection.busy_timeout(BUSY_TIMEOUT)?;
         connection.pragma_update(None, "journal_mode", "WAL")?;
         connection.pragma_update(None, "synchronous", "FULL")?;
         connection.pragma_update(None, "foreign_keys", true)?;
-        if !existed {
+        if !connection.query_row(
+            "SELECT count(*)=6 FROM sqlite_schema WHERE
+             (type='table' AND name IN ('agent_metadata','command_journal',
+              'applied_resource_revisions','telemetry_buffer','telemetry_drop_counters'))
+             OR (type='index' AND name='command_journal_command_id_unique' AND tbl_name='command_journal')",
+            [], |row| row.get::<_, bool>(0),
+        )? {
+            // Never recreate missing replay, revision or fence state in an existing DB.
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        retire_synthetic_effects(&mut connection)?;
+        Ok(Self { connection })
+    }
+
+    fn initialize(path: &Path) -> Result<(), rusqlite::Error> {
+        let staged = path.with_file_name(format!(".journal-{}.tmp", uuid::Uuid::now_v7()));
+        drop(
+            OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&staged)
+                .map_err(journal_io)?,
+        );
+        let published = (|| {
+            let connection = Connection::open_with_flags(&staged, OPEN_FLAGS)?;
+            connection.pragma_update(None, "journal_mode", "DELETE")?;
+            connection.pragma_update(None, "synchronous", "FULL")?;
             connection.execute_batch(
             "BEGIN IMMEDIATE;
              CREATE TABLE agent_metadata (
@@ -179,18 +205,30 @@ impl Journal {
              ) STRICT;
              COMMIT;",
             )?;
-        } else if !connection.query_row(
-            "SELECT count(*)=6 FROM sqlite_schema WHERE
-             (type='table' AND name IN ('agent_metadata','command_journal',
-              'applied_resource_revisions','telemetry_buffer','telemetry_drop_counters'))
-             OR (type='index' AND name='command_journal_command_id_unique' AND tbl_name='command_journal')",
-            [], |row| row.get::<_, bool>(0),
-        )? {
-            // Never recreate missing replay, revision or fence state in an existing DB.
-            return Err(rusqlite::Error::InvalidQuery);
+            connection.close().map_err(|(_, error)| error)?;
+            // Publish the complete database with no replacement of existing evidence.
+            match rustix::fs::renameat_with(
+                rustix::fs::CWD,
+                &staged,
+                rustix::fs::CWD,
+                path,
+                rustix::fs::RenameFlags::NOREPLACE,
+            ) {
+                Ok(()) => Ok(()),
+                Err(rustix::io::Errno::EXIST) => fs::remove_file(&staged).map_err(journal_io),
+                Err(error) => Err(journal_io(error.into())),
+            }
+        })();
+        if let Err(error) = published {
+            let _ = fs::remove_file(&staged);
+            return Err(error);
         }
-        retire_synthetic_effects(&mut connection)?;
-        Ok(Self { connection })
+        let parent = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty());
+        File::open(parent.unwrap_or_else(|| Path::new(".")))
+            .and_then(|directory| directory.sync_all())
+            .map_err(journal_io)
     }
 
     /// Persists `Accepted` before execution, or returns the existing record for a replay.
@@ -602,6 +640,10 @@ fn query_command_by_id(
         return Ok(None);
     };
     decode_command_row(row).map(Some)
+}
+
+fn journal_io(error: io::Error) -> rusqlite::Error {
+    rusqlite::Error::ToSqlConversionFailure(Box::new(error))
 }
 
 fn retire_synthetic_effects(connection: &mut Connection) -> Result<(), rusqlite::Error> {
