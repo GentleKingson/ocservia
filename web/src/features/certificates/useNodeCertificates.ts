@@ -1,10 +1,5 @@
-import type {
-  ArtifactGrant,
-  Certificate,
-  NodeObservedState,
-  Operation,
-} from "@/api/models";
-import { onScopeDispose, ref, watch, type Ref } from "vue";
+import type { ArtifactGrant, Certificate, Operation } from "@/api/models";
+import { onScopeDispose, ref, watch } from "vue";
 import {
   createCertificate,
   createCertificateP12,
@@ -20,24 +15,17 @@ import { ResponseError } from "../../api/transport";
 import { downloadBlob } from "../../shared/download";
 import {
   consumeCertificateGrant,
+  createNodeMutation,
   createNodeWorkflow,
   pollNodeResource,
   readCertificateGrant,
   readNodeWorkflowReference,
   rememberCertificateGrant,
   rememberNodeWorkflowReference,
-  runNodeMutation,
   waitForNodeMutation,
   type NodeWorkflowContext,
+  type NodeWorkflowInputs,
 } from "../node-workflow";
-
-interface CertificatesInputs {
-  currentNode: Readonly<Ref<NodeObservedState | undefined>>;
-  readReady: Readonly<Ref<boolean>>;
-  workspaceId: () => string | undefined;
-  trackOperation: (id: string) => Promise<void>;
-  t: (key: string) => string;
-}
 
 export function useNodeCertificates({
   currentNode,
@@ -45,7 +33,7 @@ export function useNodeCertificates({
   workspaceId,
   trackOperation,
   t,
-}: CertificatesInputs) {
+}: NodeWorkflowInputs) {
   const certificateDialog = ref(false);
   const certificate = ref<Certificate>();
   const certificateGrant = ref<ArtifactGrant>();
@@ -64,11 +52,15 @@ export function useNodeCertificates({
     () => certificateDialog.value,
     workspaceId,
   );
-  let certificateContext: NodeWorkflowContext | undefined;
+  const mutate = createNodeMutation(
+    certificateWorkflow,
+    "certificate",
+    certificateLoading,
+    certificateError,
+  );
 
   function resetDialog(): void {
     certificateWorkflow.cancel();
-    certificateContext = undefined;
     certificate.value = undefined;
     certificateGrant.value = undefined;
     certificateOperation.value = undefined;
@@ -92,7 +84,6 @@ export function useNodeCertificates({
     const commonName = node?.name ?? "";
     if (!node || !readReady.value) return;
     const context = certificateWorkflow.begin(node.id);
-    certificateContext = context;
     certificateDialog.value = true;
     certificate.value = undefined;
     certificateGrant.value = undefined;
@@ -175,12 +166,7 @@ export function useNodeCertificates({
       !certificateReason.value.trim()
     )
       return;
-    await runNodeMutation({
-      workflow: certificateWorkflow,
-      context: certificateContext,
-      kind: "certificate",
-      loading: certificateLoading,
-      error: certificateError,
+    await mutate({
       fallbackError: () => t("certificateRequestFailed"),
       async run(ticket, context) {
         const value = await createCertificate(node.id, {
@@ -209,12 +195,7 @@ export function useNodeCertificates({
   async function submitCertificateIssue(): Promise<void> {
     const current = certificate.value;
     if (!current || !certificateReason.value.trim()) return;
-    await runNodeMutation({
-      workflow: certificateWorkflow,
-      context: certificateContext,
-      kind: "certificate",
-      loading: certificateLoading,
-      error: certificateError,
+    await mutate({
       fallbackError: () => t("certificateIssueFailed"),
       async run(ticket, context) {
         const issued = await issueCertificate(current.id, {
@@ -231,7 +212,7 @@ export function useNodeCertificates({
 
   async function createP12(): Promise<void> {
     const node = currentNode.value;
-    const context = certificateContext;
+    const context = certificateWorkflow.context;
     const current = certificate.value;
     if (
       !context ||
@@ -247,12 +228,7 @@ export function useNodeCertificates({
       context.nodeId,
       current.id,
     ]);
-    await runNodeMutation({
-      workflow: certificateWorkflow,
-      context,
-      kind: "certificate",
-      loading: certificateLoading,
-      error: certificateError,
+    await mutate({
       fallbackError: () => t("p12CreationFailed"),
       async run(ticket, activeContext) {
         let request = pendingExports.get(exportKey);
@@ -297,12 +273,7 @@ export function useNodeCertificates({
     const certificateId = certificate.value?.id;
     const token = grant?.download_token;
     if (!certificateId || !token) return;
-    await runNodeMutation({
-      workflow: certificateWorkflow,
-      context: certificateContext,
-      kind: "certificate",
-      loading: certificateLoading,
-      error: certificateError,
+    await mutate({
       fallbackError: () => t("p12DownloadFailed"),
       async run(_ticket, context) {
         const blob = await downloadCertificateArtifact(
@@ -321,12 +292,7 @@ export function useNodeCertificates({
     const node = currentNode.value;
     const current = certificate.value;
     if (!current || !node || !certificateReason.value.trim()) return;
-    await runNodeMutation({
-      workflow: certificateWorkflow,
-      context: certificateContext,
-      kind: "certificate",
-      loading: certificateLoading,
-      error: certificateError,
+    await mutate({
       fallbackError: () => t("certificateRevokeFailed"),
       async run(ticket, context) {
         const operation = await revokeCertificate(current.id, {

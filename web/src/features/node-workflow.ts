@@ -1,6 +1,14 @@
-import type { ArtifactGrant } from "@/api/models";
+import type { ArtifactGrant, NodeObservedState } from "@/api/models";
 import { shallowReactive, type Ref } from "vue";
 import { abortableDelay } from "../shared/abortable-delay";
+
+export interface NodeWorkflowInputs {
+  currentNode: Readonly<Ref<NodeObservedState | undefined>>;
+  readReady: Readonly<Ref<boolean>>;
+  workspaceId: () => string | undefined;
+  trackOperation: (id: string) => Promise<void>;
+  t: (key: string) => string;
+}
 
 export interface NodeWorkflowContext {
   nodeId: string;
@@ -35,11 +43,14 @@ export function createNodeWorkflow(
       current?.context === context && isOpen() && nodeId() === context.nodeId
     );
   }
-  return { begin, cancel, isCurrent };
-}
-
-function waitForNodePoll(signal: AbortSignal): Promise<void> {
-  return abortableDelay(500, signal, "Node workflow polling aborted");
+  return {
+    begin,
+    cancel,
+    isCurrent,
+    get context() {
+      return current?.context;
+    },
+  };
 }
 
 interface NodeWorkflowReference {
@@ -214,11 +225,6 @@ export function consumeCertificateGrant(
 }
 
 interface NodeMutationOptions {
-  workflow: ReturnType<typeof createNodeWorkflow>;
-  context: NodeWorkflowContext | undefined;
-  kind: "config" | "certificate";
-  loading: Ref<boolean>;
-  error: Ref<string>;
   fallbackError: () => string;
   run: (
     ticket: NodeMutationTicket,
@@ -227,31 +233,35 @@ interface NodeMutationOptions {
   onError?: (cause: unknown) => void;
 }
 
-export async function runNodeMutation({
-  workflow,
-  context,
-  kind,
-  loading,
-  error,
-  fallbackError,
-  run,
-  onError,
-}: NodeMutationOptions): Promise<void> {
-  if (!context || !workflow.isCurrent(context) || loading.value) return;
-  const ticket = beginNodeMutation(context, kind);
-  if (!ticket) return;
-  loading.value = true;
-  error.value = "";
-  try {
-    await run(ticket, context);
-  } catch (cause) {
-    onError?.(cause);
-    if (!workflow.isCurrent(context)) return;
-    error.value = (cause instanceof Error && cause.message) || fallbackError();
-  } finally {
-    finishNodeMutation(ticket);
-    if (workflow.isCurrent(context)) loading.value = false;
-  }
+export function createNodeMutation(
+  workflow: ReturnType<typeof createNodeWorkflow>,
+  kind: "config" | "certificate",
+  loading: Ref<boolean>,
+  error: Ref<string>,
+) {
+  return async ({
+    fallbackError,
+    run,
+    onError,
+  }: NodeMutationOptions): Promise<void> => {
+    const context = workflow.context;
+    if (!context || !workflow.isCurrent(context) || loading.value) return;
+    const ticket = beginNodeMutation(context, kind);
+    if (!ticket) return;
+    loading.value = true;
+    error.value = "";
+    try {
+      await run(ticket, context);
+    } catch (cause) {
+      onError?.(cause);
+      if (!workflow.isCurrent(context)) return;
+      error.value =
+        (cause instanceof Error && cause.message) || fallbackError();
+    } finally {
+      finishNodeMutation(ticket);
+      if (workflow.isCurrent(context)) loading.value = false;
+    }
+  };
 }
 
 export async function pollNodeResource<T>(
@@ -271,7 +281,7 @@ export async function pollNodeResource<T>(
     attempt < maxAttempts && shouldContinue(value);
     attempt += 1
   ) {
-    await waitForNodePoll(context.signal);
+    await abortableDelay(500, context.signal, "Node workflow polling aborted");
     if (!workflow.isCurrent(context)) return;
     value = await fetchNext(value, context.signal);
     if (!workflow.isCurrent(context)) return;

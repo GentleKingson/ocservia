@@ -1,5 +1,5 @@
-import type { ConfigPlan, NodeObservedState, Operation } from "@/api/models";
-import { computed, onScopeDispose, ref, watch, type Ref } from "vue";
+import type { ConfigPlan, Operation } from "@/api/models";
+import { computed, onScopeDispose, ref, watch } from "vue";
 import {
   applyConfigPlan,
   createConfigPlan,
@@ -7,22 +7,15 @@ import {
 } from "../../api/configuration";
 import { getOperation } from "../../api/operations";
 import {
+  createNodeMutation,
   createNodeWorkflow,
   pollNodeResource,
   readNodeWorkflowReference,
   rememberNodeWorkflowReference,
-  runNodeMutation,
   waitForNodeMutation,
   type NodeWorkflowContext,
+  type NodeWorkflowInputs,
 } from "../node-workflow";
-
-interface ConfigurationInputs {
-  currentNode: Readonly<Ref<NodeObservedState | undefined>>;
-  readReady: Readonly<Ref<boolean>>;
-  workspaceId: () => string | undefined;
-  trackOperation: (id: string) => Promise<void>;
-  t: (key: string) => string;
-}
 
 export function useNodeConfiguration({
   currentNode,
@@ -30,7 +23,7 @@ export function useNodeConfiguration({
   workspaceId,
   trackOperation,
   t,
-}: ConfigurationInputs) {
+}: NodeWorkflowInputs) {
   const configDialog = ref(false);
   const configPlanSource = ref<{
     nodeId: string;
@@ -76,11 +69,15 @@ export function useNodeConfiguration({
     () => configDialog.value,
     workspaceId,
   );
-  let configContext: NodeWorkflowContext | undefined;
+  const mutate = createNodeMutation(
+    configWorkflow,
+    "config",
+    configLoading,
+    configError,
+  );
 
   function resetDialog(): void {
     configWorkflow.cancel();
-    configContext = undefined;
     configPlanSource.value = undefined;
     configPlan.value = undefined;
     configOperation.value = undefined;
@@ -104,7 +101,6 @@ export function useNodeConfiguration({
     const revision = currentConfigRevision.value;
     if (!node || revision === undefined) return;
     const context = configWorkflow.begin(node.id);
-    configContext = context;
     configPlanSource.value = {
       nodeId: node.id,
       revision,
@@ -181,12 +177,7 @@ export function useNodeConfiguration({
     const source = configPlanSource.value;
     if (!source || !canSubmitConfigPlan.value || !configReason.value.trim())
       return;
-    await runNodeMutation({
-      workflow: configWorkflow,
-      context: configContext,
-      kind: "config",
-      loading: configLoading,
-      error: configError,
+    await mutate({
       fallbackError: () => t("configPlanFailed"),
       async run(ticket, context) {
         // Do not abort mutations on UI teardown: retain the server's accepted IDs,
@@ -243,12 +234,7 @@ export function useNodeConfiguration({
     const plan = configPlan.value;
     if (!canSubmitConfigPlan.value || !plan || !configApplyReason.value.trim())
       return;
-    await runNodeMutation({
-      workflow: configWorkflow,
-      context: configContext,
-      kind: "config",
-      loading: configLoading,
-      error: configError,
+    await mutate({
       fallbackError: () => t("configApplyFailed"),
       async run(ticket, context) {
         const operation = await applyConfigPlan(plan.id, {

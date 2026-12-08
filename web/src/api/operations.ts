@@ -37,7 +37,7 @@ export function getOperation(operationId: string, signal?: AbortSignal) {
   );
 }
 
-async function sessionAction(
+export async function sessionAction(
   action: "disconnect" | "terminate",
   node: NodeObservedState,
   sessionId: string,
@@ -46,40 +46,13 @@ async function sessionAction(
 ) {
   if (!node.boot_id) throw new Error("Node boot identity is unavailable");
   const { header, body } = fencedRequest(node.version, reason, 60);
-  const options = {
-    params: { path: { node_id: node.id, session_id: sessionId }, header },
-    body: { ...body, boot_id: node.boot_id },
-    signal: signal ?? null,
-  };
   return read(
-    action === "disconnect"
-      ? client.POST(
-          "/nodes/{node_id}/sessions/{session_id}:disconnect",
-          options,
-        )
-      : client.POST(
-          "/nodes/{node_id}/sessions/{session_id}:terminate",
-          options,
-        ),
+    client.POST(`/nodes/{node_id}/sessions/{session_id}:${action}`, {
+      params: { path: { node_id: node.id, session_id: sessionId }, header },
+      body: { ...body, boot_id: node.boot_id },
+      signal: signal ?? null,
+    }),
   );
-}
-
-export function disconnectSession(
-  node: NodeObservedState,
-  sessionId: string,
-  reason: string,
-  signal?: AbortSignal,
-) {
-  return sessionAction("disconnect", node, sessionId, reason, signal);
-}
-
-export function terminateSession(
-  node: NodeObservedState,
-  sessionId: string,
-  reason: string,
-  signal?: AbortSignal,
-) {
-  return sessionAction("terminate", node, sessionId, reason, signal);
 }
 
 export function removeIpBan(

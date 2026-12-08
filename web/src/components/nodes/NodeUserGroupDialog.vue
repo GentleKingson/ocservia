@@ -5,7 +5,12 @@ import type { NodeObservedState } from "@/api/models";
 import type { DesiredDialogKind } from "@/shared/desired-recovery";
 import { ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { getUserPasswordSealingKey } from "@/api/users";
+import {
+  applyGroup,
+  getUserPasswordSealingKey,
+  setUserEnabled,
+  setUserPassword,
+} from "@/api/users";
 import { sealUserPassword } from "@/features/user-password";
 import { cachedWorkspaceId } from "@/api/workspace";
 import { Button } from "@/components/ui/button";
@@ -90,7 +95,8 @@ async function submitDesired(): Promise<void> {
   const plaintext = new TextEncoder().encode(desiredPassword.value);
   desiredPassword.value = "";
   try {
-    if (dialog.kind === "create" || dialog.kind === "rotate") {
+    const action = dialog.kind;
+    if (action === "create" || action === "rotate") {
       const key = await getUserPasswordSealingKey(nodeId, context.signal);
       if (!desiredWorkflow.isCurrent(context)) return;
       const sealed = await sealUserPassword(
@@ -105,38 +111,45 @@ async function submitDesired(): Promise<void> {
         return;
       }
       desiredDialog.value = undefined;
-      if (dialog.kind === "create")
-        await fleet.createUser(
-          name,
+      await fleet.runUserGroupOperation((node, signal) =>
+        setUserPassword(
+          action,
+          node.id,
+          action === "create" ? name : dialog.name,
           dialog.version,
           sealed.ciphertext,
           sealed.keyId,
           explanation,
-        );
-      else
-        await fleet.rotateUserPassword(
-          dialog.name,
-          dialog.version,
-          sealed.ciphertext,
-          sealed.keyId,
-          explanation,
-        );
+          signal,
+        ),
+      );
     } else {
       desiredDialog.value = undefined;
-      if (dialog.kind === "disable")
-        await fleet.disableUser(dialog.name, dialog.version, explanation);
-      else if (dialog.kind === "enable")
-        await fleet.enableUser(dialog.name, dialog.version, explanation);
+      if (action === "disable" || action === "enable")
+        await fleet.runUserGroupOperation((node, signal) =>
+          setUserEnabled(
+            action,
+            node.id,
+            dialog.name,
+            dialog.version,
+            explanation,
+            signal,
+          ),
+        );
       else
-        await fleet.applyGroup(
-          name,
-          dialog.version,
-          groupMembers.value
-            .split(",")
-            .map((value) => value.trim())
-            .filter(Boolean)
-            .sort(),
-          explanation,
+        await fleet.runUserGroupOperation((node, signal) =>
+          applyGroup(
+            node.id,
+            name,
+            dialog.version,
+            groupMembers.value
+              .split(",")
+              .map((value) => value.trim())
+              .filter(Boolean)
+              .sort(),
+            explanation,
+            signal,
+          ),
         );
     }
   } catch (error) {

@@ -10,12 +10,11 @@ import { defineStore } from "pinia";
 import { computed, onScopeDispose, ref, shallowRef } from "vue";
 
 import {
-  disconnectSession,
   getOperation,
   operationSummary,
   reloadService,
   removeIpBan,
-  terminateSession,
+  sessionAction,
 } from "../api/operations";
 import {
   getFleetSummary,
@@ -30,13 +29,6 @@ import {
 import { eventStreamPath, listEvents } from "../api/events";
 import { probeAuthentication } from "../api/platform";
 import { upgradeNodeAgent } from "../api/agents";
-import {
-  createUser,
-  disableUser,
-  enableUser,
-  rotateUserPassword,
-  applyGroup,
-} from "../api/users";
 
 import { createReadRequest } from "./read-request";
 import { createNodeOperation } from "@/features/operations/node-operation";
@@ -555,11 +547,11 @@ export const useFleetStore = defineStore("fleet", () => {
     disconnect,
     disconnectSession: (sessionId: string, reason: string) =>
       runSectionOperation(sessionSection, (node, signal) =>
-        disconnectSession(node, sessionId, reason, signal),
+        sessionAction("disconnect", node, sessionId, reason, signal),
       ),
     terminateSession: (sessionId: string, reason: string) =>
       runSectionOperation(sessionSection, (node, signal) =>
-        terminateSession(node, sessionId, reason, signal),
+        sessionAction("terminate", node, sessionId, reason, signal),
       ),
     removeIpBan: (ip: string, reason: string) =>
       runSectionOperation(ipBanSection, (node, signal) =>
@@ -572,59 +564,8 @@ export const useFleetStore = defineStore("fleet", () => {
         (node, signal) => upgradeNodeAgent(node, targetVersion, reason, signal),
         true,
       ),
-    createUser: (
-      name: string,
-      version: number,
-      sealedPassword: string,
-      secretKeyId: string,
-      reason: string,
-    ) =>
-      runSectionOperation(userGroupSection, (node, signal) =>
-        createUser(
-          node.id,
-          name,
-          version,
-          sealedPassword,
-          secretKeyId,
-          reason,
-          signal,
-        ),
-      ),
-    disableUser: (username: string, version: number, reason: string) =>
-      runSectionOperation(userGroupSection, (node, signal) =>
-        disableUser(node.id, username, version, reason, signal),
-      ),
-    enableUser: (username: string, version: number, reason: string) =>
-      runSectionOperation(userGroupSection, (node, signal) =>
-        enableUser(node.id, username, version, reason, signal),
-      ),
-    rotateUserPassword: (
-      username: string,
-      version: number,
-      sealedPassword: string,
-      secretKeyId: string,
-      reason: string,
-    ) =>
-      runSectionOperation(userGroupSection, (node, signal) =>
-        rotateUserPassword(
-          node.id,
-          username,
-          version,
-          sealedPassword,
-          secretKeyId,
-          reason,
-          signal,
-        ),
-      ),
-    applyGroup: (
-      groupName: string,
-      version: number,
-      members: string[],
-      reason: string,
-    ) =>
-      runSectionOperation(userGroupSection, (node, signal) =>
-        applyGroup(node.id, groupName, version, members, reason, signal),
-      ),
+    runUserGroupOperation: (create: Parameters<typeof runOperation>[0]) =>
+      runSectionOperation(userGroupSection, create),
     trackOperation: (operationId: string) =>
       runOperation((_node, signal) => getOperation(operationId, signal)),
     detachOperation,

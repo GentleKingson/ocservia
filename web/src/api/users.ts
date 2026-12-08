@@ -13,16 +13,8 @@ export function getUserPasswordSealingKey(
   );
 }
 
-function passwordEnvelope(ciphertext: string, keyId: string) {
-  return {
-    version: 1,
-    purpose: "user_password",
-    key_id: keyId,
-    ciphertext,
-  } as const;
-}
-
-export function createUser(
+export function setUserPassword(
+  action: "create" | "rotate",
   nodeId: string,
   name: string,
   version: number,
@@ -32,20 +24,34 @@ export function createUser(
   signal?: AbortSignal,
 ) {
   const { header, body } = fencedRequest(version, reason, 86400);
+  const options = {
+    params: { path: { node_id: nodeId, username: name }, header },
+    body: {
+      ...body,
+      sealed_password: {
+        version: 1,
+        purpose: "user_password",
+        key_id: secretKeyId,
+        ciphertext: sealedPassword,
+      } as const,
+    },
+    signal: signal ?? null,
+  };
   return read(
-    client.POST("/nodes/{node_id}/users", {
-      params: { path: { node_id: nodeId }, header },
-      body: {
-        ...body,
-        name,
-        sealed_password: passwordEnvelope(sealedPassword, secretKeyId),
-      },
-      signal: signal ?? null,
-    }),
+    action === "create"
+      ? client.POST("/nodes/{node_id}/users", {
+          ...options,
+          body: { ...options.body, name },
+        })
+      : client.POST(
+          "/nodes/{node_id}/users/{username}:rotate-password",
+          options,
+        ),
   );
 }
 
-export function disableUser(
+export function setUserEnabled(
+  action: "disable" | "enable",
   nodeId: string,
   username: string,
   version: number,
@@ -54,48 +60,9 @@ export function disableUser(
 ) {
   const { header, body } = fencedRequest(version, reason, 86400);
   return read(
-    client.POST("/nodes/{node_id}/users/{username}:disable", {
+    client.POST(`/nodes/{node_id}/users/{username}:${action}`, {
       params: { path: { node_id: nodeId, username }, header },
       body,
-      signal: signal ?? null,
-    }),
-  );
-}
-
-export function enableUser(
-  nodeId: string,
-  username: string,
-  version: number,
-  reason: string,
-  signal?: AbortSignal,
-) {
-  const { header, body } = fencedRequest(version, reason, 86400);
-  return read(
-    client.POST("/nodes/{node_id}/users/{username}:enable", {
-      params: { path: { node_id: nodeId, username }, header },
-      body,
-      signal: signal ?? null,
-    }),
-  );
-}
-
-export function rotateUserPassword(
-  nodeId: string,
-  username: string,
-  version: number,
-  sealedPassword: string,
-  secretKeyId: string,
-  reason: string,
-  signal?: AbortSignal,
-) {
-  const { header, body } = fencedRequest(version, reason, 86400);
-  return read(
-    client.POST("/nodes/{node_id}/users/{username}:rotate-password", {
-      params: { path: { node_id: nodeId, username }, header },
-      body: {
-        ...body,
-        sealed_password: passwordEnvelope(sealedPassword, secretKeyId),
-      },
       signal: signal ?? null,
     }),
   );
