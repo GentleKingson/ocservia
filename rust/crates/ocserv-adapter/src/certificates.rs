@@ -5,6 +5,7 @@ use super::{
     SealedSecretV1, Sha256, StagingFile, StdOpenOptions, SystemTime, Uuid, Write, Zeroizing,
     atomic_replace, effect_now, io, sync_directory, valid_dns_name,
 };
+use crate::effect_store::EffectStore;
 
 impl Adapter {
     /// Generates a private key in the fixed root-owned key directory and returns only CSR bytes
@@ -583,7 +584,7 @@ impl Adapter {
         if !hardened.is_dir() || hardened.file_type().is_symlink() || hardened.mode() & 0o077 != 0 {
             return Err(AdapterError::InvalidResource);
         }
-        let active = self.with_effect_store(true, |store| store.reconcile_artifacts())?;
+        let active = self.with_effect_store(true, EffectStore::reconcile_artifacts)?;
         let mut entries = match tokio::fs::read_dir(&directory).await {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
