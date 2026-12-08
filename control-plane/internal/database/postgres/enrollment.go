@@ -8,6 +8,7 @@ import (
 	"github.com/GentleKingson/ocservia/control-plane/internal/database"
 	enrollmentstore "github.com/GentleKingson/ocservia/control-plane/internal/enrollment/store"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 type EnrollmentStore struct{ store }
@@ -95,7 +96,7 @@ func (s EnrollmentStore) InsertSealingKey(ctx context.Context, id uuid.UUID, key
 }
 
 func (s EnrollmentStore) SealingKeys(ctx context.Context, id uuid.UUID) ([]enrollmentstore.SealingKey, error) {
-	return collectRows(ctx, s.store, `SELECT purpose,version,key_id,public_key_sha256 FROM node_sealing_keys WHERE node_id=$1 ORDER BY purpose`, func(r Rows) (key enrollmentstore.SealingKey, err error) {
+	return collectRows(ctx, s.store, `SELECT purpose,version,key_id,public_key_sha256 FROM node_sealing_keys WHERE node_id=$1 ORDER BY purpose`, func(r pgx.CollectableRow) (key enrollmentstore.SealingKey, err error) {
 		err = r.Scan(&key.Purpose, &key.Version, &key.ID, &key.Digest)
 		return
 	}, id)
@@ -137,7 +138,7 @@ func (s EnrollmentStore) EndpointPermitted(ctx context.Context, endpoint []byte,
 }
 
 func (s EnrollmentStore) TrustSnapshot(ctx context.Context) ([]enrollmentstore.Node, error) {
-	return collectRows(ctx, s.store, `SELECT n.id,k.endpoint_id,CASE WHEN n.status='revoked' OR k.state='revoked' THEN 'revoked' ELSE 'active' END,n.authorization_revision FROM nodes n JOIN node_endpoint_keys k ON k.node_id=n.id WHERE (n.status IN ('active','offline') AND k.state='active') OR k.state='revoked' ORDER BY n.id`, func(r Rows) (n enrollmentstore.Node, err error) {
+	return collectRows(ctx, s.store, `SELECT n.id,k.endpoint_id,CASE WHEN n.status='revoked' OR k.state='revoked' THEN 'revoked' ELSE 'active' END,n.authorization_revision FROM nodes n JOIN node_endpoint_keys k ON k.node_id=n.id WHERE (n.status IN ('active','offline') AND k.state='active') OR k.state='revoked' ORDER BY n.id`, func(r pgx.CollectableRow) (n enrollmentstore.Node, err error) {
 		err = r.Scan(&n.ID, &n.Endpoint, &n.Status, &n.AuthorizationRevision)
 		return
 	})

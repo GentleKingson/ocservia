@@ -10,6 +10,7 @@ import (
 	certificatestore "github.com/GentleKingson/ocservia/control-plane/internal/certificates/store"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -31,7 +32,7 @@ func (s CertificateStore) Maintain(ctx context.Context, at time.Time) error {
 		}
 		alerts, err := collectRows(ctx, s.store, `WITH due AS (
 			SELECT id FROM certificates WHERE `+predicate+` ORDER BY not_after,id LIMIT 100 FOR UPDATE SKIP LOCKED
-		) UPDATE certificates c SET state=$1,updated_at=now()`+versionUpdate+` FROM due WHERE c.id=due.id RETURNING c.id,c.workspace_id,c.node_id`, func(r Rows) (a alert, err error) {
+		) UPDATE certificates c SET state=$1,updated_at=now()`+versionUpdate+` FROM due WHERE c.id=due.id RETURNING c.id,c.workspace_id,c.node_id`, func(r pgx.CollectableRow) (a alert, err error) {
 			err = r.Scan(&a.id, &a.workspace, &a.node)
 			return
 		}, state)
@@ -121,7 +122,7 @@ func (s CertificateStore) GetByOperation(ctx context.Context, id uuid.UUID) (cer
 }
 
 func (s CertificateStore) ListNode(ctx context.Context, id uuid.UUID) ([]certificatestore.Certificate, error) {
-	return collectRows(ctx, s.store, `SELECT `+certificateColumns+` FROM certificates WHERE node_id=$1 ORDER BY created_at DESC,id DESC LIMIT 100`, func(r Rows) (certificatestore.Certificate, error) {
+	return collectRows(ctx, s.store, `SELECT `+certificateColumns+` FROM certificates WHERE node_id=$1 ORDER BY created_at DESC,id DESC LIMIT 100`, func(r pgx.CollectableRow) (certificatestore.Certificate, error) {
 		return scanCertificate(Row{r})
 	}, id)
 }
@@ -228,7 +229,7 @@ func (s CertificateStore) ExpiredRevocations(ctx context.Context) ([]certificate
 }
 
 func (s CertificateStore) collectPendingRevocations(ctx context.Context, query string, args ...any) ([]certificatestore.PendingRevocation, error) {
-	return collectRows(ctx, s.store, query, func(r Rows) (v certificatestore.PendingRevocation, err error) {
+	return collectRows(ctx, s.store, query, func(r pgx.CollectableRow) (v certificatestore.PendingRevocation, err error) {
 		err = r.Scan(&v.OperationID, &v.CommandID, &v.WorkspaceID, &v.NodeID, &v.Envelope)
 		return
 	}, args...)
@@ -354,7 +355,7 @@ func (s ArtifactStore) Abort(ctx context.Context, id, grant uuid.UUID) error {
 }
 
 func (s ArtifactStore) PendingConsumptions(ctx context.Context) ([]certificatestore.PendingConsumption, error) {
-	return collectRows(ctx, s.store, `SELECT id,COALESCE(active_grant_id,'00000000-0000-0000-0000-000000000000'::uuid),consume_grant,consume_sha256,COALESCE(consume_size,0),consume_actor_id,expires_at FROM artifact_operations WHERE state='consuming' ORDER BY updated_at,id LIMIT 20`, func(r Rows) (v certificatestore.PendingConsumption, err error) {
+	return collectRows(ctx, s.store, `SELECT id,COALESCE(active_grant_id,'00000000-0000-0000-0000-000000000000'::uuid),consume_grant,consume_sha256,COALESCE(consume_size,0),consume_actor_id,expires_at FROM artifact_operations WHERE state='consuming' ORDER BY updated_at,id LIMIT 20`, func(r pgx.CollectableRow) (v certificatestore.PendingConsumption, err error) {
 		err = r.Scan(&v.ID, &v.GrantID, &v.Grant, &v.Digest, &v.Size, &v.ActorID, &v.ExpiresAt)
 		return
 	})

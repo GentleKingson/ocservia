@@ -106,14 +106,12 @@ func (w *Worker) dispatchBatch(ctx context.Context) (int, bool, error) {
 	}
 	close(queue)
 	var wg sync.WaitGroup
-	wg.Add(workerCount)
 	for range workerCount {
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for job := range queue {
 				w.dispatchOne(ctx, job)
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	return claimedCount, claimedCount == dispatchBatchLimit, nil

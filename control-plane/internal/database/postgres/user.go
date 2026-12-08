@@ -8,6 +8,7 @@ import (
 	userstore "github.com/GentleKingson/ocservia/control-plane/internal/useroperations/store"
 	userstatestore "github.com/GentleKingson/ocservia/control-plane/internal/userstate/store"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 type UserOperationsStore struct{ store }
@@ -71,7 +72,7 @@ func (s UserOperationsStore) ResetCandidates(ctx context.Context, now, month tim
  AND CASE p.quota_direction WHEN 'rx' THEN COALESCE(usage.rx_bytes,0)::numeric WHEN 'tx' THEN COALESCE(usage.tx_bytes,0)::numeric ELSE COALESCE(usage.rx_bytes,0)::numeric+COALESCE(usage.tx_bytes,0)::numeric END<p.quota_bytes::numeric
  AND ((u.enabled=false AND prior.resulting_user_version=u.version) OR (u.enabled AND EXISTS(SELECT 1 FROM user_policy_enforcements pending WHERE pending.node_id=p.node_id AND pending.username=p.username AND pending.policy_version=p.version AND pending.cause='quota_reset' AND pending.period_start=$1 AND pending.source_user_version IN(u.version,u.version-1) AND pending.operation_id IS NULL)))
  AND NOT EXISTS(SELECT 1 FROM user_policy_enforcements reset WHERE reset.node_id=p.node_id AND reset.username=p.username AND reset.policy_version=p.version AND reset.cause='quota_reset' AND reset.period_start=$1 AND reset.operation_id IS NOT NULL)
- ORDER BY p.node_id,p.username LIMIT $3`, func(r Rows) (userstore.Candidate, error) {
+ ORDER BY p.node_id,p.username LIMIT $3`, func(r pgx.CollectableRow) (userstore.Candidate, error) {
 		v := userstore.Candidate{Cause: "quota_reset", PeriodStart: month}
 		err := r.Scan(&v.NodeID, &v.Username, &v.PolicyVersion, &v.UserVersion, &v.Enabled, &v.EnforcedVersion)
 		return v, err
@@ -87,7 +88,7 @@ func (s UserOperationsStore) EnforcementCandidates(ctx context.Context, now, mon
  WHERE ($4::uuid IS NULL OR (p.node_id=$4 AND p.username=$5)) AND ((p.expires_at IS NOT NULL AND p.expires_at<=$1) OR (p.quota_period<>'none' AND CASE p.quota_direction WHEN 'rx' THEN COALESCE(usage.rx_bytes,0)::numeric WHEN 'tx' THEN COALESCE(usage.tx_bytes,0)::numeric ELSE COALESCE(usage.rx_bytes,0)::numeric+COALESCE(usage.tx_bytes,0)::numeric END>=p.quota_bytes::numeric))
  AND ((u.enabled AND (`+attestationReadyForNode+`)) OR (NOT u.enabled AND EXISTS(SELECT 1 FROM user_policy_enforcements pending WHERE pending.node_id=p.node_id AND pending.username=p.username AND pending.policy_version=p.version AND pending.cause=CASE WHEN p.expires_at IS NOT NULL AND p.expires_at<=$1 THEN 'expiry' ELSE 'quota' END AND pending.period_start=CASE WHEN p.quota_period='monthly' THEN $2::timestamptz ELSE '1970-01-01T00:00:00Z'::timestamptz END AND pending.source_user_version IN(u.version,u.version-1) AND pending.operation_id IS NULL)))
  AND NOT EXISTS(SELECT 1 FROM user_policy_enforcements e WHERE e.node_id=p.node_id AND e.username=p.username AND e.policy_version=p.version AND e.cause=CASE WHEN p.expires_at IS NOT NULL AND p.expires_at<=$1 THEN 'expiry' ELSE 'quota' END AND e.period_start=CASE WHEN p.quota_period='monthly' THEN $2::timestamptz ELSE '1970-01-01T00:00:00Z'::timestamptz END AND e.operation_id IS NOT NULL)
- ORDER BY p.node_id,p.username LIMIT $3`, func(r Rows) (v userstore.Candidate, err error) {
+ ORDER BY p.node_id,p.username LIMIT $3`, func(r pgx.CollectableRow) (v userstore.Candidate, err error) {
 		err = r.Scan(&v.NodeID, &v.Username, &v.PolicyVersion, &v.UserVersion, &v.Cause, &v.PeriodStart, &v.Enabled)
 		return
 	}, now, month, limit, node, name)
@@ -198,7 +199,7 @@ func (s UserStateStore) List(ctx context.Context, node uuid.UUID) ([]userstatest
  LEFT JOIN desired_groups dg ON r.kind='group' AND dg.node_id=r.node_id AND dg.group_name=r.name
  LEFT JOIN observed_groups og ON r.kind='group' AND og.node_id=r.node_id AND og.group_name=r.name
  LEFT JOIN commands c ON c.id=(SELECT latest.id FROM commands latest JOIN operations operation ON operation.id=latest.operation_id WHERE latest.node_id=r.node_id AND latest.resource_type=r.kind AND latest.resource_key=r.name ORDER BY latest.created_at DESC,latest.id DESC LIMIT 1)
- LEFT JOIN operations op ON op.id=c.operation_id ORDER BY r.kind,r.name`, func(r Rows) (v userstatestore.Resource, err error) {
+ LEFT JOIN operations op ON op.id=c.operation_id ORDER BY r.kind,r.name`, func(r pgx.CollectableRow) (v userstatestore.Resource, err error) {
 		err = r.Scan(&v.Kind, &v.Name, &v.NodeStatus, &v.DesiredEnabled, &v.ObservedEnabled, &v.DesiredMembers, &v.ObservedMembers, &v.DesiredVersion, &v.DesiredRevision, &v.ObservedRevision, &v.OperationID, &v.OperationState, &v.CommandState, &v.PayloadType, &v.ObservedAt)
 		return
 	}, node)

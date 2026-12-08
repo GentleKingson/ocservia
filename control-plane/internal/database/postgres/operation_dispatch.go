@@ -8,6 +8,7 @@ import (
 	"github.com/GentleKingson/ocservia/control-plane/internal/database"
 	operationstore "github.com/GentleKingson/ocservia/control-plane/internal/operations/store"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 func (s OperationStore) DispatchCandidates(ctx context.Context, limit, available int, at time.Time) ([]operationstore.Dispatch, error) {
@@ -34,7 +35,7 @@ func (s OperationStore) DispatchCandidates(ctx context.Context, limit, available
 	SELECT outbox.id,command.id,command.operation_id,command.node_id,outbox.payload,command.traceparent
 	FROM selected JOIN outbox_events AS outbox ON outbox.id=selected.outbox_id JOIN commands AS command ON command.id=selected.command_id
 	ORDER BY CASE WHEN selected.state='unknown' THEN 0 ELSE 1 END,selected.available_at,selected.outbox_id
-	FOR UPDATE OF outbox SKIP LOCKED`, func(r Rows) (d operationstore.Dispatch, err error) {
+	FOR UPDATE OF outbox SKIP LOCKED`, func(r pgx.CollectableRow) (d operationstore.Dispatch, err error) {
 		err = r.Scan(&d.OutboxID, &d.CommandID, &d.OperationID, &d.NodeID, &d.Envelope, &d.Traceparent)
 		return
 	}, limit, available, at, operationstore.ReconciliationAttemptLimit)
@@ -229,7 +230,7 @@ func (s OperationStore) StaleReconciliations(ctx context.Context, maxAttempts in
 		AND o.attempts<LEAST($1,COALESCE(o.receipt_recovery_attempt_limit,$1)) AND a.state='sent' AND a.finished_at<=clock_timestamp()-$2::interval AND c.expires_at>clock_timestamp()
 		AND NOT EXISTS(SELECT 1 FROM agent_command_results r WHERE r.command_id=c.id AND r.created_at>=a.started_at)
 		AND NOT EXISTS(SELECT 1 FROM node_command_leases l WHERE l.command_id=c.id)
-		ORDER BY a.finished_at,c.id LIMIT $3 FOR UPDATE OF o SKIP LOCKED`, func(r Rows) (v operationstore.RecoveryCommand, err error) {
+		ORDER BY a.finished_at,c.id LIMIT $3 FOR UPDATE OF o SKIP LOCKED`, func(r pgx.CollectableRow) (v operationstore.RecoveryCommand, err error) {
 		err = r.Scan(&v.CommandID, &v.OperationID, &v.NodeID, &v.Envelope, &v.OutboxID)
 		return
 	}, maxAttempts, timeout.String(), limit)

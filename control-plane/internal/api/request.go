@@ -17,6 +17,7 @@ import (
 	"github.com/GentleKingson/ocservia/control-plane/internal/auth"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database"
 	"github.com/GentleKingson/ocservia/control-plane/internal/operations"
+	tracecontext "github.com/GentleKingson/ocservia/control-plane/internal/platform/telemetry"
 	"github.com/google/uuid"
 	"go.opentelemetry.io/otel/trace"
 )
@@ -36,8 +37,8 @@ func parseOptionalUUIDv7(value string) (uuid.UUID, bool) {
 	if value == "" {
 		return uuid.Nil, true
 	}
-	id, err := uuid.Parse(value)
-	return id, err == nil && id.Version() == 7
+	id, err := parseUUIDv7(value)
+	return id, err == nil
 }
 
 func requirePathUUIDv7(w http.ResponseWriter, r *http.Request, param, suffix string) (uuid.UUID, bool) {
@@ -227,30 +228,15 @@ func requestID(r *http.Request) string {
 
 func randomID() string {
 	var data [16]byte
-	if _, err := rand.Read(data[:]); err != nil {
-		return "unavailable"
-	}
+	rand.Read(data[:])
 	return hex.EncodeToString(data[:])
 }
 
 func requestTraceparent(r *http.Request) string {
 	span := trace.SpanContextFromContext(r.Context())
-	if span.IsValid() {
-		flags := "00"
-		if span.IsSampled() {
-			flags = "01"
-		}
-		return fmt.Sprintf("00-%s-%s-%s", span.TraceID(), span.SpanID(), flags)
+	if !span.IsValid() {
+		return tracecontext.NewTraceparent()
 	}
-	traceID := correlationHex(32)
-	spanID := correlationHex(16)
-	return "00-" + traceID + "-" + spanID + "-01"
-}
-
-func correlationHex(length int) string {
-	id, err := uuid.NewV7()
-	if err != nil {
-		return strings.Repeat("1", length)
-	}
-	return strings.ReplaceAll(id.String(), "-", "")[:length]
+	// Only the sampled bit has historically been forwarded to commands.
+	return tracecontext.Traceparent(span.WithTraceFlags(span.TraceFlags() & trace.FlagsSampled))
 }

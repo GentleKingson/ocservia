@@ -13,6 +13,7 @@ import (
 	telemetrystore "github.com/GentleKingson/ocservia/control-plane/internal/telemetry/store"
 	userstore "github.com/GentleKingson/ocservia/control-plane/internal/useroperations/store"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
@@ -54,7 +55,7 @@ func (s TelemetryStore) Nodes(ctx context.Context, workspace uuid.UUID, q teleme
 	default:
 		query += ` AND n.id>$9 ORDER BY n.id LIMIT $10`
 	}
-	return collectRows(ctx, s.tx.store, query, func(r Rows) (telemetrystore.Node, error) {
+	return collectRows(ctx, s.tx.store, query, func(r pgx.CollectableRow) (telemetrystore.Node, error) {
 		return scanTelemetryNode(Row{r})
 	}, args...)
 }
@@ -91,7 +92,7 @@ func (s TelemetryStore) Sessions(ctx context.Context, id uuid.UUID, q telemetrys
 	} else {
 		query += ` AND session_id>$2 ORDER BY session_id LIMIT $3`
 	}
-	return collectRows(ctx, s.tx.store, query, func(r Rows) (v telemetrystore.ReadSession, err error) {
+	return collectRows(ctx, s.tx.store, query, func(r pgx.CollectableRow) (v telemetrystore.ReadSession, err error) {
 		err = r.Scan(&v.ID, &v.Username, &v.ClientIP, &v.VPNIP, &v.ObservedAt, &v.ConnectedAt, &v.StartEstimated, &v.BytesIn, &v.BytesOut, &v.BytesInMissing, &v.BytesOutMissing)
 		return
 	}, args...)
@@ -99,7 +100,7 @@ func (s TelemetryStore) Sessions(ctx context.Context, id uuid.UUID, q telemetrys
 
 func (s TelemetryStore) IPBans(ctx context.Context, id uuid.UUID, after, search string, limit int) ([]telemetrystore.IPBan, error) {
 	return collectRows(ctx, s.tx.store, `SELECT host(ip),seconds_remaining FROM node_ip_bans WHERE node_id=$1
-	AND ($2='' OR ip>NULLIF($2,'')::inet) AND ($3='' OR strpos(host(ip),lower($3))>0) ORDER BY ip LIMIT $4`, func(r Rows) (v telemetrystore.IPBan, err error) {
+	AND ($2='' OR ip>NULLIF($2,'')::inet) AND ($3='' OR strpos(host(ip),lower($3))>0) ORDER BY ip LIMIT $4`, func(r pgx.CollectableRow) (v telemetrystore.IPBan, err error) {
 		err = r.Scan(&v.IP, &v.SecondsRemaining)
 		return
 	}, id, after, search, limit)
@@ -334,7 +335,7 @@ func (s TelemetryStore) History(ctx context.Context, nodeID uuid.UUID, metric, r
 	default:
 		return nil, database.ErrConstraint
 	}
-	points, err := collectRows(ctx, s.tx.store, query, func(r Rows) (p telemetrystore.Point, err error) {
+	points, err := collectRows(ctx, s.tx.store, query, func(r pgx.CollectableRow) (p telemetrystore.Point, err error) {
 		err = r.Scan(&p.At, &p.Metric, &p.Count, &p.Minimum, &p.Maximum, &p.Average)
 		return
 	}, nodeID, metric, since, until)

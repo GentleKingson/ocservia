@@ -9,6 +9,7 @@ import (
 	"github.com/GentleKingson/ocservia/control-plane/internal/database"
 	operationstore "github.com/GentleKingson/ocservia/control-plane/internal/operations/store"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 type OperationStore struct{ store }
@@ -123,7 +124,7 @@ func (s OperationStore) ListInWorkspace(ctx context.Context, workspace, after uu
 		query += ` AND o.` + activeOperation
 	}
 	query += ` ORDER BY o.id DESC LIMIT $1`
-	return collectRows(ctx, s.store, query, func(r Rows) (operationstore.Operation, error) {
+	return collectRows(ctx, s.store, query, func(r pgx.CollectableRow) (operationstore.Operation, error) {
 		return scanOperation(r, nil)
 	}, args...)
 }

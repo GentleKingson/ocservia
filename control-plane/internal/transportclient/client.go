@@ -3,12 +3,11 @@ package transportclient
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
-	"math/big"
+	"math/rand/v2"
 	"net"
 	"path/filepath"
 	"sync"
@@ -577,9 +576,5 @@ func fullJitter(attempt uint, base, maximum time.Duration) time.Duration {
 	if ceiling > maximum || ceiling < base {
 		ceiling = maximum
 	}
-	value, err := rand.Int(rand.Reader, big.NewInt(int64(ceiling)+1))
-	if err != nil {
-		return ceiling
-	}
-	return time.Duration(value.Int64())
+	return time.Duration(rand.Uint64N(uint64(ceiling) + 1))
 }

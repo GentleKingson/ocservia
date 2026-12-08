@@ -6,6 +6,7 @@ import (
 	"github.com/GentleKingson/ocservia/control-plane/internal/database"
 	operationstore "github.com/GentleKingson/ocservia/control-plane/internal/operations/store"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 func (s OperationStore) LockRolloutClaim(ctx context.Context, rollout, workspace, node uuid.UUID) (v operationstore.RolloutClaim, err error) {
@@ -52,7 +53,7 @@ func (s OperationStore) PendingUpgrades(ctx context.Context, limit int) ([]opera
 		op.state,n.status,COALESCE(snap.agent_version,''),snap.observed_at,snap.last_heartbeat_at,COALESCE(r.state,''),COALESCE(r.detail,'')
 		FROM agent_upgrade_operations u JOIN operations op ON op.id=u.operation_id JOIN nodes n ON n.id=u.node_id
 		LEFT JOIN node_observed_snapshots snap ON snap.node_id=u.node_id LEFT JOIN node_agent_upgrade_results r ON r.operation_id=u.operation_id
-		WHERE u.completed_at IS NULL AND u.state IN ('queued','accepted','running','unknown') LIMIT $1`, func(r Rows) (v operationstore.ScheduledUpgrade, err error) {
+		WHERE u.completed_at IS NULL AND u.state IN ('queued','accepted','running','unknown') LIMIT $1`, func(r pgx.CollectableRow) (v operationstore.ScheduledUpgrade, err error) {
 		err = r.Scan(&v.OperationID, &v.WorkspaceID, &v.NodeID, &v.CommandID, &v.TargetVersion, &v.FromVersion, &v.State, &v.ScheduledAt, &v.CreatedAt, &v.OperationState, &v.NodeStatus, &v.ObservedVersion, &v.ObservedAt, &v.LastHeartbeatAt, &v.DurableState, &v.DurableDetail)
 		return
 	}, limit)

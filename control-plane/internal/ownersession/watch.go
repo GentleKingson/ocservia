@@ -119,10 +119,8 @@ func readSessionInventory(ctx context.Context, snapshots []sessionTermSnapshot, 
 	workerCount := min(gapReconciliationConcurrency, len(snapshots))
 	jobs := make(chan int)
 	var workers sync.WaitGroup
-	workers.Add(workerCount)
 	for range workerCount {
-		go func() {
-			defer workers.Done()
+		workers.Go(func() {
 			for index := range jobs {
 				results[index].snapshot = snapshots[index]
 				if snapshots[index].closing { // Retry the exact release already in progress.
@@ -135,7 +133,7 @@ func readSessionInventory(ctx context.Context, snapshots []sessionTermSnapshot, 
 				nodeID := snapshots[index].nodeID
 				results[index].connection, results[index].err = readConnection(ctx, nodeID[:])
 			}
-		}()
+		})
 	}
 	for index := range snapshots {
 		jobs <- index

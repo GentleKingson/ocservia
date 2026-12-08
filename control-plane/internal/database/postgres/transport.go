@@ -6,6 +6,7 @@ import (
 
 	transportstore "github.com/GentleKingson/ocservia/control-plane/internal/transportevents/store"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 type TransportEventStore struct{ store }
@@ -15,7 +16,7 @@ func (t *Tx) TransportEventStore() TransportEventStore { return TransportEventSt
 const platformEventRows = `SELECT e.event_id::text,e.node_id::text,e.event_type,e.traceparent,e.occurred_at,e.ingest_sequence
  FROM transport_events e JOIN nodes n ON n.id=e.node_id WHERE n.workspace_id=$1`
 
-func scanPlatformEvent(r Rows) (v transportstore.Event, err error) {
+func scanPlatformEvent(r pgx.CollectableRow) (v transportstore.Event, err error) {
 	err = r.Scan(&v.ID, &v.NodeID, &v.Type, &v.Traceparent, &v.OccurredAt, &v.Sequence)
 	return
 }

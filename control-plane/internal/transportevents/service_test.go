@@ -109,15 +109,21 @@ func TestOperationJSONOmitsAbsentIdentifiers(t *testing.T) {
 }
 
 func TestValidTraceparent(t *testing.T) {
-	valid := "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"
-	if tracecontext.TraceID(valid) == "" {
-		t.Fatal("validTraceparent rejected a valid value")
+	const traceID = "0123456789abcdef0123456789abcdef"
+	const parent = traceID + "-0123456789abcdef-"
+	for _, flags := range []string{"00", "01", "02", "03", "ff"} {
+		if got := tracecontext.TraceID("00-" + parent + flags); got != traceID {
+			t.Fatalf("traceparent flags %s: trace ID = %q, want %q", flags, got, traceID)
+		}
 	}
 	for _, value := range []string{
 		"", "00-0123-0123-01",
+		"01-" + parent + "01",
+		"00-" + parent + "FF",
 		"00-00000000000000000000000000000000-0123456789abcdef-01",
 		"00-0123456789abcdef0123456789abcdef-0000000000000000-01",
-		"00-0123456789abcdef0123456789abcdef-0123456789abcdef-zz",
+		"00-" + parent + "zz",
+		"00-" + traceID + "-0123456789ABCDEF-01",
 		"00-0123456789ABCDEF0123456789abcdef-0123456789abcdef-01",
 	} {
 		if tracecontext.TraceID(value) != "" {

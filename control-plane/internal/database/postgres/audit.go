@@ -9,6 +9,7 @@ import (
 	"github.com/GentleKingson/ocservia/control-plane/internal/audit/auditstore"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 type AuditStore struct{ store }
@@ -57,7 +58,7 @@ func (s AuditStore) Append(ctx context.Context, v auditstore.EventRow) error {
 
 const auditEventColumns = `id,occurred_at,actor_type,actor_id,action,resource_type,resource_id,request_id,COALESCE(trace_id,''),result,COALESCE(reason,''),source_session_id,node_id,command_id,before_summary,after_summary,COALESCE(error_type,''),previous_event_hash,event_hash,auth_version,event_key_id,event_mac,details_compacted_at,compaction_key_id,compaction_mac`
 
-func scanAuditEventRow(r Rows, workspace uuid.UUID, includeWorkspace bool) (v auditstore.EventRow, err error) {
+func scanAuditEventRow(r pgx.CollectableRow, workspace uuid.UUID, includeWorkspace bool) (v auditstore.EventRow, err error) {
 	v.WorkspaceID = workspace
 	var resourceID *uuid.UUID
 	fields := []any{
@@ -135,7 +136,7 @@ func (s AuditStore) VpnAuditRecords(ctx context.Context, q auditstore.VpnAuditFi
 		query += " AND h.destination_ip=$" + strconv.Itoa(len(args)) + "::inet"
 	}
 	query += " ORDER BY h." + at + " DESC,h.node_id DESC,h." + key + " DESC LIMIT $6"
-	return collectRows(ctx, s.store, query, func(r Rows) (v auditstore.VpnAuditRecord, err error) {
+	return collectRows(ctx, s.store, query, func(r pgx.CollectableRow) (v auditstore.VpnAuditRecord, err error) {
 		err = r.Scan(&v.NodeID, &v.SessionID, &v.Username, &v.ClientIP, &v.VPNIP, &v.ConnectedAt, &v.BytesIn, &v.BytesOut, &v.LastSeenAt, &v.AbsentAt, &v.EventType, &v.EventID, &v.DestinationIP, &v.DestinationPort, &v.Protocol, &v.FlowStartedAt, &v.StartEstimated)
 		return
 	}, args...)
@@ -148,7 +149,7 @@ func (s AuditStore) RecentEvents(ctx context.Context, workspace, cursor uuid.UUI
 		query += ` AND (occurred_at,id)<(SELECT occurred_at,id FROM audit_events WHERE workspace_id=$1 AND id=$5)`
 		args = append(args, cursor)
 	}
-	return collectRows(ctx, s.store, query+` ORDER BY occurred_at DESC,id DESC LIMIT $2`, func(r Rows) (v auditstore.RecentEvent, err error) {
+	return collectRows(ctx, s.store, query+` ORDER BY occurred_at DESC,id DESC LIMIT $2`, func(r pgx.CollectableRow) (v auditstore.RecentEvent, err error) {
 		var previous, hash []byte
 		if err = r.Scan(&v.ID, &v.OccurredAt, &v.ActorType, &v.ActorID, &v.Action, &v.ResourceType, &v.ResourceID, &v.NodeID, &v.RequestID, &v.TraceID, &v.CommandID, &v.Result, &v.Reason, &v.ErrorType, &previous, &hash); err != nil {
 			return auditstore.RecentEvent{}, err
@@ -175,7 +176,7 @@ func (s AuditStore) Workspaces(ctx context.Context) ([]uuid.UUID, error) {
 }
 
 func (s AuditStore) ExpiredDetails(ctx context.Context, cutoff time.Time) ([]auditstore.EventRow, error) {
-	return collectRows(ctx, s.store, `SELECT workspace_id,`+auditEventColumns+` FROM audit_events WHERE details_compacted_at IS NULL AND auth_version=1 AND occurred_at<$1 ORDER BY occurred_at,id LIMIT 32 FOR UPDATE SKIP LOCKED`, func(r Rows) (auditstore.EventRow, error) {
+	return collectRows(ctx, s.store, `SELECT workspace_id,`+auditEventColumns+` FROM audit_events WHERE details_compacted_at IS NULL AND auth_version=1 AND occurred_at<$1 ORDER BY occurred_at,id LIMIT 32 FOR UPDATE SKIP LOCKED`, func(r pgx.CollectableRow) (auditstore.EventRow, error) {
 		return scanAuditEventRow(r, uuid.Nil, true)
 	}, cutoff)
 }

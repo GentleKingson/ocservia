@@ -103,28 +103,17 @@ func walkRows(ctx context.Context, s store, query string, visit func(Rows) error
 	return r.Err()
 }
 
-func collectRows[T any](ctx context.Context, s store, query string, scan func(Rows) (T, error), args ...any) ([]T, error) {
-	out := make([]T, 0)
-	err := walkRows(ctx, s, query, func(r Rows) error {
-		v, err := scan(r)
-		if err != nil {
-			return err
-		}
-		out = append(out, v)
-		return nil
-	}, args...)
+func collectRows[T any](ctx context.Context, s store, query string, scan pgx.RowToFunc[T], args ...any) ([]T, error) {
+	rows, err := s.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
-	return out, nil
+	// Keep the classified Scan and Err methods at the same boundary as walkRows.
+	return pgx.CollectRows(rows, scan)
 }
 
 func collectColumn[T any](ctx context.Context, s store, query string, args ...any) ([]T, error) {
-	return collectRows(ctx, s, query, func(r Rows) (T, error) {
-		var v T
-		err := r.Scan(&v)
-		return v, err
-	}, args...)
+	return collectRows(ctx, s, query, pgx.RowTo[T], args...)
 }
 
 func wallTime(ctx context.Context, s store) (at time.Time, err error) {
