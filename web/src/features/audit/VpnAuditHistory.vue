@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useDebounceFn } from "@vueuse/core";
 import {
   onBeforeUnmount,
   onMounted,
@@ -102,22 +103,21 @@ const nodeOptions = computed(() =>
 watch(nodeId, (id) => {
   selectedNode.value = nodeOptions.value.find((n) => n.id === id);
 });
-let nodeSearchTimer: ReturnType<typeof setTimeout> | undefined;
+const searchNodes = useDebounceFn(() => nodeList.load(), 300);
 watch(nodeSearch, () => {
-  clearTimeout(nodeSearchTimer);
   nodeList.reset();
-  nodeSearchTimer = setTimeout(() => void loadNodes(), 300);
+  void searchNodes();
 });
 onMounted(() => void loadNodes());
 onBeforeUnmount(() => {
   results.cancel();
   exportReads.cancel();
   nodeList.cancel();
-  clearTimeout(nodeSearchTimer);
+  searchNodes.cancel();
 });
 
 function loadNodes() {
-  clearTimeout(nodeSearchTimer);
+  searchNodes.cancel();
   return nodeList.load(!!nodesNext.value);
 }
 

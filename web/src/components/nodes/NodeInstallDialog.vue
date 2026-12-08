@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ResponseError } from "@/api/transport";
-import { defaultWindow, useEventListener } from "@vueuse/core";
+import { defaultWindow, useEventListener, useTimeoutFn } from "@vueuse/core";
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { createNodeBootstrapToken } from "../../api/enrollment";
 import { getWorkspace, workspace } from "../../api/workspace";
@@ -29,14 +29,22 @@ const expires = ref("");
 const error = ref("");
 const attempted = ref(false);
 const pending = ref(false);
-let expiryTimer: ReturnType<typeof setTimeout> | undefined;
+let expiryDelay = 0;
+const expiryTimer = useTimeoutFn(
+  () => {
+    token.value = "";
+    error.value = "installExpired";
+  },
+  () => expiryDelay,
+  { immediate: false },
+);
 const controller = new AbortController();
 const isActive = () => !controller.signal.aborted;
 const command = computed(() => installCommand(config.value.release));
 
 function clear(): void {
   controller.abort();
-  clearTimeout(expiryTimer);
+  expiryTimer.stop();
   token.value = "";
   expires.value = "";
 }
@@ -90,11 +98,8 @@ async function issue(): Promise<void> {
     token.value = result.token;
     expires.value = result.expires_at;
     const remaining = expiry - Date.now();
-    const delay = remaining > 0 ? Math.min(remaining, 900_000) : 900_000;
-    expiryTimer = setTimeout(() => {
-      token.value = "";
-      error.value = "installExpired";
-    }, delay);
+    expiryDelay = remaining > 0 ? Math.min(remaining, 900_000) : 900_000;
+    expiryTimer.start();
   } catch (cause) {
     if (!isActive()) return;
     error.value =

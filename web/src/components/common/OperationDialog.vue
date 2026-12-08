@@ -1,7 +1,7 @@
 <script setup lang="ts">
+import { DialogRoot } from "reka-ui";
 import { Button } from "@/components/ui/button";
 import {
-  Dialog,
   DialogContent,
   DialogDescription,
   DialogFooter,
@@ -26,7 +26,7 @@ function changeOpen(open: boolean): void {
 </script>
 
 <template>
-  <Dialog :open="true" @update:open="changeOpen">
+  <DialogRoot :open="true" data-slot="dialog" @update:open="changeOpen">
     <DialogContent
       :close-label="$t('closeDialog')"
       :class="wide ? 'sm:max-w-2xl' : undefined"
@@ -55,5 +55,5 @@ function changeOpen(open: boolean): void {
         </DialogFooter>
       </form>
     </DialogContent>
-  </Dialog>
+  </DialogRoot>
 </template>

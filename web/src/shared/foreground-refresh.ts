@@ -17,6 +17,7 @@ export function createForegroundRefresh(
   let eventScheduled = false;
   let dueAt = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let listeners: AbortController | undefined;
 
   const pollInterval = () =>
     typeof interval === "number" ? interval : interval();
@@ -78,21 +79,18 @@ export function createForegroundRefresh(
     else pause();
   }
 
-  function listen(remove: boolean): void {
-    if (typeof window === "undefined") return;
-    if (remove) window.removeEventListener("pageshow", update);
-    else window.addEventListener("pageshow", update);
-    if (typeof document !== "undefined") {
-      if (remove) document.removeEventListener("visibilitychange", update);
-      else document.addEventListener("visibilitychange", update);
-    }
-  }
-
   function start(immediate = true): void {
     if (started) return;
     started = true;
     active = isPageActive();
-    listen(false);
+    // The caller may start from outside the owner's Vue scope.
+    if (typeof window !== "undefined") {
+      listeners = new AbortController();
+      const { signal } = listeners;
+      window.addEventListener("pageshow", update, { signal });
+      if (typeof document !== "undefined")
+        document.addEventListener("visibilitychange", update, { signal });
+    }
     if (immediate) void run();
     else schedule();
   }
@@ -104,7 +102,8 @@ export function createForegroundRefresh(
     eventScheduled = false;
     clearTimeout(timer);
     timer = undefined;
-    listen(true);
+    listeners?.abort();
+    listeners = undefined;
     pause();
   }
 
