@@ -239,7 +239,8 @@ install_ruff() {
 }
 
 install_actionlint() {
-  local artifact="actionlint_$(version actionlint)_${go_platform/-/_}.tar.gz"
+  local artifact
+  artifact="actionlint_$(version actionlint)_${go_platform/-/_}.tar.gz"
   install_tar_binary contains "$(version actionlint)" "${TOOLS}/bin/actionlint" --version \
     "https://github.com/rhysd/actionlint/releases/download/v$(version actionlint)/${artifact}" \
     "${artifact}" actionlint
