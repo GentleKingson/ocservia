@@ -12,7 +12,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/GentleKingson/ocservia/control-plane/internal/connectionowner"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 )
 
@@ -20,7 +19,10 @@ const gapReconciliationConcurrency = 32
 
 var (
 	// ErrNotOwner reports that the local session term was superseded or closed.
-	ErrNotOwner = errors.New("ownersession: session superseded or closed")
+	ErrNotOwner = errors.New("connectionowner: session superseded or closed")
+
+	// ErrNoOwnerRow reports that the node has never opened a session.
+	ErrNoOwnerRow = errors.New("connectionowner: node has no session row")
 
 	errConnectionPublicationPending = errors.New("ownersession: connection publication is still pending after transport event gap")
 )
@@ -32,7 +34,7 @@ type Session struct {
 }
 
 type nodeSession struct {
-	term       *connectionowner.Term
+	Session
 	endpointID [32]byte
 	openedAt   time.Time
 }
@@ -99,22 +101,19 @@ func (m *Manager) lockNode(nodeID [16]byte) func() {
 func (m *Manager) OpenSession(ctx context.Context, nodeID, connectionID [16]byte, endpointID [32]byte) (Session, error) {
 	unlock := m.lockNode(nodeID)
 	defer unlock()
-	term, err := connectionowner.Acquire(ctx, m.backend, nodeID, connectionID)
+	epoch, err := m.acquire(ctx, nodeID, connectionID)
 	if err != nil {
 		return Session{}, fmt.Errorf("ownersession: acquire session epoch: %w", err)
 	}
 	session := &nodeSession{
-		term:       term,
+		Session:    Session{ConnectionID: connectionID, SessionEpoch: uint64(epoch)},
 		endpointID: endpointID,
 		openedAt:   m.now(),
 	}
 	m.mu.Lock()
 	m.sessions[nodeID] = session
 	m.mu.Unlock()
-	return Session{
-		ConnectionID: connectionID,
-		SessionEpoch: uint64(term.Epoch()),
-	}, nil
+	return session.Session, nil
 }
 
 // CloseSession ends the session of exactly one (connectionID, epoch) term.
@@ -127,7 +126,7 @@ func (m *Manager) CloseSession(ctx context.Context, nodeID [16]byte, connectionI
 	m.mu.Lock()
 	session, ok := m.sessions[nodeID]
 	if ok {
-		if session.term.ConnectionID() != connectionID || uint64(session.term.Epoch()) != epoch {
+		if session.ConnectionID != connectionID || session.SessionEpoch != epoch {
 			m.mu.Unlock()
 			return nil
 		}
@@ -135,9 +134,9 @@ func (m *Manager) CloseSession(ctx context.Context, nodeID [16]byte, connectionI
 	}
 	m.mu.Unlock()
 	// Controller restarts clear m.sessions while pre-restart transportd
-	// sessions remain active in PostgreSQL; ReleaseTerm atomically
+	// sessions remain active in PostgreSQL; release atomically
 	// deactivates only the exact matching (nodeID, connectionID, epoch).
-	if err := connectionowner.ReleaseTerm(ctx, m.backend, nodeID, connectionID, int64(epoch)); err != nil && !errors.Is(err, connectionowner.ErrNotOwner) {
+	if err := m.release(ctx, nodeID, connectionID, int64(epoch)); err != nil && !errors.Is(err, ErrNotOwner) {
 		return fmt.Errorf("ownersession: release node session: %w", err)
 	}
 	return nil
@@ -153,7 +152,7 @@ func (m *Manager) OwnsTerm(nodeID, connectionID [16]byte, epoch uint64) bool {
 	m.mu.Lock()
 	session, ok := m.sessions[nodeID]
 	m.mu.Unlock()
-	return ok && session.term.ConnectionID() == connectionID && uint64(session.term.Epoch()) == epoch
+	return ok && session.ConnectionID == connectionID && session.SessionEpoch == epoch
 }
 
 func fixed16(value []byte) ([16]byte, error) {

@@ -126,11 +126,6 @@ func (s CommandResultStore) UpgradeOutcome(ctx context.Context, operation uuid.U
 	return err
 }
 
-func (s CommandResultStore) AppendEvent(ctx context.Context, id, operation uuid.UUID, state string, at time.Time) error {
-	_, err := s.Exec(ctx, `INSERT INTO operation_events(id,operation_id,state,occurred_at)VALUES($1,$2,$3,$4)`, id, operation, state, at)
-	return err
-}
-
 func (s CommandResultStore) ScheduleRecovery(ctx context.Context, command uuid.UUID, payload []byte, expires, at time.Time, receiptFailed bool) error {
 	const receiptRecoveryAttemptLimit = 3
 	var attempts, limit int

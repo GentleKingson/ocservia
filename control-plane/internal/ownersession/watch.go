@@ -152,12 +152,12 @@ func sessionInventoryMatches(snapshot sessionTermSnapshot, connection *transport
 func (m *Manager) snapshotSessionTerms() []sessionTermSnapshot {
 	m.mu.Lock()
 	terms := make([]sessionTermSnapshot, 0, len(m.sessions))
-	for _, session := range m.sessions {
+	for nodeID, session := range m.sessions {
 		terms = append(terms, sessionTermSnapshot{
-			nodeID:       session.term.NodeID(),
+			nodeID:       nodeID,
 			endpointID:   session.endpointID,
-			connectionID: session.term.ConnectionID(),
-			sessionEpoch: session.term.Epoch(),
+			connectionID: session.ConnectionID,
+			sessionEpoch: int64(session.SessionEpoch),
 			openedAt:     session.openedAt,
 		})
 	}

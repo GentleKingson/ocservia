@@ -10,10 +10,10 @@ import (
 	"time"
 
 	transportv1 "github.com/GentleKingson/ocservia/control-plane/gen/proto/ocserv/platform/transport/v1"
-	"github.com/GentleKingson/ocservia/control-plane/internal/connectionowner"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	"github.com/GentleKingson/ocservia/control-plane/internal/operations"
+	"github.com/GentleKingson/ocservia/control-plane/internal/ownersession"
 	tracecontext "github.com/GentleKingson/ocservia/control-plane/internal/platform/telemetry"
 	"github.com/GentleKingson/ocservia/control-plane/internal/telemetry"
 	transportstore "github.com/GentleKingson/ocservia/control-plane/internal/transportevents/store"
@@ -82,7 +82,7 @@ func (s *Service) Ingest(ctx context.Context, event *transportv1.TransportEvent)
 						NodeID: nodeID, ConnectionID: connectionID, SessionEpoch: event.GetSessionEpoch(),
 						ObservedAt: observedAt, Limit: operations.DefaultReconnectRecoveryLimit,
 					})
-					if recoveryErr != nil && !errors.Is(recoveryErr, connectionowner.ErrNotOwner) {
+					if recoveryErr != nil && !errors.Is(recoveryErr, ownersession.ErrNotOwner) {
 						return fmt.Errorf("recover commands after authoritative reconnect: %w", recoveryErr)
 					}
 					span.SetAttributes(attribute.Int("command.recovery.scheduled", recovered))

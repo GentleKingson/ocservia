@@ -27,6 +27,27 @@ type controlledCommandRequest struct {
 	Reason          string `json:"reason"`
 }
 
+// readNodeCommandRequest preserves node ID, idempotency key, then body error
+// precedence. Operation-specific revision, TTL and payload checks stay local.
+func readNodeCommandRequest[T any](w http.ResponseWriter, r *http.Request, description string) (uuid.UUID, string, *T) {
+	nodeID, ok := requirePathUUIDv7(w, r, "node_id", "")
+	if !ok {
+		return uuid.Nil, "", nil
+	}
+	key, ok := requireIdempotencyKey(w, r)
+	if !ok {
+		return uuid.Nil, "", nil
+	}
+	var body *T
+	if !decodeStrictJSON(w, r, &body) {
+		return uuid.Nil, "", nil
+	}
+	if body == nil {
+		writeProblem(w, r, http.StatusBadRequest, "https://ocservia.dev/problems/invalid-request", "Request is invalid", "the "+description+" request must be a JSON object")
+	}
+	return nodeID, key, body
+}
+
 func (s *Server) sessionAction(w http.ResponseWriter, r *http.Request) {
 	action := r.PathValue("session_action")
 	switch {
@@ -68,20 +89,8 @@ func (s *Server) upgradeAgent(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, http.StatusServiceUnavailable, "https://ocservia.dev/problems/service-unavailable", "Service is unavailable", "operation service is unavailable")
 		return
 	}
-	nodeID, ok := requirePathUUIDv7(w, r, "node_id", "")
-	if !ok {
-		return
-	}
-	idempotencyKey, ok := requireIdempotencyKey(w, r)
-	if !ok {
-		return
-	}
-	var body *agentUpgradeRequest
-	if !decodeStrictJSON(w, r, &body) {
-		return
-	}
+	nodeID, idempotencyKey, body := readNodeCommandRequest[agentUpgradeRequest](w, r, "agent upgrade")
 	if body == nil {
-		writeProblem(w, r, http.StatusBadRequest, "https://ocservia.dev/problems/invalid-request", "Request is invalid", "the agent upgrade request must be a JSON object")
 		return
 	}
 	expectedVersion, ok := expectedRevision(r.Header.Get("If-Match"), body.ExpectedVersion)
@@ -142,20 +151,8 @@ func (s *Server) createControlledCommand(w http.ResponseWriter, r *http.Request,
 		writeProblem(w, r, http.StatusServiceUnavailable, "https://ocservia.dev/problems/service-unavailable", "Service is unavailable", "operation service is unavailable")
 		return
 	}
-	nodeID, ok := requirePathUUIDv7(w, r, "node_id", "")
-	if !ok {
-		return
-	}
-	idempotencyKey, ok := requireIdempotencyKey(w, r)
-	if !ok {
-		return
-	}
-	var body *controlledCommandRequest
-	if !decodeStrictJSON(w, r, &body) {
-		return
-	}
+	nodeID, idempotencyKey, body := readNodeCommandRequest[controlledCommandRequest](w, r, "controlled operation")
 	if body == nil {
-		writeProblem(w, r, http.StatusBadRequest, "https://ocservia.dev/problems/invalid-request", "Request is invalid", "the controlled operation request must be a JSON object")
 		return
 	}
 	expectedVersion, ok := expectedRevision(r.Header.Get("If-Match"), body.ExpectedVersion)
@@ -224,20 +221,8 @@ func (s *Server) createSyntheticCommand(w http.ResponseWriter, r *http.Request) 
 		writeProblem(w, r, http.StatusServiceUnavailable, "https://ocservia.dev/problems/service-unavailable", "Service is unavailable", "operation service is unavailable")
 		return
 	}
-	nodeID, ok := requirePathUUIDv7(w, r, "node_id", "")
-	if !ok {
-		return
-	}
-	idempotencyKey, ok := requireIdempotencyKey(w, r)
-	if !ok {
-		return
-	}
-	var body *syntheticCommandRequest
-	if !decodeStrictJSON(w, r, &body) {
-		return
-	}
+	nodeID, idempotencyKey, body := readNodeCommandRequest[syntheticCommandRequest](w, r, "synthetic command")
 	if body == nil {
-		writeProblem(w, r, http.StatusBadRequest, "https://ocservia.dev/problems/invalid-request", "Request is invalid", "the synthetic command request must be a JSON object")
 		return
 	}
 	expectedVersion, ok := expectedRevision(r.Header.Get("If-Match"), body.ExpectedVersion)

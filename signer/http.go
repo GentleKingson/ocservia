@@ -111,7 +111,7 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		} else {
 			response, err = s.userPasswordPublicKey(req.NodeID)
 		}
-	case "/sign":
+	case "/sign", "/sign/revoke":
 		var req struct {
 			ID     string `json:"certificate_id"`
 			CSR    string `json:"csr_der"`
@@ -120,7 +120,9 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if !decodeStrictJSON(body, &req) || !validUUID(req.ID) {
 			err = statusError(400)
-		} else {
+			break
+		}
+		if r.URL.Path == "/sign" {
 			der, decodeErr := base64.StdEncoding.Strict().DecodeString(req.CSR)
 			if decodeErr != nil || len(der) == 0 || req.Serial != "" || req.Reason != "" || r.Header.Get("Idempotency-Key") != req.ID {
 				err = statusError(400)
@@ -129,16 +131,6 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				record, err = s.sign(uuid.MustParse(req.ID), der)
 				response = map[string]string{"certificate_chain_pem": record.Chain}
 			}
-		}
-	case "/sign/revoke":
-		var req struct {
-			ID     string `json:"certificate_id"`
-			CSR    string `json:"csr_der"`
-			Serial string `json:"serial_number"`
-			Reason string `json:"reason"`
-		}
-		if !decodeStrictJSON(body, &req) || !validUUID(req.ID) {
-			err = statusError(400)
 		} else {
 			serial, ok := new(big.Int).SetString(req.Serial, 10)
 			if r.Header.Get("Idempotency-Key") != req.ID+":revoke" || req.CSR != "" || !ok || serial.Sign() <= 0 || serial.String() != req.Serial || len(req.Serial) > 40 || strings.TrimSpace(req.Reason) == "" || len(req.Reason) > 512 {

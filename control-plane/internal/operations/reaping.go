@@ -55,6 +55,28 @@ func recoveryEnvelope(command operationstore.RecoveryCommand) (*agentv1.CommandE
 	return &envelope, nil
 }
 
+// prepareReconciliation retains the stored deadline when re-signing cannot
+// extend it. Callers keep their own admission, clock and projection ordering.
+func (s *Service) prepareReconciliation(command operationstore.RecoveryCommand, envelope *agentv1.CommandEnvelope, now time.Time, attemptLimit int) (operationstore.RecoveryUpdate, error) {
+	update := operationstore.RecoveryUpdate{Command: command, Envelope: command.Envelope, ExpiresAt: command.ExpiresAt.UTC(), At: now}
+	if command.Attempts >= attemptLimit {
+		return update, nil
+	}
+	if s.signer == nil {
+		return update, errors.New("operations: reconciliation signer is unavailable")
+	}
+	payload, deadline, err := PrepareRecoveryEnvelope(envelope, agentv1.CommandDeliveryMode_COMMAND_DELIVERY_MODE_RECONCILE_ONLY, now, s.signer)
+	if err != nil {
+		return update, err
+	}
+	update.Envelope = payload
+	if deadline.After(update.ExpiresAt) {
+		update.ExpiresAt = deadline.UTC()
+	}
+	update.Schedule = update.ExpiresAt.After(now)
+	return update, nil
+}
+
 // A sending lease can expire before or after the network write. Its outcome
 // is always Unknown; automatic follow-up may only observe the Agent journal.
 func (s *Service) reconcileExpiredSending(ctx context.Context, store postgres.OperationStore, maxAttempts int) error {
@@ -81,25 +103,15 @@ func (s *Service) reconcileExpiredSending(ctx context.Context, store postgres.Op
 		if err != nil {
 			return err
 		}
-		update := operationstore.RecoveryUpdate{Command: command, Envelope: command.Envelope, At: now}
-		expires := command.ExpiresAt
 		mode := envelope.GetDeliveryMode()
 		cap := command.AttemptLimit
 		if mode != agentv1.CommandDeliveryMode_COMMAND_DELIVERY_MODE_RECONCILE_ONLY && command.CommandState != "queued" {
 			cap = min(cap, maxAttempts)
 		}
-		if command.Attempts < cap {
-			var nextDeadline time.Time
-			update.Envelope, nextDeadline, err = PrepareRecoveryEnvelope(envelope, agentv1.CommandDeliveryMode_COMMAND_DELIVERY_MODE_RECONCILE_ONLY, now, s.signer)
-			if err != nil {
-				return err
-			}
-			if nextDeadline.After(expires) {
-				expires = nextDeadline
-			}
-			update.Schedule = expires.After(now)
+		update, err := s.prepareReconciliation(command, envelope, now, cap)
+		if err != nil {
+			return err
 		}
-		update.ExpiresAt = expires.UTC()
 		changed, err := store.ReconcileExpiredSending(ctx, update)
 		if err != nil {
 			return err
@@ -130,20 +142,10 @@ func (s *Service) reconcileExpiredApplies(ctx context.Context, store postgres.Op
 		if err != nil {
 			return err
 		}
-		expires := command.ExpiresAt
-		update := operationstore.RecoveryUpdate{Command: command, Envelope: command.Envelope, At: now}
-		if command.Attempts < command.AttemptLimit {
-			var nextDeadline time.Time
-			update.Envelope, nextDeadline, err = PrepareRecoveryEnvelope(envelope, agentv1.CommandDeliveryMode_COMMAND_DELIVERY_MODE_RECONCILE_ONLY, now, s.signer)
-			if err != nil {
-				return err
-			}
-			if nextDeadline.After(expires) {
-				expires = nextDeadline
-			}
-			update.Schedule = expires.After(now)
+		update, err := s.prepareReconciliation(command, envelope, now, command.AttemptLimit)
+		if err != nil {
+			return err
 		}
-		update.ExpiresAt = expires.UTC()
 		if err := store.ReconcileExpiredApply(ctx, update); err != nil {
 			return err
 		}
@@ -181,22 +183,12 @@ func (s *Service) reconcileMissingResults(ctx context.Context, store postgres.Op
 				continue
 			}
 		}
-		update := operationstore.RecoveryUpdate{Command: command, Envelope: command.Envelope, At: now, Schedule: command.Attempts < command.AttemptLimit}
-		expires := command.ExpiresAt
-		if update.Schedule {
-			if s.signer == nil {
-				return errors.New("operations: reconciliation signer is unavailable")
-			}
-			priorMessageID := hex.EncodeToString(envelope.GetMessageId())
-			var nextDeadline time.Time
-			update.Envelope, nextDeadline, err = PrepareRecoveryEnvelope(envelope, agentv1.CommandDeliveryMode_COMMAND_DELIVERY_MODE_RECONCILE_ONLY, now, s.signer)
-			if err != nil {
-				return err
-			}
-			if nextDeadline.After(expires) {
-				expires = nextDeadline
-			}
-			update.Schedule = expires.After(now)
+		priorMessageID := hex.EncodeToString(envelope.GetMessageId())
+		update, err := s.prepareReconciliation(command, envelope, now, command.AttemptLimit)
+		if err != nil {
+			return err
+		}
+		if command.Attempts < command.AttemptLimit {
 			slog.InfoContext(ctx, "missing-result reconciliation prepared; transaction not yet committed",
 				"event_type", "command_reconciliation_prepared", "reason", "sent_result_timeout",
 				"command_id", id, "operation_id", command.OperationID, "node_id", command.NodeID,
@@ -204,7 +196,6 @@ func (s *Service) reconcileMissingResults(ctx context.Context, store postgres.Op
 				"prior_message_id", priorMessageID, "message_id", hex.EncodeToString(envelope.GetMessageId()),
 				"semantic_payload_sha256", hex.EncodeToString(envelope.GetSemanticPayloadSha256()))
 		}
-		update.ExpiresAt = expires.UTC()
 		changed, err := store.ReconcileMissingResult(ctx, update)
 		if err != nil {
 			return err

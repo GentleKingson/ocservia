@@ -204,11 +204,7 @@ func supersedeQueuedCommands(ctx context.Context, s store, commands []uuid.UUID,
 		if _, err := s.Exec(ctx, `UPDATE outbox_events SET published_at=$2,last_error=$3 WHERE command_id=$1`, command, at, reason); err != nil {
 			return false, err
 		}
-		event, err := uuid.NewV7()
-		if err != nil {
-			return false, err
-		}
-		if _, err := s.Exec(ctx, `INSERT INTO operation_events(id,operation_id,state,occurred_at)VALUES($1,$2,'superseded',$3)`, event, operation, at); err != nil {
+		if err := (OperationStore{s}).appendEvent(ctx, operation, "superseded", at); err != nil {
 			return false, err
 		}
 		changed = true
@@ -251,6 +247,18 @@ func (s OperationStore) EnqueueCommand(ctx context.Context, v operationstore.Que
 		VALUES($1,$2,'command.dispatch',$3,$4,$5)`, v.OutboxID, v.ID, v.Envelope, v.AvailableAt, v.CreatedAt); err != nil {
 		return fmt.Errorf("insert outbox event: %w", err)
 	}
-	_, err := s.Exec(ctx, `INSERT INTO operation_events(id,operation_id,state,occurred_at)VALUES($1,$2,'queued',$3)`, v.EventID, v.OperationID, v.CreatedAt)
+	return s.AppendEvent(ctx, v.EventID, v.OperationID, "queued", v.CreatedAt)
+}
+
+func (s OperationStore) AppendEvent(ctx context.Context, id, operation uuid.UUID, state string, at time.Time) error {
+	_, err := s.Exec(ctx, `INSERT INTO operation_events(id,operation_id,state,occurred_at)VALUES($1,$2,$3,$4)`, id, operation, state, at)
 	return err
+}
+
+func (s OperationStore) appendEvent(ctx context.Context, operation uuid.UUID, state string, at time.Time) error {
+	id, err := uuid.NewV7()
+	if err != nil {
+		return err
+	}
+	return s.AppendEvent(ctx, id, operation, state, at)
 }

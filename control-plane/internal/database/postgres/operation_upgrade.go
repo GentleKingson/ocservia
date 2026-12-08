@@ -83,7 +83,7 @@ func (s OperationStore) UpgradeTerminal(ctx context.Context, v operationstore.Up
 	if count == 0 {
 		return database.ErrNotFound
 	}
-	return s.upgradeEvent(ctx, v)
+	return s.appendEvent(ctx, v.OperationID, v.State, v.At)
 }
 
 func (s OperationStore) UpgradeProgress(ctx context.Context, v operationstore.UpgradeTransition) error {
@@ -97,14 +97,5 @@ func (s OperationStore) UpgradeProgress(ctx context.Context, v operationstore.Up
 	if _, err := s.Exec(ctx, `UPDATE agent_upgrade_operations SET state=$2,updated_at=$3 WHERE operation_id=$1 AND state='accepted'`, v.OperationID, v.State, v.At); err != nil {
 		return err
 	}
-	return s.upgradeEvent(ctx, v)
-}
-
-func (s OperationStore) upgradeEvent(ctx context.Context, v operationstore.UpgradeTransition) error {
-	event, err := uuid.NewV7()
-	if err != nil {
-		return err
-	}
-	_, err = s.Exec(ctx, `INSERT INTO operation_events(id,operation_id,state,occurred_at)VALUES($1,$2,$3,$4)`, event, v.OperationID, v.State, v.At)
-	return err
+	return s.appendEvent(ctx, v.OperationID, v.State, v.At)
 }

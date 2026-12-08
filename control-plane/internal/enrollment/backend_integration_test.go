@@ -24,7 +24,6 @@ import (
 	transportv1 "github.com/GentleKingson/ocservia/control-plane/gen/proto/ocserv/platform/transport/v1"
 	"github.com/GentleKingson/ocservia/control-plane/internal/auth"
 	"github.com/GentleKingson/ocservia/control-plane/internal/commandauth"
-	"github.com/GentleKingson/ocservia/control-plane/internal/connectionowner"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	"github.com/GentleKingson/ocservia/control-plane/internal/ownersession"
 	"github.com/GentleKingson/ocservia/control-plane/internal/testfixture"
@@ -218,7 +217,7 @@ func checkSessionAuthorization(t *testing.T, s *Service, node uuid.UUID, endpoin
 	if err != nil || resp.GetResult() != agentv1.HandshakeResult_HANDSHAKE_RESULT_CAPABILITY_REJECTED || resp.GetSessionGrant() != nil {
 		t.Fatalf("missing sealing descriptors did not fail closed: %v %v", resp, err)
 	}
-	if state, err := connectionowner.ReadState(ctx, s.backend, node); err != nil && !errors.Is(err, connectionowner.ErrNoOwnerRow) || state.Active {
+	if state, err := ownersession.ReadState(ctx, s.backend, node); err != nil && !errors.Is(err, ownersession.ErrNoOwnerRow) || state.Active {
 		t.Fatalf("rejected session acquired an owner term: %+v %v", state, err)
 	}
 	handshake.SealingKeys = req.SealingKeys
@@ -239,7 +238,7 @@ func checkSessionAuthorization(t *testing.T, s *Service, node uuid.UUID, endpoin
 		t.Fatal("missing final audit receipt")
 	}
 	testutil.NoError(t, manager.CloseSession(ctx, node, connID, firstEpoch))
-	if state, err := connectionowner.ReadState(ctx, s.backend, node); err != nil || state.Active {
+	if state, err := ownersession.ReadState(ctx, s.backend, node); err != nil || state.Active {
 		t.Fatalf("close session did not release term: %+v %v", state, err)
 	}
 	return batch

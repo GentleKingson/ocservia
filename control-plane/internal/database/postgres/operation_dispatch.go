@@ -111,12 +111,7 @@ func (s OperationStore) RecordDispatched(ctx context.Context, d operationstore.D
 	if _, err := s.Exec(ctx, `UPDATE config_apply_operations SET state='dispatched',updated_at=$2 WHERE operation_id=$1 AND state IN ('queued','unknown')`, d.OperationID, at); err != nil {
 		return err
 	}
-	id, err := uuid.NewV7()
-	if err != nil {
-		return err
-	}
-	_, err = s.Exec(ctx, `INSERT INTO operation_events(id,operation_id,state,occurred_at) VALUES($1,$2,'dispatched',$3)`, id, d.OperationID, at)
-	return err
+	return s.appendEvent(ctx, d.OperationID, "dispatched", at)
 }
 
 func (s OperationStore) CloseDispatch(ctx context.Context, d operationstore.Dispatch, at time.Time) error {
@@ -261,16 +256,7 @@ func (s OperationStore) ReconcileExpiredApply(ctx context.Context, v operationst
 		WHERE command_id=$1`, v.Command.CommandID, v.Envelope, v.At, v.Schedule); err != nil {
 		return err
 	}
-	return s.recoveryEvent(ctx, v.Command.OperationID, v.At)
-}
-
-func (s OperationStore) recoveryEvent(ctx context.Context, operation uuid.UUID, at time.Time) error {
-	id, err := uuid.NewV7()
-	if err != nil {
-		return err
-	}
-	_, err = s.Exec(ctx, `INSERT INTO operation_events(id,operation_id,state,occurred_at)VALUES($1,$2,'unknown',$3)`, id, operation, at)
-	return err
+	return s.appendEvent(ctx, v.Command.OperationID, "unknown", v.At)
 }
 
 func (s OperationStore) ReconcileExpiredSending(ctx context.Context, v operationstore.RecoveryUpdate) (bool, error) {
@@ -294,7 +280,7 @@ func (s OperationStore) ReconcileExpiredSending(ctx context.Context, v operation
 		if n != 1 || c.OperationState != "queued" {
 			return false, database.ErrNotFound
 		}
-		if err := s.recoveryEvent(ctx, c.OperationID, v.At); err != nil {
+		if err := s.appendEvent(ctx, c.OperationID, "unknown", v.At); err != nil {
 			return false, err
 		}
 	} else if v.Schedule {
@@ -344,7 +330,7 @@ func (s OperationStore) ReconcileMissingResult(ctx context.Context, v operations
 	} else if _, err := s.Exec(ctx, `UPDATE outbox_events SET last_error='command result missing; reconciliation attempt limit reached' WHERE id=$1 AND published_at IS NOT NULL AND locked_by IS NULL`, c.OutboxID); err != nil {
 		return false, err
 	}
-	return true, s.recoveryEvent(ctx, c.OperationID, v.At)
+	return true, s.appendEvent(ctx, c.OperationID, "unknown", v.At)
 }
 
 func (s OperationStore) ContinueReconciliation(ctx context.Context, v operationstore.RecoveryUpdate) (bool, error) {
@@ -439,10 +425,5 @@ func (s OperationStore) ScheduleReconnectRecovery(ctx context.Context, command, 
 	if n != 1 {
 		return database.ErrNotFound
 	}
-	id, err := uuid.NewV7()
-	if err != nil {
-		return err
-	}
-	_, err = s.Exec(ctx, `INSERT INTO operation_events(id,operation_id,state,occurred_at)VALUES($1,$2,'unknown',$3)`, id, operation, at)
-	return err
+	return s.appendEvent(ctx, operation, "unknown", at)
 }

@@ -142,20 +142,8 @@ func normalizeCertificateArtifactResult(envelope *agentv1.CommandEnvelope, state
 	return &result, nil
 }
 
-type configApplyIdentity struct {
-	candidateHash, currentHash, materializedHash []byte
-	desiredRevision                              uint64
-}
-
-func configApplyBinding(envelope *agentv1.CommandEnvelope) *configApplyIdentity {
-	if apply := envelope.GetCompleteConfigApply(); apply != nil {
-		return &configApplyIdentity{apply.GetCandidateHash(), apply.GetExpectedCurrentHash(), apply.GetMaterializedHash(), apply.GetDesiredRevision()}
-	}
-	return nil
-}
-
 func normalizeConfigApplyResult(envelope *agentv1.CommandEnvelope, state string, resultBytes []byte) (string, *agentv1.ConfigApplyResult, error) {
-	apply := configApplyBinding(envelope)
+	apply := envelope.GetCompleteConfigApply()
 	if apply == nil || state != "succeeded" {
 		return state, nil, nil
 	}
@@ -163,15 +151,15 @@ func normalizeConfigApplyResult(envelope *agentv1.CommandEnvelope, state string,
 	if len(resultBytes) == 0 || proto.Unmarshal(resultBytes, &result) != nil {
 		return "", nil, errors.New("configuration apply result is malformed")
 	}
-	if !bytes.Equal(result.GetCandidateHash(), apply.candidateHash) || !bytes.Equal(result.GetPreviousHash(), apply.currentHash) {
+	if !bytes.Equal(result.GetCandidateHash(), apply.GetCandidateHash()) || !bytes.Equal(result.GetPreviousHash(), apply.GetExpectedCurrentHash()) {
 		return "", nil, errors.New("configuration apply result hash mismatch")
 	}
 	switch {
 	case result.GetHealthy() && !result.GetRolledBack() && !result.GetFailedCritical() && result.GetFailureCode() == "" &&
-		bytes.Equal(result.GetObservedHash(), apply.materializedHash) && result.GetAppliedRevision() == apply.desiredRevision:
+		bytes.Equal(result.GetObservedHash(), apply.GetMaterializedHash()) && result.GetAppliedRevision() == apply.GetDesiredRevision():
 		return "succeeded", &result, nil
 	case result.GetHealthy() && result.GetRolledBack() && !result.GetFailedCritical() && result.GetAppliedRevision() == 0 &&
-		bytes.Equal(result.GetObservedHash(), apply.currentHash) &&
+		bytes.Equal(result.GetObservedHash(), apply.GetExpectedCurrentHash()) &&
 		(result.GetFailureCode() == "health_check_failed" || result.GetFailureCode() == "recovered_health_check_failed"):
 		return "rolled_back", &result, nil
 	case !result.GetHealthy() && !result.GetRolledBack() && result.GetFailedCritical() && result.GetAppliedRevision() == 0 && len(result.GetObservedHash()) == 0 &&

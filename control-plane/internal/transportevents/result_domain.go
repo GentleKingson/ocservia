@@ -87,7 +87,7 @@ func validateDispatchedResult(envelope *agentv1.CommandEnvelope, result *agentv1
 	return nil
 }
 
-func applyConfigOutcome(ctx context.Context, store postgres.CommandResultStore, apply *configApplyIdentity, result *agentv1.CommandResult, applyResult *agentv1.ConfigApplyResult, operationState string, operationID, nodeID, workspaceID uuid.UUID, at time.Time) error {
+func applyConfigOutcome(ctx context.Context, store postgres.CommandResultStore, apply *agentv1.CompleteConfigApply, result *agentv1.CommandResult, applyResult *agentv1.ConfigApplyResult, operationState string, operationID, nodeID, workspaceID uuid.UUID, at time.Time) error {
 	applyState := operationState
 	failureCode := resultText("")
 	if result.GetErrorCode() != "" {
@@ -105,7 +105,7 @@ func applyConfigOutcome(ctx context.Context, store postgres.CommandResultStore, 
 	}
 	matched, err := store.ConfigOutcome(ctx, resultstore.ConfigOutcome{
 		OperationID: operationID, NodeID: nodeID, WorkspaceID: workspaceID, AlertID: uuid.Must(uuid.NewV7()),
-		State: applyState, FailureCode: failureCode, Revision: apply.desiredRevision, CandidateHash: apply.candidateHash, At: at,
+		State: applyState, FailureCode: failureCode, Revision: apply.GetDesiredRevision(), CandidateHash: apply.GetCandidateHash(), At: at,
 	})
 	if err != nil {
 		return fmt.Errorf("update configuration apply outcome: %w", err)
@@ -197,7 +197,7 @@ func normalizeCommandOutcome(envelope *agentv1.CommandEnvelope, state string, da
 	outcome := commandOutcome{state: state}
 	var err error
 	switch {
-	case configApplyBinding(envelope) != nil:
+	case envelope.GetCompleteConfigApply() != nil:
 		outcome.state, outcome.config, err = normalizeConfigApplyResult(envelope, state, data)
 	case envelope.GetCertificateCsr() != nil:
 		outcome.csr, err = normalizeCertificateCSRResult(envelope, state, data)
@@ -214,7 +214,7 @@ func normalizeCommandOutcome(envelope *agentv1.CommandEnvelope, state string, da
 }
 
 func (outcome commandOutcome) apply(ctx context.Context, store postgres.CommandResultStore, envelope *agentv1.CommandEnvelope, result *agentv1.CommandResult, verification privdattestation.Verification, operation resultstore.ResultOperation, nodeID uuid.UUID, operationState string, at time.Time) error {
-	switch apply := configApplyBinding(envelope); {
+	switch apply := envelope.GetCompleteConfigApply(); {
 	case apply != nil:
 		return applyConfigOutcome(ctx, store, apply, result, outcome.config, operationState, operation.ID, nodeID, operation.WorkspaceID, at)
 	case envelope.GetCertificateCsr() != nil:

@@ -204,7 +204,7 @@ func IngestCommandResult(ctx context.Context, tx *postgres.Tx, eventID, nodeID u
 	if err := outcome.apply(ctx, store, &envelope, &result, verification, operation, nodeID, operationState, at); err != nil {
 		return err
 	}
-	if err := store.AppendEvent(ctx, operationEventID, operationID, operationState, at); err != nil {
+	if err := tx.OperationStore().AppendEvent(ctx, operationEventID, operationID, operationState, at); err != nil {
 		return fmt.Errorf("append Agent operation result event: %w", err)
 	}
 	if terminal {

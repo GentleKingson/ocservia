@@ -1,4 +1,4 @@
-package connectionowner
+package ownersession
 
 import (
 	"context"
@@ -10,26 +10,26 @@ import (
 	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 )
 
-func Acquire(ctx context.Context, backend postgres.Database, nodeID, connectionID [16]byte) (*Term, error) {
+func (m *Manager) acquire(ctx context.Context, nodeID, connectionID [16]byte) (int64, error) {
 	var epoch int64
-	err := postgres.WithinRetry(ctx, backend, database.ReadCommitted, func(tx *postgres.Tx) (err error) {
+	err := postgres.WithinRetry(ctx, m.backend, database.ReadCommitted, func(tx *postgres.Tx) (err error) {
 		epoch, err = tx.ConnectionOwnerStore().Acquire(ctx, nodeID, connectionID)
 		return err
 	})
-	if errors.Is(err, database.ErrCommitUnknown) && confirmTerm(ctx, backend, nodeID, connectionID, epoch, true) == nil {
+	if errors.Is(err, database.ErrCommitUnknown) && m.confirmTerm(ctx, nodeID, connectionID, epoch, true) == nil {
 		err = nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("connectionowner: acquire node session epoch: %w", err)
+		return 0, fmt.Errorf("connectionowner: acquire node session epoch: %w", err)
 	}
-	return &Term{nodeID: nodeID, connectionID: connectionID, epoch: epoch}, nil
+	return epoch, nil
 }
 
-func ReleaseTerm(ctx context.Context, backend postgres.Database, nodeID, connectionID [16]byte, epoch int64) error {
-	err := postgres.WithinRetry(ctx, backend, database.ReadCommitted, func(tx *postgres.Tx) error {
+func (m *Manager) release(ctx context.Context, nodeID, connectionID [16]byte, epoch int64) error {
+	err := postgres.WithinRetry(ctx, m.backend, database.ReadCommitted, func(tx *postgres.Tx) error {
 		return tx.ConnectionOwnerStore().Release(ctx, nodeID, connectionID, epoch)
 	})
-	if errors.Is(err, database.ErrCommitUnknown) && confirmTerm(ctx, backend, nodeID, connectionID, epoch, false) == nil {
+	if errors.Is(err, database.ErrCommitUnknown) && m.confirmTerm(ctx, nodeID, connectionID, epoch, false) == nil {
 		err = nil
 	}
 	if errors.Is(err, database.ErrNotFound) {
@@ -38,14 +38,10 @@ func ReleaseTerm(ctx context.Context, backend postgres.Database, nodeID, connect
 	return err
 }
 
-func (t *Term) Release(ctx context.Context, backend postgres.Database) error {
-	return ReleaseTerm(ctx, backend, t.nodeID, t.connectionID, t.epoch)
-}
-
-func confirmTerm(ctx context.Context, backend postgres.Database, nodeID, connectionID [16]byte, epoch int64, active bool) error {
+func (m *Manager) confirmTerm(ctx context.Context, nodeID, connectionID [16]byte, epoch int64, active bool) error {
 	check, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	state, err := ReadState(check, backend, nodeID)
+	state, err := ReadState(check, m.backend, nodeID)
 	if err != nil {
 		return err
 	}

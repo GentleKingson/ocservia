@@ -10,10 +10,10 @@ import (
 
 	agentv1 "github.com/GentleKingson/ocservia/control-plane/gen/proto/ocserv/platform/agent/v1"
 	"github.com/GentleKingson/ocservia/control-plane/internal/commandauth"
-	"github.com/GentleKingson/ocservia/control-plane/internal/connectionowner"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	operationstore "github.com/GentleKingson/ocservia/control-plane/internal/operations/store"
+	"github.com/GentleKingson/ocservia/control-plane/internal/ownersession"
 	"github.com/google/uuid"
 	"google.golang.org/protobuf/proto"
 )
@@ -53,7 +53,7 @@ func (s *Service) RecoverAmbiguousDispatched(ctx context.Context, tx *postgres.T
 	store := tx.OperationStore()
 	err = store.ReconnectAuthority(ctx, reconnect.NodeID, connectionID, int64(reconnect.SessionEpoch))
 	if errors.Is(err, database.ErrNotFound) {
-		return 0, connectionowner.ErrNotOwner
+		return 0, ownersession.ErrNotOwner
 	}
 	if err != nil {
 		return 0, fmt.Errorf("guard reconnect recovery authority: %w", err)
