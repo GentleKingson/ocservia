@@ -69,11 +69,8 @@ fn openssl(args: &[&str]) {
 
 #[test]
 fn effect_store_rollback_tamper_and_receipt_sequence() {
-    let (_dir, res) = {
-        let d = TempDir::new("effects-core");
-        let r = d.effects();
-        (d, r)
-    };
+    let dir = TempDir::new("effects-core");
+    let res = dir.effects();
     let mut store = EffectStore::open(&res, true).expect("open");
     store
         .prepare(
