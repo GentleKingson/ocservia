@@ -8,16 +8,8 @@ import {
   Server,
   ShieldOff,
 } from "@lucide/vue";
-import type { NodeObservedState } from "@/api/models";
-import {
-  computed,
-  onBeforeUnmount,
-  onMounted,
-  ref,
-  useTemplateRef,
-  watch,
-} from "vue";
-import { useRoute } from "vue-router";
+import { computed, onBeforeUnmount, ref, useTemplateRef, watch } from "vue";
+import { useRoute, useRouter } from "vue-router";
 import { useI18n } from "vue-i18n";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
@@ -35,7 +27,13 @@ import NodeSectionState from "../components/nodes/NodeSectionState.vue";
 import NodeSessionCount from "../components/nodes/NodeSessionCount.vue";
 import NodeTelemetryHistory from "../components/nodes/NodeTelemetryHistory.vue";
 import UserPolicyDialog from "../components/nodes/UserPolicyDialog.vue";
-import { useFleetStore } from "../shared/fleet";
+import { cachedWorkspaceId } from "@/api/workspace";
+import { useNodeDetail } from "@/features/nodes/node-detail";
+import type { NodeWorkflowInputs } from "@/features/node-workflow";
+import {
+  canDetachOperation,
+  useNodeOperations,
+} from "@/features/operations/node-operation";
 import { operationTone } from "../features/operations/state-tone";
 import { operationStatusKey } from "../shared/operation-status";
 import { bytes, currentSessions, duration } from "../shared/metrics";
@@ -46,7 +44,9 @@ import NodeActionDialog from "@/components/nodes/NodeActionDialog.vue";
 import NodeUserGroupDialog from "@/components/nodes/NodeUserGroupDialog.vue";
 
 const route = useRoute();
-const fleet = useFleetStore();
+const router = useRouter();
+const operations = useNodeOperations();
+const workspaceId = cachedWorkspaceId();
 const section = computed(() =>
   ["#node-sessions", "#node-users-groups", "#node-management"].includes(
     route.hash,
@@ -59,23 +59,62 @@ const routeNodeId = computed(() => {
   const value = route.params.nodeId;
   return (Array.isArray(value) ? value[0] : value) ?? "";
 });
-const currentNode = computed<NodeObservedState | undefined>(() =>
-  fleet.selected?.id === routeNodeId.value ? fleet.selected : undefined,
+const {
+  currentNode,
+  selectionError,
+  readReady: nodeReadReady,
+  sessions,
+  bans,
+  userGroups,
+  requestRefresh,
+  setSessionQuery,
+  setBanSearch,
+} = useNodeDetail(routeNodeId, section);
+const readReady = computed(
+  () =>
+    !!workspaceId && workspaceId === cachedWorkspaceId() && nodeReadReady.value,
 );
+const title = computed(() => {
+  if (currentNode.value) return currentNode.value.name;
+  // A list link can supply the loading label, never a cached node or write target.
+  const { nodeTitle, titleNodeId, titleWorkspaceId } =
+    router.options.history.state;
+  if (
+    workspaceId &&
+    titleWorkspaceId === workspaceId &&
+    titleNodeId === routeNodeId.value &&
+    typeof nodeTitle === "string"
+  )
+    return nodeTitle;
+  return t("nodeDetail");
+});
+const {
+  items: sessionItems,
+  state: sessionsState,
+  previous: sessionsPrevious,
+  next: sessionsNext,
+} = sessions;
+const {
+  items: banItems,
+  state: bansState,
+  previous: bansPrevious,
+  next: bansNext,
+} = bans;
+const { state: userGroupReadState, data: userGroupState } = userGroups;
 const sessionSearch = ref("");
 const sessionSort = ref<"id" | "connected">("id");
 const ipBanSearch = ref("");
 function submitSessionQuery() {
-  fleet.setSessionQuery({
+  setSessionQuery({
     q: sessionSearch.value.trim(),
     sort: sessionSort.value,
   });
 }
 const detailState = computed(() => {
-  if (!routeNodeId.value || fleet.selectionError === "notFound")
+  if (!routeNodeId.value || selectionError.value === "notFound")
     return "not-found";
   if (currentNode.value) return "ready";
-  return fleet.selectionError === "unavailable" ? "unavailable" : "loading";
+  return selectionError.value === "unavailable" ? "unavailable" : "loading";
 });
 const detailLoading = computed(() => detailState.value === "loading");
 
@@ -90,35 +129,42 @@ const userGroup =
 const nodeAction =
   useTemplateRef<InstanceType<typeof NodeActionDialog>>("nodeAction");
 const policyDialog = ref<{ username: string }>();
-const readReady = computed(
-  () => Boolean(currentNode.value) && !fleet.selecting && !fleet.selectionError,
-);
-const dialogContext = {
+const dialogContext: Pick<
+  NodeWorkflowInputs,
+  "currentNode" | "readReady" | "trackOperation"
+> = {
   currentNode,
   readReady,
-  trackOperation: (id: string) => fleet.trackOperation(id),
+  async trackOperation(context, operation) {
+    if (
+      !workspaceId ||
+      context.workspaceId !== workspaceId ||
+      cachedWorkspaceId() !== workspaceId
+    )
+      return;
+    await operations.track(context.nodeId, () => Promise.resolve(operation));
+  },
 };
-const usersState = computed(() =>
-  fleet.userGroupState.filter((item) => item.kind === "user"),
+const actionContext = { currentNode, readReady, sessionsState, bansState };
+const userGroupContext = {
+  currentNode,
+  userGroupState,
+  readReady: computed(
+    () => readReady.value && userGroupReadState.value === "ready",
+  ),
+};
+const usersState = computed(
+  () => userGroupState.value?.filter((item) => item.kind === "user") ?? [],
 );
-const groupsState = computed(() =>
-  fleet.userGroupState.filter((item) => item.kind === "group"),
+const groupsState = computed(
+  () => userGroupState.value?.filter((item) => item.kind === "group") ?? [],
 );
-const currentOperation = computed(() => {
-  const operation = fleet.latestOperation;
-  return currentNode.value && operation?.node_id === currentNode.value.id
-    ? operation
-    : undefined;
+const operation = computed(() => operations.byNode.get(routeNodeId.value));
+const currentOperation = computed(() => operation.value?.latest);
+const operationBusy = computed(() => operation.value?.tracking ?? false);
+watch(currentOperation, (value) => {
+  if (value?.state === "succeeded") requestRefresh();
 });
-const operationBelongsToNode = computed(
-  () => !!currentNode.value && fleet.operationNodeId === currentNode.value.id,
-);
-const operationBusy = computed(
-  () =>
-    operationBelongsToNode.value &&
-    fleet.operationTracking &&
-    (!fleet.latestOperation || !!currentOperation.value),
-);
 function closeNodeDialogs(): void {
   userGroup.value?.close();
   nodeAction.value?.close();
@@ -127,28 +173,17 @@ function closeNodeDialogs(): void {
   policyDialog.value = undefined;
 }
 
-function selectRouteNode(): void {
-  closeNodeDialogs();
-  sessionSearch.value = "";
-  sessionSort.value = "id";
-  ipBanSearch.value = "";
-  if (routeNodeId.value) void fleet.select(routeNodeId.value);
-  else fleet.detachOperation();
-}
-
-onMounted(() => {
-  fleet.setSection(section.value);
-  selectRouteNode();
-  fleet.start("detail");
-});
-onBeforeUnmount(() => {
-  closeNodeDialogs();
-  fleet.clearSelection();
-});
-watch(section, (value) => {
-  fleet.setSection(value);
-});
-watch(routeNodeId, selectRouteNode, { flush: "sync" });
+watch(
+  routeNodeId,
+  () => {
+    closeNodeDialogs();
+    sessionSearch.value = "";
+    sessionSort.value = "id";
+    ipBanSearch.value = "";
+  },
+  { flush: "sync" },
+);
+onBeforeUnmount(closeNodeDialogs);
 
 const upgradeEligible = computed(
   () =>
@@ -182,14 +217,7 @@ function openPolicy(username: string): void {
 
 <template>
   <main>
-    <NodeDetailHeader
-      :title="
-        currentNode?.name ??
-        fleet.nodes?.find((node) => node.id === routeNodeId)?.name ??
-        $t('nodeDetail')
-      "
-      :node-id="routeNodeId"
-    />
+    <NodeDetailHeader :title="title" :node-id="routeNodeId" />
 
     <NodeDetailSkeleton v-if="detailLoading" />
     <div
@@ -210,15 +238,14 @@ function openPolicy(username: string): void {
       <NodeDetailNav :active="section" />
       <p
         v-if="
-          fleet.selectionError === 'unavailable' ||
-          currentNode.freshness === 'stale'
+          selectionError === 'unavailable' || currentNode.freshness === 'stale'
         "
         class="m-0 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900"
         role="status"
       >
         {{
           $t(
-            fleet.selectionError === "unavailable"
+            selectionError === "unavailable"
               ? "fleetRefreshFailed"
               : "staleNode",
           )
@@ -228,7 +255,7 @@ function openPolicy(username: string): void {
         v-if="section === '#node-overview'"
         id="node-overview"
         :node="currentNode"
-        :stale="fleet.selectionError === 'unavailable'"
+        :stale="selectionError === 'unavailable'"
       >
         <div class="mb-4 grid gap-3">
           <div class="flex flex-wrap gap-2">
@@ -287,27 +314,23 @@ function openPolicy(username: string): void {
           >{{ currentOperation.agent_upgrade_target_version }}</code
         >
         <Button
-          v-if="
-            operationBusy &&
-            (currentOperation.state === 'unknown' ||
-              currentOperation.state === 'offline_pending')
-          "
+          v-if="operationBusy && canDetachOperation(currentOperation)"
           type="button"
           variant="ghost"
           size="icon-sm"
           :title="$t('stopTrackingOperation')"
           :aria-label="$t('stopTrackingOperation')"
-          @click="fleet.detachOperation"
+          @click="operations.detach(routeNodeId)"
         >
           <CircleStop aria-hidden="true" />
         </Button>
       </div>
       <p
-        v-if="operationBelongsToNode && fleet.operationError !== undefined"
+        v-if="operation?.error !== undefined"
         class="text-destructive m-0 text-sm break-words"
         role="alert"
       >
-        {{ fleet.operationError || $t("operationTrackingFailed") }}
+        {{ operation.error || $t("operationTrackingFailed") }}
       </p>
       <NodeTelemetryHistory
         v-if="section === '#node-overview'"
@@ -325,7 +348,7 @@ function openPolicy(username: string): void {
             {{ " "
             }}<NodeSessionCount
               :node="currentNode"
-              :stale="fleet.selectionError === 'unavailable'"
+              :stale="selectionError === 'unavailable'"
             />
           </div>
           <form
@@ -352,10 +375,10 @@ function openPolicy(username: string): void {
               $t("vpnAuditSearch")
             }}</Button>
           </form>
-          <NodeSectionState :state="fleet.sessionsState" />
-          <ul v-if="fleet.sessions.length" class="m-0 grid list-none p-0">
+          <NodeSectionState :state="sessionsState" />
+          <ul v-if="sessionItems.length" class="m-0 grid list-none p-0">
             <li
-              v-for="session in fleet.sessions"
+              v-for="session in sessionItems"
               :key="session.id"
               class="border-border flex items-center justify-between gap-2 border-b py-1.5 last:border-b-0"
             >
@@ -410,7 +433,7 @@ function openPolicy(username: string): void {
                   :disabled="
                     operationBusy ||
                     !readReady ||
-                    fleet.sessionsState !== 'ready' ||
+                    sessionsState !== 'ready' ||
                     !currentSessions(currentNode) ||
                     !currentNode.boot_id
                   "
@@ -430,7 +453,7 @@ function openPolicy(username: string): void {
                   :disabled="
                     operationBusy ||
                     !readReady ||
-                    fleet.sessionsState !== 'ready' ||
+                    sessionsState !== 'ready' ||
                     !currentSessions(currentNode) ||
                     !currentNode.boot_id
                   "
@@ -446,7 +469,7 @@ function openPolicy(username: string): void {
             </li>
           </ul>
           <p
-            v-else-if="fleet.sessionsState === 'ready'"
+            v-else-if="sessionsState === 'ready'"
             class="text-muted-foreground m-0 text-sm"
           >
             {{
@@ -458,17 +481,17 @@ function openPolicy(username: string): void {
             }}
           </p>
           <CursorNavigation
-            :previous="fleet.sessionsPrevious"
-            :next="!!fleet.sessionsNext"
-            :busy="fleet.sessionsState === 'loading'"
-            @move="fleet.moveSessions"
+            :previous="sessionsPrevious"
+            :next="!!sessionsNext"
+            :busy="sessionsState === 'loading'"
+            @move="sessions.move"
           />
         </div>
         <div class="grid gap-2">
           <h3 class="m-0 text-sm font-semibold">{{ $t("ipBans") }}</h3>
           <form
             class="flex flex-wrap gap-2"
-            @submit.prevent="fleet.setBanSearch(ipBanSearch.trim())"
+            @submit.prevent="setBanSearch(ipBanSearch.trim())"
           >
             <Input
               v-model="ipBanSearch"
@@ -482,10 +505,10 @@ function openPolicy(username: string): void {
               $t("vpnAuditSearch")
             }}</Button>
           </form>
-          <NodeSectionState :state="fleet.ipBansState" />
-          <ul v-if="fleet.ipBans.length" class="m-0 grid list-none p-0">
+          <NodeSectionState :state="bansState" />
+          <ul v-if="banItems.length" class="m-0 grid list-none p-0">
             <li
-              v-for="ban in fleet.ipBans"
+              v-for="ban in banItems"
               :key="ban.ip"
               class="border-border flex items-center justify-between gap-2 border-b py-1.5 last:border-b-0"
             >
@@ -498,9 +521,7 @@ function openPolicy(username: string): void {
                 type="button"
                 variant="ghost"
                 size="icon-sm"
-                :disabled="
-                  operationBusy || !readReady || fleet.ipBansState !== 'ready'
-                "
+                :disabled="operationBusy || !readReady || bansState !== 'ready'"
                 :title="$t('removeBan')"
                 :aria-label="$t('removeBan')"
                 @click="nodeAction?.open('unban', ban.ip, $t('removeBan'))"
@@ -510,7 +531,7 @@ function openPolicy(username: string): void {
             </li>
           </ul>
           <p
-            v-else-if="fleet.ipBansState === 'ready'"
+            v-else-if="bansState === 'ready'"
             class="text-muted-foreground m-0 text-sm"
           >
             {{
@@ -518,10 +539,10 @@ function openPolicy(username: string): void {
             }}
           </p>
           <CursorNavigation
-            :previous="fleet.bansPrevious"
-            :next="!!fleet.bansNext"
-            :busy="fleet.ipBansState === 'loading'"
-            @move="fleet.moveBans"
+            :previous="bansPrevious"
+            :next="!!bansNext"
+            :busy="bansState === 'loading'"
+            @move="bans.move"
           />
         </div>
       </SectionCard>
@@ -530,10 +551,8 @@ function openPolicy(username: string): void {
         v-if="section === '#node-users-groups'"
         :users="usersState"
         :groups="groupsState"
-        :busy="
-          operationBusy || !readReady || fleet.userGroupReadState !== 'ready'
-        "
-        :read-state="fleet.userGroupReadState"
+        :busy="operationBusy || !userGroupContext.readReady.value"
+        :read-state="userGroupReadState"
         :user-action="actionState('user.manage')"
         :group-action="actionState('group.manage')"
         @desired="(kind, name, version) => userGroup?.open(kind, name, version)"
@@ -593,7 +612,7 @@ function openPolicy(username: string): void {
       </SectionCard>
     </template>
 
-    <NodeActionDialog ref="nodeAction" :node-name="currentNode?.name" />
+    <NodeActionDialog ref="nodeAction" :context="actionContext" />
 
     <UserPolicyDialog
       v-if="policyDialog"
@@ -616,6 +635,6 @@ function openPolicy(username: string): void {
       :action-available="actionAvailable"
       :action-explanation="actionExplanation"
     />
-    <NodeUserGroupDialog ref="userGroup" :context="dialogContext" />
+    <NodeUserGroupDialog ref="userGroup" :context="userGroupContext" />
   </main>
 </template>

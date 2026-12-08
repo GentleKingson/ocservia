@@ -9,13 +9,14 @@ import {
 } from "vue";
 import { useI18n } from "vue-i18n";
 import type { ListVpnAuditRecordsRequest } from "@/api/events";
-import type { VpnAuditRecord } from "@/api/models";
+import type { NodeObservedState, VpnAuditRecord } from "@/api/models";
 import { listVpnAuditRecords } from "@/api/events";
 import { listNodes } from "@/api/nodes";
 import { downloadBlob } from "@/shared/download";
 import { bytes, duration } from "@/shared/metrics";
 import { formatTimestamp, sessionStartLabel } from "@/shared/timestamp";
 import { createReadRequest } from "@/shared/read-request";
+import { createCursorList } from "@/shared/cursor-pages";
 import SectionCard from "@/components/common/SectionCard.vue";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -37,12 +38,29 @@ const username = ref("");
 const nodeId = ref("");
 const since = ref("");
 const until = ref("");
-const items = shallowRef<VpnAuditRecord[]>();
-const reading = ref(false);
-const nextCursor = ref<string>();
 let submitted: ListVpnAuditRecordsRequest = {};
-const error = ref("");
-const reads = createReadRequest();
+const results = createCursorList((cursor, signal) => {
+  if (!cursor)
+    submitted = {
+      ...(username.value.trim() ? { username: username.value.trim() } : {}),
+      ...(nodeId.value.trim() ? { node_id: nodeId.value.trim() } : {}),
+      ...(since.value ? { since: new Date(since.value).toISOString() } : {}),
+      ...(until.value ? { until: new Date(until.value).toISOString() } : {}),
+      kind: kind.value,
+      ...(kind.value === "network" && destination.value.trim()
+        ? { destination_ip: destination.value.trim() }
+        : {}),
+      page_size: 200,
+    };
+  return listVpnAuditRecords(
+    { ...submitted, ...(cursor && { cursor }) },
+    signal,
+  );
+});
+const { items, loading: reading, cursor: nextCursor } = results;
+const error = computed(() =>
+  results.error.value ? t("vpnAuditLoadFailed") : "",
+);
 const exportReads = createReadRequest();
 const exporting = ref(false);
 const exportFailed = ref(false);
@@ -54,11 +72,27 @@ function cancelExport() {
   exportReads.cancel();
   exporting.value = false;
 }
-const nodeReads = createReadRequest();
-const nodes = shallowRef<{ id: string; name: string }[]>([]);
-const nodesNext = ref<string>();
 const nodeSearch = ref("");
-const selectedNode = shallowRef<{ id: string; name: string }>();
+const nodeList = createCursorList((cursor, signal) =>
+  listNodes(
+    {
+      q: nodeSearch.value.trim(),
+      sort: "name",
+      page_size: 50,
+      ...(cursor && { cursor }),
+    },
+    signal,
+  ),
+);
+const {
+  cursor: nodesNext,
+  loading: nodesLoading,
+  error: nodesFailed,
+} = nodeList;
+const nodes = computed(() => [
+  ...new Map(nodeList.items.value?.map((node) => [node.id, node])).values(),
+]);
+const selectedNode = shallowRef<NodeObservedState>();
 const nodeOptions = computed(() =>
   selectedNode.value &&
   !nodes.value.some((n) => n.id === selectedNode.value?.id)
@@ -71,53 +105,20 @@ watch(nodeId, (id) => {
 let nodeSearchTimer: ReturnType<typeof setTimeout> | undefined;
 watch(nodeSearch, () => {
   clearTimeout(nodeSearchTimer);
-  nodeReads.cancel();
-  nodesLoading.value = false;
-  nodes.value = [];
-  nodesNext.value = undefined;
+  nodeList.reset();
   nodeSearchTimer = setTimeout(() => void loadNodes(), 300);
 });
-const nodesFailed = ref(false);
-const nodesLoading = ref(false);
 onMounted(() => void loadNodes());
 onBeforeUnmount(() => {
-  reads.cancel();
+  results.cancel();
   exportReads.cancel();
-  nodeReads.cancel();
+  nodeList.cancel();
   clearTimeout(nodeSearchTimer);
 });
 
-async function loadNodes() {
-  if (nodeReads.pending) return;
+function loadNodes() {
   clearTimeout(nodeSearchTimer);
-  const read = nodeReads.begin();
-  nodesLoading.value = true;
-  nodesFailed.value = false;
-  const cursor = nodesNext.value;
-  try {
-    const page = await listNodes(
-      {
-        q: nodeSearch.value.trim(),
-        sort: "name",
-        page_size: 50,
-        ...(cursor ? { cursor } : {}),
-      },
-      read.signal,
-    );
-    if (!read.current()) return;
-    const seen = new Set(nodes.value.map(({ id }) => id));
-    nodes.value = [
-      ...nodes.value,
-      ...page.items
-        .filter(({ id }) => !seen.has(id))
-        .map(({ id, name }) => ({ id, name })),
-    ];
-    nodesNext.value = page.page.next_cursor;
-  } catch {
-    if (read.current()) nodesFailed.value = true;
-  } finally {
-    if (read.finish()) nodesLoading.value = false;
-  }
+  return nodeList.load(!!nodesNext.value);
 }
 
 function setKind(value: unknown) {
@@ -126,47 +127,13 @@ function setKind(value: unknown) {
 }
 
 async function search(more = false) {
-  const read = reads.begin();
-  reading.value = true;
   if (!more) {
-    exportReads.cancel();
-    exporting.value = false;
+    cancelExport();
     exportFailed.value = false;
     exportLimited.value = false;
-    items.value = undefined;
-    nextCursor.value = undefined;
+    results.reset();
   }
-  error.value = "";
-  try {
-    if (!more)
-      submitted = {
-        ...(username.value.trim() ? { username: username.value.trim() } : {}),
-        ...(nodeId.value.trim() ? { node_id: nodeId.value.trim() } : {}),
-        ...(since.value ? { since: new Date(since.value).toISOString() } : {}),
-        ...(until.value ? { until: new Date(until.value).toISOString() } : {}),
-        kind: kind.value,
-        ...(kind.value === "network" && destination.value.trim()
-          ? { destination_ip: destination.value.trim() }
-          : {}),
-        page_size: 200,
-      };
-    const page = await listVpnAuditRecords(
-      {
-        ...submitted,
-        ...(more && nextCursor.value ? { cursor: nextCursor.value } : {}),
-      },
-      read.signal,
-    );
-    if (read.current()) {
-      items.value = more ? [...(items.value ?? []), ...page.items] : page.items;
-      displayed.value = submitted.kind ?? "sessions";
-      nextCursor.value = page.page.next_cursor;
-    }
-  } catch {
-    if (read.current()) error.value = t("vpnAuditLoadFailed");
-  } finally {
-    if (read.finish()) reading.value = false;
-  }
+  if (await results.load(more)) displayed.value = submitted.kind ?? "sessions";
 }
 
 function recordDuration(row: VpnAuditRecord) {

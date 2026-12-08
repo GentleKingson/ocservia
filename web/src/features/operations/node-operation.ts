@@ -1,6 +1,8 @@
-import { ref } from "vue";
+import { onScopeDispose, shallowReactive } from "vue";
+import { defineStore } from "pinia";
 import type { Operation } from "@/api/models";
 import { getOperation } from "@/api/operations";
+import { cachedWorkspaceId } from "@/api/workspace";
 import { createReadRequest } from "@/shared/read-request";
 import { abortableDelay } from "@/shared/abortable-delay";
 
@@ -12,14 +14,24 @@ const terminalStates = new Set([
   "drifted",
   "superseded",
 ]);
-// A reconciled agent upgrade ends in one of the family outcomes; unknown is
-// terminal there because no retry of the same upgrade may be inferred.
+export function isAgentUpgrade(operation: Operation): boolean {
+  return operation.kind === "agent_upgrade" || !!operation.agent_upgrade_state;
+}
+
+// An upgrade's unknown is final; only ordinary unknown commands reconcile.
+function recovery(operation: Operation) {
+  if (operation.state === "offline_pending") return "offline";
+  if (operation.state === "unknown" && !isAgentUpgrade(operation))
+    return "unknown";
+}
+
 const recoveryPollDelays = [1_500, 3_000, 5_000] as const;
 
-function pollDelay(state: Operation["state"], recoveryAttempt: number): number {
-  if (state === "offline_pending")
+function pollDelay(operation: Operation, recoveryAttempt: number): number {
+  const mode = recovery(operation);
+  if (mode === "offline")
     return Math.min(5_000 * 2 ** Math.min(recoveryAttempt, 4), 60_000);
-  if (state !== "unknown") return 750;
+  if (mode !== "unknown") return 750;
   return (
     recoveryPollDelays[
       Math.min(recoveryAttempt, recoveryPollDelays.length - 1)
@@ -51,88 +63,83 @@ async function waitForVisiblePage(signal: AbortSignal): Promise<void> {
   });
 }
 
-// Command tracking owns its cancellation and recovery independently of node reads.
-export function createNodeOperation() {
-  const latestOperation = ref<Operation>();
-  const operationNodeId = ref<string>();
-  const operationTracking = ref(false);
-  const operationError = ref<string>();
-  const reads = createReadRequest();
+// Navigation and observation reads never cancel an accepted operation.
+export const useNodeOperations = defineStore("node-operations", () => {
+  const byNode = shallowReactive(
+    new Map<
+      string,
+      {
+        latest: Operation | undefined;
+        tracking: boolean;
+        error: string | undefined;
+        reads: ReturnType<typeof createReadRequest>;
+      }
+    >(),
+  );
+
   async function track(
     nodeId: string,
     create: (signal: AbortSignal) => Promise<Operation>,
-    stopOnUnknown = false,
-  ): Promise<boolean | undefined> {
-    if (operationTracking.value) return;
-    const request = reads.begin();
-    latestOperation.value = undefined;
-    operationNodeId.value = nodeId;
-    operationTracking.value = true;
-    function observeOperation(operation: Operation): void {
-      if (operation.node_id !== nodeId)
-        throw new Error("Operation does not belong to the selected node");
-      latestOperation.value = operation;
-    }
-    operationError.value = undefined;
+  ): Promise<void> {
+    const workspaceId = cachedWorkspaceId();
+    if (!workspaceId || byNode.get(nodeId)?.tracking) return;
+    const entry = shallowReactive({
+      latest: undefined as Operation | undefined,
+      tracking: true,
+      error: undefined as string | undefined,
+      reads: createReadRequest(),
+    });
+    byNode.set(nodeId, entry);
+    const request = entry.reads.begin();
+    const current = () =>
+      request.current() && cachedWorkspaceId() === workspaceId;
     try {
-      let currentOperation = await create(request.signal);
-      if (!request.current()) return;
-      observeOperation(currentOperation);
+      let operation = await create(request.signal);
+      const operationId = operation.id;
       let recoveryAttempt = 0;
-      while (
-        !terminalStates.has(currentOperation.state) &&
-        !(stopOnUnknown && currentOperation.state === "unknown")
-      ) {
+      while (current()) {
+        if (operation.node_id !== nodeId || operation.id !== operationId)
+          throw new Error("Unexpected operation response");
+        entry.latest = operation;
+        if (
+          terminalStates.has(operation.state) ||
+          (operation.state === "unknown" && !recovery(operation))
+        )
+          return;
         await abortableDelay(
-          pollDelay(currentOperation.state, recoveryAttempt),
+          pollDelay(operation, recoveryAttempt),
           request.signal,
           "Operation polling aborted",
         );
-        if (currentOperation.state === "offline_pending")
-          await waitForVisiblePage(request.signal);
-        if (!request.current()) return;
-        const nextOperation = await getOperation(
-          currentOperation.id,
-          request.signal,
-        );
-        if (!request.current()) return;
-        observeOperation(nextOperation);
+        await waitForVisiblePage(request.signal);
+        if (!current()) return;
+        const nextOperation = await getOperation(operationId, request.signal);
         recoveryAttempt =
-          nextOperation.state === currentOperation.state
-            ? recoveryAttempt + 1
-            : 0;
-        currentOperation = nextOperation;
+          nextOperation.state === operation.state ? recoveryAttempt + 1 : 0;
+        operation = nextOperation;
       }
-      return currentOperation.state === "succeeded";
     } catch (error) {
-      if (!request.current() || request.signal.aborted) return;
-      operationError.value = error instanceof Error ? error.message : "";
+      if (current()) entry.error = error instanceof Error ? error.message : "";
     } finally {
-      if (request.finish()) {
-        operationTracking.value = false;
-      }
+      if (request.finish()) entry.tracking = false;
     }
   }
 
-  function detachOperation(): void {
-    reads.cancel();
-    operationTracking.value = false;
+  function detach(nodeId: string): void {
+    const entry = byNode.get(nodeId);
+    if (!entry) return;
+    entry.reads.cancel();
+    entry.tracking = false;
   }
 
-  function clearOperation(): void {
-    detachOperation();
-    latestOperation.value = undefined;
-    operationNodeId.value = undefined;
-    operationError.value = undefined;
+  function reset(): void {
+    for (const nodeId of byNode.keys()) detach(nodeId);
+    byNode.clear();
   }
+  onScopeDispose(reset);
+  return { byNode, track, detach, reset };
+});
 
-  return {
-    latestOperation,
-    operationNodeId,
-    operationTracking,
-    operationError,
-    track,
-    detachOperation,
-    clearOperation,
-  };
+export function canDetachOperation(operation: Operation): boolean {
+  return recovery(operation) !== undefined;
 }

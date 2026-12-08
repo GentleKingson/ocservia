@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { BuildInfo, Workspace } from "@/api/models";
+import type { BuildInfo } from "@/api/models";
 import { ResponseError } from "@/api/transport";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -9,11 +9,10 @@ import DataState from "../components/common/DataState.vue";
 import FormField from "../components/common/FormField.vue";
 import PageHeader from "../components/common/PageHeader.vue";
 import SectionCard from "../components/common/SectionCard.vue";
-import { getWorkspace } from "../api/workspace";
+import { getWorkspace, workspace } from "../api/workspace";
 import { changeLocalPassword, getVersion } from "../api/platform";
 import { createReadRequest } from "../shared/read-request";
 
-const workspace = ref<Workspace>();
 const buildInfo = ref<BuildInfo>();
 const loading = ref(true);
 const unavailable = ref(false);
@@ -69,7 +68,7 @@ async function loadWorkspace(): Promise<void> {
   buildUnavailable.value = false;
   buildInfo.value = undefined;
   try {
-    const [workspaceResult, buildResult] = await Promise.all([
+    const [, buildResult] = await Promise.all([
       getWorkspace(),
       getVersion().then(
         (value) => ({ value, unavailable: false }),
@@ -77,12 +76,10 @@ async function loadWorkspace(): Promise<void> {
       ),
     ]);
     if (!request.current()) return;
-    workspace.value = workspaceResult;
     buildInfo.value = buildResult.value;
     buildUnavailable.value = buildResult.unavailable;
   } catch {
     if (!request.current()) return;
-    workspace.value = undefined;
     unavailable.value = true;
   } finally {
     if (request.finish()) loading.value = false;

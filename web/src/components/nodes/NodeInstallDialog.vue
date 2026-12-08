@@ -1,10 +1,9 @@
 <script setup lang="ts">
 import { ResponseError } from "@/api/transport";
-import type { Workspace } from "@/api/models";
 import { defaultWindow, useEventListener } from "@vueuse/core";
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { createNodeBootstrapToken } from "../../api/enrollment";
-import { getWorkspace } from "../../api/workspace";
+import { getWorkspace, workspace } from "../../api/workspace";
 import {
   installCommand,
   validInstallConfig,
@@ -25,7 +24,6 @@ const config = ref<NodeInstallConfig>({
 });
 const fields: (keyof NodeInstallConfig)[] = ["name", "environment", "release"];
 const step = ref(1);
-const workspace = ref<Workspace>();
 const token = ref("");
 const expires = ref("");
 const error = ref("");
@@ -51,8 +49,7 @@ onBeforeUnmount(clear);
 useEventListener(defaultWindow, "pagehide", close);
 onMounted(async () => {
   try {
-    const selected = await getWorkspace();
-    if (isActive()) workspace.value = selected;
+    await getWorkspace();
   } catch {
     if (isActive()) error.value = "installWorkspaceFailed";
   }

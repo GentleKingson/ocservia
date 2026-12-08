@@ -1,4 +1,5 @@
 import type { AgentRollout, AgentRolloutNode, Operation } from "@/api/models";
+import { isAgentUpgrade } from "./node-operation";
 
 // Presentation only: the tone never decides polling or terminal state. A
 // plain operation's unknown is still being recovered (warning), while the
@@ -15,7 +16,7 @@ const operationTones: Record<string, StateTone> = {
 };
 
 export function operationTone(operation: Operation): StateTone {
-  if (operation.agent_upgrade_state && operation.state === "unknown")
+  if (isAgentUpgrade(operation) && operation.state === "unknown")
     return "danger";
   return operationTones[operation.state] ?? "neutral";
 }

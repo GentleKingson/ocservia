@@ -14,6 +14,7 @@ import { useI18n } from "vue-i18n";
 import { useRoute } from "vue-router";
 
 import { getAgentRollout, resumeAgentRollout } from "../api/agents";
+import { cachedWorkspaceId } from "../api/workspace";
 import DataState from "../components/common/DataState.vue";
 import PageHeader from "../components/common/PageHeader.vue";
 import SectionCard from "../components/common/SectionCard.vue";
@@ -139,11 +140,16 @@ async function refresh(): Promise<void> {
   if (resuming.value || !isPageActive()) return;
   const rolloutId = String(route.params.rolloutId ?? "");
   if (!rolloutId) return;
+  const workspaceId = cachedWorkspaceId();
   const request = reads.begin();
   try {
     const value = await getAgentRollout(rolloutId, request.signal);
     if (!request.current()) return;
-    if (value.id !== rolloutId) throw new Error("unexpected rollout response");
+    if (
+      value.id !== rolloutId ||
+      (workspaceId && value.workspace_id !== workspaceId)
+    )
+      throw new Error("unexpected rollout response");
     rollout.value = value;
     unavailable.value = false;
     notFound.value = false;
@@ -166,22 +172,31 @@ async function refresh(): Promise<void> {
 
 async function resume(): Promise<void> {
   const value = rollout.value;
-  if (!value || unavailable.value || resuming.value || resumeBlocked.value)
+  if (
+    !value ||
+    value.state !== "paused" ||
+    value.workspace_id !== cachedWorkspaceId() ||
+    unavailable.value ||
+    resuming.value ||
+    resumeBlocked.value
+  )
     return;
   invalidate();
   const ticket = sequence;
+  const current = () =>
+    ticket === sequence && cachedWorkspaceId() === value.workspace_id;
   resuming.value = true;
   resumeError.value = "";
   try {
     const result = await resumeAgentRollout(value.id);
-    if (ticket !== sequence) return;
+    if (!current()) return;
     if (result.id !== value.id || result.workspace_id !== value.workspace_id)
       throw new Error(t("rolloutResumeUnconfirmed"));
     rollout.value = result;
     if (!activeStates.has(result.state)) foregroundRefresh.stop();
     else foregroundRefresh.start(false);
   } catch (cause) {
-    if (ticket !== sequence) return;
+    if (!current()) return;
     // A lost POST response is not permission to send the resume again; only
     // a fresh read of the server state re-enables the action.
     resumeBlocked.value = true;
@@ -192,11 +207,11 @@ async function resume(): Promise<void> {
     foregroundRefresh.request();
   } finally {
     // The next scheduled read follows a confirmed resume.
-    if (ticket === sequence) resuming.value = false;
+    if (current()) resuming.value = false;
   }
 }
 
-watch(() => route.params.rolloutId, reload);
+watch(() => route.params.rolloutId, reload, { flush: "sync" });
 onMounted(() => {
   foregroundRefresh.start();
 });

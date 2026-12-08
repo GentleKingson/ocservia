@@ -244,9 +244,10 @@ export function useNodeConfiguration({
           resourceId: plan.id,
           operationId: operation.id,
         });
+        const tracking = trackOperation(context, operation);
         if (!configWorkflow.isCurrent(context)) return;
         configDialog.value = false;
-        await trackOperation(operation.id);
+        await tracking;
       },
     });
   }

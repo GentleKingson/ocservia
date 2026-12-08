@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { ResponseError } from "@/api/transport";
-import type { Workspace } from "@/api/models";
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 
@@ -8,28 +7,31 @@ import { Button } from "@/components/ui/button";
 import AppHeader from "./components/layout/AppHeader.vue";
 import AppSidebar from "./components/layout/AppSidebar.vue";
 import { consumeLoginReturnPath } from "./shared/session";
-import { clearSession, getWorkspace } from "./api/workspace";
+import { clearSession, getWorkspace, workspace } from "./api/workspace";
 import { useReadinessStore } from "./shared/readiness";
-import { useFleetStore } from "./shared/fleet";
+import { usePlatformEvents } from "./shared/platform-events";
+import { useNodeOperations } from "./features/operations/node-operation";
 import { reloadableNavigation } from "./shared/routes";
 
 import { createForegroundRefresh } from "./shared/foreground-refresh";
 
 const readiness = useReadinessStore();
 const router = useRouter();
-const fleet = useFleetStore();
-watch(
-  () => router.currentRoute.value.name,
-  (name) => {
-    if (name !== "overview" && name !== "nodes" && name !== "node-detail")
-      fleet.stop();
-  },
-);
+const platform = usePlatformEvents();
+const operations = useNodeOperations();
 const isLogin = computed(() => router.currentRoute.value.name === "login");
-const workspace = ref<Workspace>();
-// The shell stays hidden until the session is confirmed, so signed-out
-// visits go to the login page without rendering the console first.
+const workspaceId = computed(() => workspace.value?.id);
+// Do not flash the console before checking the session.
 const authenticated = ref(false);
+watch(
+  [isLogin, workspaceId, authenticated],
+  ([login, id, signedIn]) => {
+    platform.reset();
+    operations.reset();
+    if (!login && signedIn) platform.start(Boolean(id));
+  },
+  { immediate: true, flush: "sync" },
+);
 const foregroundRefresh = createForegroundRefresh(
   () => readiness.refresh(),
   () => (readiness.isReady ? 60_000 : 15_000),
@@ -43,9 +45,7 @@ onMounted(async () => {
     async (login, _, onCleanup) => {
       foregroundRefresh.stop();
       if (login) {
-        fleet.disconnect();
         clearSession();
-        workspace.value = undefined;
         authenticated.value = false;
         return;
       }
@@ -55,9 +55,8 @@ onMounted(async () => {
       });
       foregroundRefresh.start();
       try {
-        const selected = await getWorkspace();
+        await getWorkspace();
         if (lifecycle.signal.aborted) return;
-        workspace.value = selected;
         authenticated.value = true;
         const returnTo = consumeLoginReturnPath();
         if (returnTo && returnTo !== router.currentRoute.value.fullPath) {
@@ -73,12 +72,13 @@ onMounted(async () => {
           authenticated.value = true;
       }
     },
-    { immediate: true },
+    { immediate: true, flush: "sync" },
   );
 });
 onBeforeUnmount(() => {
-  fleet.disconnect();
   stopLoginWatch?.();
+  platform.reset();
+  operations.reset();
   foregroundRefresh.stop();
 });
 
@@ -116,6 +116,7 @@ function focusMainContent(): void {
   <RouterView v-if="isLogin" />
   <div
     v-else-if="authenticated"
+    :key="workspaceId"
     class="bg-sidebar min-h-screen md:grid md:grid-cols-[4rem_minmax(0,1fr)] xl:grid-cols-[14rem_minmax(0,1fr)]"
   >
     <a

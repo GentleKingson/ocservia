@@ -1,4 +1,5 @@
 import type { Operation } from "@/api/models";
+import { isAgentUpgrade } from "@/features/operations/node-operation";
 
 // The reconciled upgrade lifecycle gets its own progress words: an
 // acknowledged schedule is only the restart window, never success, and
@@ -15,7 +16,7 @@ const upgradeStateLabels: Record<string, string> = {
 };
 
 export function operationStatusKey(operation: Operation): string {
-  if (operation.agent_upgrade_state)
+  if (isAgentUpgrade(operation))
     return (
       upgradeStateLabels[operation.state] ?? "operation_" + operation.state
     );

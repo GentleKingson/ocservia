@@ -30,9 +30,9 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { createReadRequest } from "../shared/read-request";
+import { createCursorList } from "../shared/cursor-pages";
 import { formatTimestamp } from "../shared/timestamp";
 
-const operations = shallowRef<Operation[]>([]);
 const { t } = useI18n();
 const rollouts = shallowRef<AgentRollout[]>([]);
 const rolloutsUnavailable = ref(false);
@@ -42,12 +42,19 @@ const selectedId = ref<string>();
 const selectedOperation = shallowRef<Operation>();
 const detailLoading = ref(false);
 const detailFailed = ref(false);
-const loading = ref(false);
 const rolloutLoading = ref(true);
-const error = ref("");
-const hasMore = ref(false);
-const nextCursor = ref<string>();
-const operationReads = createReadRequest();
+const list = createCursorList((cursor, signal) =>
+  listOperations(cursor, signal, active.value),
+);
+const { loading, cursor: nextCursor } = list;
+const operations = computed(() => list.items.value ?? []);
+const error = computed(() => {
+  const failure = list.error.value;
+  return failure
+    ? (failure.cause instanceof Error && failure.cause.message) ||
+        t("operationsUnavailable")
+    : "";
+});
 const rolloutReads = createReadRequest();
 const detailReads = createReadRequest();
 
@@ -72,37 +79,6 @@ function selectOperation(id: string): void {
   void loadDetail();
 }
 
-async function loadOperations(reset = true): Promise<void> {
-  const request = operationReads.begin();
-  if (reset) {
-    nextCursor.value = undefined;
-    hasMore.value = false;
-  }
-  loading.value = true;
-  error.value = "";
-  try {
-    const page = await listOperations(
-      reset ? undefined : nextCursor.value,
-      request.signal,
-      active.value,
-    );
-    if (!request.current()) return;
-    operations.value = reset
-      ? page.items
-      : [...operations.value, ...page.items];
-    hasMore.value = page.page.has_more && Boolean(page.page.next_cursor);
-    nextCursor.value = page.page.next_cursor;
-  } catch (cause) {
-    if (!request.current()) return;
-    error.value =
-      (cause instanceof Error && cause.message) || t("operationsUnavailable");
-  } finally {
-    if (request.finish()) {
-      loading.value = false;
-    }
-  }
-}
-
 async function loadRollouts(): Promise<void> {
   const request = rolloutReads.begin();
   rolloutLoading.value = true;
@@ -120,7 +96,7 @@ async function loadRollouts(): Promise<void> {
 }
 
 function refresh(): void {
-  void loadOperations();
+  void list.load();
   if (!active.value) void loadRollouts();
   void loadDetail();
 }
@@ -129,11 +105,12 @@ onMounted(() => {
   refresh();
 });
 watch(active, () => {
-  operations.value = [];
+  list.reset();
+  if (active.value) rolloutReads.cancel();
   refresh();
 });
 onBeforeUnmount(() => {
-  operationReads.cancel();
+  list.cancel();
   rolloutReads.cancel();
   detailReads.cancel();
 });
@@ -324,12 +301,12 @@ onBeforeUnmount(() => {
         </TableBody>
       </Table>
       <Button
-        v-if="hasMore"
+        v-if="nextCursor"
         type="button"
         variant="outline"
         class="justify-self-center"
         :disabled="loading"
-        @click="loadOperations(false)"
+        @click="list.load(true)"
       >
         {{ $t("loadMore") }}
       </Button>

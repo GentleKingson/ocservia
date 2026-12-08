@@ -5,9 +5,10 @@ import tseslint from "typescript-eslint";
 
 // Match relative imports at any depth and the `@/` source alias.
 const pageOwnedImports = {
-  regex: "(^|/)(views(/|$)|shared/(router|fleet)(\\.[^/]+)?$)|^vue-router(/|$)",
+  regex:
+    "(^|/)(views(/|$)|shared/(router|platform-events)(\\.[^/]+)?$)|^vue-router(/|$)",
   message:
-    "Keep routing and Fleet state in page composition; use API modules and injected context/tracking callbacks.",
+    "Keep routing and platform refresh in page composition; use API modules and injected context/tracking callbacks.",
 };
 
 // Keep extraFileExtensions identical across all projectService blocks so

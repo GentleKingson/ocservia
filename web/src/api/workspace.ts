@@ -1,15 +1,17 @@
+import { computed, shallowRef } from "vue";
 import type { Schemas, Workspace } from "./models";
 import { client, read } from "./transport";
 
-let session: Schemas["AdminSession"] | undefined;
+const session = shallowRef<Schemas["AdminSession"]>();
+export const workspace = computed(() => session.value?.workspace);
 let sessionRequest: Promise<Schemas["AdminSession"]> | undefined;
 
 function getSession(refresh = false): Promise<Schemas["AdminSession"]> {
   if (sessionRequest) return sessionRequest;
-  if (session && !refresh) return Promise.resolve(session);
+  if (session.value && !refresh) return Promise.resolve(session.value);
   const request = read(client.GET("/auth/session", { cache: "no-store" }))
     .then((value) => {
-      if (sessionRequest === request) session = value;
+      if (sessionRequest === request) session.value = value;
       return value;
     })
     .finally(() => {
@@ -28,10 +30,10 @@ export function refreshSession(): Promise<Schemas["AdminSession"]> {
 }
 
 export function clearSession(): void {
-  session = undefined;
   sessionRequest = undefined;
+  session.value = undefined;
 }
 
 export function cachedWorkspaceId(): string | undefined {
-  return session?.workspace.id;
+  return workspace.value?.id;
 }

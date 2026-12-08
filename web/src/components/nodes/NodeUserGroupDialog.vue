@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { Ref } from "vue";
 import { ResponseError } from "@/api/transport";
-import type { NodeObservedState } from "@/api/models";
+import type { NodeObservedState, UserGroupResourceState } from "@/api/models";
 import type { DesiredDialogKind } from "@/shared/desired-recovery";
 import { ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
@@ -18,17 +18,19 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import FormField from "@/components/common/FormField.vue";
 import OperationDialog from "@/components/common/OperationDialog.vue";
-import { useFleetStore } from "@/shared/fleet";
+import { useNodeOperations } from "@/features/operations/node-operation";
 import { createNodeWorkflow } from "@/features/node-workflow";
 
 const props = defineProps<{
-  context: { currentNode: Readonly<Ref<NodeObservedState | undefined>> };
+  context: {
+    currentNode: Readonly<Ref<NodeObservedState | undefined>>;
+    readReady: Readonly<Ref<boolean>>;
+    userGroupState: Readonly<Ref<UserGroupResourceState[] | undefined>>;
+  };
 }>();
-const { currentNode } = props.context;
-const fleet = useFleetStore();
+const { currentNode, readReady, userGroupState } = props.context;
+const operations = useNodeOperations();
 const { t } = useI18n();
-const readReady = () =>
-  fleet.userGroupReadState === "ready" && !fleet.selectionError;
 const desiredDialog = ref<{
   kind: DesiredDialogKind;
   name: string;
@@ -50,7 +52,7 @@ function openDesired(kind: DesiredDialogKind, name = "", version = 0): void {
   groupMembers.value =
     kind === "group"
       ? (
-          fleet.userGroupState.find(
+          userGroupState.value?.find(
             (item) => item.kind === "group" && item.name === name,
           )?.desired_members ?? []
         ).join(", ")
@@ -75,6 +77,14 @@ watch(
   { flush: "sync" },
 );
 
+function canSubmit(nodeId: string): boolean {
+  return (
+    readReady.value &&
+    !!cachedWorkspaceId() &&
+    !operations.byNode.get(nodeId)?.tracking
+  );
+}
+
 async function submitDesired(): Promise<void> {
   const dialog = desiredDialog.value;
   const explanation = desiredReason.value.trim();
@@ -84,14 +94,14 @@ async function submitDesired(): Promise<void> {
     !explanation ||
     !nodeId ||
     desiredLoading.value ||
-    !readReady()
+    !canSubmit(nodeId)
   )
     return;
   const name = desiredName.value.trim();
   const context = desiredWorkflow.begin(nodeId);
   desiredLoading.value = true;
   desiredError.value = "";
-  // UTF-8 bytes are transient and never passed to the API or fleet store.
+  // UTF-8 bytes are transient and never passed to the API or operation tracker.
   const plaintext = new TextEncoder().encode(desiredPassword.value);
   desiredPassword.value = "";
   try {
@@ -106,15 +116,15 @@ async function submitDesired(): Promise<void> {
         nodeId,
       );
       if (!desiredWorkflow.isCurrent(context)) return;
-      if (!readReady()) {
+      if (!canSubmit(nodeId)) {
         desiredError.value = t("nodeSectionStale");
         return;
       }
       desiredDialog.value = undefined;
-      await fleet.runUserGroupOperation((node, signal) =>
+      await operations.track(nodeId, (signal) =>
         setUserPassword(
           action,
-          node.id,
+          nodeId,
           action === "create" ? name : dialog.name,
           dialog.version,
           sealed.ciphertext,
@@ -126,10 +136,10 @@ async function submitDesired(): Promise<void> {
     } else {
       desiredDialog.value = undefined;
       if (action === "disable" || action === "enable")
-        await fleet.runUserGroupOperation((node, signal) =>
+        await operations.track(nodeId, (signal) =>
           setUserEnabled(
             action,
-            node.id,
+            nodeId,
             dialog.name,
             dialog.version,
             explanation,
@@ -137,9 +147,9 @@ async function submitDesired(): Promise<void> {
           ),
         );
       else
-        await fleet.runUserGroupOperation((node, signal) =>
+        await operations.track(nodeId, (signal) =>
           applyGroup(
-            node.id,
+            nodeId,
             dialog.name || name,
             dialog.version,
             groupMembers.value
@@ -255,7 +265,7 @@ defineExpose({ open: openDesired, close });
         :variant="desiredDialog.kind === 'disable' ? 'destructive' : 'default'"
         :disabled="
           desiredLoading ||
-          !readReady() ||
+          !readReady ||
           !desiredReason.trim() ||
           ((desiredDialog.kind === 'create' ||
             desiredDialog.kind === 'rotate') &&

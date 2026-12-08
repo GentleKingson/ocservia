@@ -5,16 +5,18 @@ import {
   onBeforeUnmount,
   onMounted,
   ref,
+  shallowRef,
   useTemplateRef,
   watch,
 } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRoute, useRouter } from "vue-router";
 import { revokeNode } from "@/api/enrollment";
+import { cachedWorkspaceId } from "@/api/workspace";
 import { ResponseError } from "@/api/transport";
 import OperationDialog from "../components/common/OperationDialog.vue";
 import type { NodeObservedState } from "@/api/models";
-import type { NodeListQuery } from "@/api/nodes";
+import { listNodes, type NodeListQuery } from "@/api/nodes";
 
 import CursorNavigation from "../components/common/CursorNavigation.vue";
 import DataState from "../components/common/DataState.vue";
@@ -44,11 +46,20 @@ import {
   type NodeListState,
 } from "../features/nodes/node-list";
 import { agentVersionBadge } from "../shared/agent-version";
-import { useFleetStore } from "../shared/fleet";
+import { cursorNavigation } from "@/shared/cursor-pages";
+import {
+  createForegroundRefresh,
+  isPageActive,
+} from "@/shared/foreground-refresh";
+import {
+  isConnectionEvent,
+  usePlatformEvents,
+  watchPlatformRefresh,
+} from "@/shared/platform-events";
+import { createReadRequest } from "@/shared/read-request";
 import { relativeTimestamp } from "../shared/timestamp";
 import { pathLatency } from "../shared/metrics";
 
-const fleet = useFleetStore();
 const route = useRoute();
 const router = useRouter();
 const { locale } = useI18n();
@@ -85,15 +96,68 @@ const query = computed<NodeListQuery>((previous) => {
     ? previous
     : next;
 });
+const visibleNodes = shallowRef<NodeObservedState[]>([]);
+const nav = cursorNavigation();
+const nodesPrevious = nav.previous;
+const nodesNext = ref<string>();
+const loading = ref(false);
+const initialized = ref(false);
+const unavailable = ref(false);
+const reads = createReadRequest();
+async function refresh(): Promise<void> {
+  if (!isPageActive()) return;
+  const request = reads.begin();
+  loading.value = true;
+  try {
+    const cursor = nav.cursor();
+    const page = await listNodes(
+      { page_size: 50, ...query.value, ...(cursor && { cursor }) },
+      request.signal,
+    );
+    if (!request.current()) return;
+    visibleNodes.value = page.items;
+    nodesNext.value = page.page.next_cursor;
+    initialized.value = true;
+    unavailable.value = false;
+  } catch {
+    if (request.current()) unavailable.value = true;
+  } finally {
+    if (request.finish()) loading.value = false;
+  }
+}
+const platform = usePlatformEvents();
+const foreground = createForegroundRefresh(
+  refresh,
+  () => (platform.connected && !unavailable.value ? 60_000 : 15_000),
+  () => {
+    reads.cancel();
+    loading.value = false;
+  },
+);
+watchPlatformRefresh(foreground, (event) => isConnectionEvent(event.type));
 onMounted(() => {
-  fleet.start("nodes");
-  fleet.setNodesQuery(query.value);
+  foreground.start();
 });
-watch(query, (value) => {
-  fleet.setNodesQuery(value);
-});
+onBeforeUnmount(foreground.stop);
 
-const visibleNodes = computed(() => fleet.nodes);
+function readPage(delay = 0): void {
+  reads.cancel();
+  visibleNodes.value = [];
+  nodesNext.value = undefined;
+  loading.value = true;
+  foreground.request(delay);
+}
+watch(
+  query,
+  () => {
+    nav.reset();
+    readPage(200);
+  },
+  { flush: "sync" },
+);
+function moveNodes(direction: -1 | 1): void {
+  if (nav.move(direction, nodesNext.value)) readPage();
+}
 const visibleColumns = computed(() => new Set(listState.value.columns));
 const showColumn = (column: NodeListState["columns"][number]) =>
   visibleColumns.value.has(column);
@@ -142,7 +206,7 @@ async function confirmRevocation() {
     await revokeNode(node.id, "Revoke node from Nodes console", request.signal);
     if (request.signal.aborted) return;
     closeRevocation();
-    void fleet.rebuild();
+    foreground.request();
   } catch (error) {
     if (request.signal.aborted) return;
     revocationError.value =
@@ -236,19 +300,19 @@ async function handleRolloutStarted(rolloutId: string): Promise<void> {
       </template>
     </OperationDialog>
 
-    <div v-if="!fleet.initialized && fleet.unavailable && !fleet.loading">
+    <div v-if="!initialized && unavailable && !loading">
       <DataState kind="error" :message="$t('fleetLoadFailed')" />
       <Button
         type="button"
         variant="outline"
         class="mt-3"
-        @click="fleet.rebuild()"
+        @click="foreground.request()"
       >
         {{ $t("retry") }}
       </Button>
     </div>
     <DataState
-      v-else-if="!fleet.initialized"
+      v-else-if="!initialized"
       kind="loading"
       :message="$t('loading')"
     />
@@ -256,7 +320,7 @@ async function handleRolloutStarted(rolloutId: string): Promise<void> {
     <template v-else>
       <section class="min-w-0">
         <p
-          v-if="fleet.unavailable"
+          v-if="unavailable"
           class="text-destructive mb-2 text-sm"
           role="status"
         >
@@ -311,7 +375,7 @@ async function handleRolloutStarted(rolloutId: string): Promise<void> {
           </Button>
         </div>
         <DataState
-          v-if="fleet.loading && !visibleNodes.length"
+          v-if="loading && !visibleNodes.length"
           kind="loading"
           :message="$t('loading')"
         />
@@ -322,9 +386,9 @@ async function handleRolloutStarted(rolloutId: string): Promise<void> {
           <p>
             {{
               $t(
-                fleet.unavailable
+                unavailable
                   ? "fleetLoadFailed"
-                  : listState.search || listFiltersActive || fleet.nodesPrevious
+                  : listState.search || listFiltersActive || nodesPrevious
                     ? "noMatchingNodes"
                     : "noNodes",
               )
@@ -410,6 +474,11 @@ async function handleRolloutStarted(rolloutId: string): Promise<void> {
                       :to="{
                         name: 'node-detail',
                         params: { nodeId: node.id },
+                        state: {
+                          nodeTitle: node.name,
+                          titleNodeId: node.id,
+                          titleWorkspaceId: cachedWorkspaceId(),
+                        },
                       }"
                       class="text-foreground focus-visible:outline-ring min-w-0 font-medium wrap-anywhere hover:underline focus-visible:rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2"
                       >{{ node.name }}</RouterLink
@@ -460,13 +529,13 @@ async function handleRolloutStarted(rolloutId: string): Promise<void> {
                   class="service-cell"
                   :data-label="$t('ocservService')"
                 >
-                  <NodeServiceStatus :node="node" :stale="fleet.unavailable" />
+                  <NodeServiceStatus :node="node" :stale="unavailable" />
                 </TableCell>
                 <TableCell
                   class="sessions-cell text-right"
                   :data-label="$t('sessions')"
                 >
-                  <NodeSessionCount :node="node" :stale="fleet.unavailable" />
+                  <NodeSessionCount :node="node" :stale="unavailable" />
                 </TableCell>
                 <TableCell class="agent-cell" :data-label="$t('agent')">
                   <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -515,10 +584,10 @@ async function handleRolloutStarted(rolloutId: string): Promise<void> {
         </div>
         <CursorNavigation
           class="mt-3"
-          :previous="fleet.nodesPrevious"
-          :next="!!fleet.nodesNext"
-          :busy="fleet.loading"
-          @move="fleet.moveNodes"
+          :previous="nodesPrevious"
+          :next="!!nodesNext"
+          :busy="loading"
+          @move="moveNodes"
         />
       </section>
     </template>

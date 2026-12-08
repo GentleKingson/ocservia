@@ -248,6 +248,7 @@ export function useNodeCertificates({
           resourceId: current.id,
           operationId: grant.operation.id,
         });
+        const tracking = trackOperation(activeContext, grant.operation);
         if (!certificateWorkflow.isCurrent(activeContext)) return;
         certificateGrant.value = readCertificateGrant(
           activeContext,
@@ -256,7 +257,7 @@ export function useNodeCertificates({
         certificateOperation.value = grant.operation;
         if (!grant.download_token)
           certificateError.value = t("p12GrantUnavailable");
-        await trackOperation(grant.operation.id);
+        await tracking;
       },
       onError(error) {
         if (
@@ -304,9 +305,10 @@ export function useNodeCertificates({
           resourceId: current.id,
           operationId: operation.id,
         });
+        const tracking = trackOperation(context, operation);
         if (!certificateWorkflow.isCurrent(context)) return;
         certificateOperation.value = operation;
-        await trackOperation(operation.id);
+        await tracking;
         if (!certificateWorkflow.isCurrent(context)) return;
         const value = await getCertificate(current.id, context.signal);
         if (certificateWorkflow.isCurrent(context)) certificate.value = value;

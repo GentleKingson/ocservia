@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { computed, type Ref } from "vue";
+import { computed } from "vue";
 import { Download, KeyRound } from "@lucide/vue";
-import type { NodeObservedState } from "@/api/models";
 import { useI18n } from "vue-i18n";
 import { formatTimestamp } from "@/shared/timestamp";
 import { cachedWorkspaceId } from "@/api/workspace";
 import { useNodeCertificates } from "@/features/certificates/useNodeCertificates";
+import type { NodeWorkflowInputs } from "@/features/node-workflow";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -15,11 +15,10 @@ import OperationDialog from "@/components/common/OperationDialog.vue";
 import { operationStatusKey } from "@/shared/operation-status";
 
 const props = defineProps<{
-  context: {
-    currentNode: Readonly<Ref<NodeObservedState | undefined>>;
-    readReady: Readonly<Ref<boolean>>;
-    trackOperation: (id: string) => Promise<void>;
-  };
+  context: Pick<
+    NodeWorkflowInputs,
+    "currentNode" | "readReady" | "trackOperation"
+  >;
   actionAvailable: (action: string) => boolean;
   actionExplanation: (action: string) => string;
 }>();

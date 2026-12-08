@@ -1,50 +1,90 @@
 <script setup lang="ts">
 import { ListChecks, Users, Workflow } from "@lucide/vue";
-import { computed, onMounted } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from "vue";
+import { getFleetSummary } from "@/api/nodes";
+import { operationSummary } from "@/api/operations";
 import PageHeader from "@/components/common/PageHeader.vue";
 import MetricCard from "@/components/overview/MetricCard.vue";
 import { sourceState, sourceValue } from "@/features/overview/source-state";
-import { useFleetStore } from "@/shared/fleet";
+import { createReadRequest } from "@/shared/read-request";
+import { createForegroundRefresh } from "@/shared/foreground-refresh";
+import {
+  isConnectionEvent,
+  usePlatformEvents,
+  watchPlatformRefresh,
+} from "@/shared/platform-events";
 
-const fleet = useFleetStore();
-const summary = computed(() => fleet.operations);
-const failed = computed(() => fleet.operationsUnavailable);
-const summaryAt = computed(() => fleet.operationsAt);
+function overviewSource<T>(read: (signal: AbortSignal) => Promise<T>) {
+  const reads = createReadRequest();
+  const data = shallowRef<T>();
+  const at = ref<Date>();
+  const failed = ref(false);
+  async function refresh(): Promise<void> {
+    const request = reads.begin();
+    try {
+      const value = await read(request.signal);
+      if (!request.current()) return;
+      data.value = value;
+      at.value = new Date();
+      failed.value = false;
+    } catch {
+      if (request.current()) failed.value = true;
+    } finally {
+      request.finish();
+    }
+  }
+  return { data, at, failed, refresh, cancel: reads.cancel };
+}
+const fleet = overviewSource(getFleetSummary);
+const operations = overviewSource(operationSummary);
+const { data: stats, at: snapshotAt, failed: fleetFailed } = fleet;
+const { data: summary, at: summaryAt, failed } = operations;
 const nodeCount = computed(
-  () => (fleet.stats?.online ?? 0) + (fleet.stats?.offline ?? 0),
+  () => (stats.value?.online ?? 0) + (stats.value?.offline ?? 0),
 );
 const operationsState = computed(() =>
   sourceState(!!summary.value, failed.value),
 );
 const fleetState = computed(() =>
-  sourceState(fleet.initialized, fleet.unavailable),
+  sourceState(!!stats.value, fleetFailed.value),
+);
+const platform = usePlatformEvents();
+const foreground = createForegroundRefresh(
+  () => Promise.all([fleet.refresh(), operations.refresh()]),
+  () =>
+    platform.connected && !fleetFailed.value && !failed.value ? 60_000 : 15_000,
+  () => {
+    fleet.cancel();
+    operations.cancel();
+  },
+);
+watchPlatformRefresh(
+  foreground,
+  (event) => isConnectionEvent(event.type) || event.type === "command_result",
 );
 onMounted(() => {
-  fleet.start("overview");
+  foreground.start();
 });
+onBeforeUnmount(foreground.stop);
 </script>
 
 <template>
   <main class="@container/overview">
     <PageHeader :title="$t('overview')">
-      <template v-if="fleet.snapshotAt" #actions>
+      <template v-if="snapshotAt" #actions>
         <time
           class="text-muted-foreground text-xs"
-          :datetime="fleet.snapshotAt.toISOString()"
+          :datetime="snapshotAt.toISOString()"
           >{{
             $t("fleetUpdatedAt", {
-              time: fleet.snapshotAt.toISOString().slice(11, 19) + " UTC",
+              time: snapshotAt.toISOString().slice(11, 19) + " UTC",
             })
           }}</time
         >
       </template>
     </PageHeader>
-    <p
-      v-if="fleet.unavailable"
-      class="mb-3 text-sm text-amber-800"
-      role="status"
-    >
-      {{ $t(fleet.initialized ? "fleetRefreshFailed" : "fleetLoadFailed") }}
+    <p v-if="fleetFailed" class="mb-3 text-sm text-amber-800" role="status">
+      {{ $t(stats ? "fleetRefreshFailed" : "fleetLoadFailed") }}
     </p>
     <div class="metric-grid grid grid-cols-1 gap-4">
       <MetricCard
@@ -55,9 +95,9 @@ onMounted(() => {
         :value="sourceValue(fleetState, nodeCount)"
         :source="$t('overviewSourceNodes')"
       >
-        <template v-if="fleet.stats && fleet.initialized"
-          >{{ fleet.stats.online }} {{ $t("online") }} ·
-          {{ fleet.stats.offline }} {{ $t("offline") }}</template
+        <template v-if="stats"
+          >{{ stats.online }} {{ $t("online") }} · {{ stats.offline }}
+          {{ $t("offline") }}</template
         >
       </MetricCard>
       <MetricCard
@@ -66,14 +106,13 @@ onMounted(() => {
         :icon="Users"
         value-testid="overview-sessions"
         :value="
-          fleet.initialized && nodeCount && !fleet.stats?.observed
+          stats && nodeCount && !stats.observed
             ? '—'
-            : sourceValue(fleetState, fleet.stats?.session_count ?? 0)
+            : sourceValue(fleetState, stats?.session_count ?? 0)
         "
         :source="$t('overviewSourceSessions')"
-        ><template
-          v-if="fleet.initialized && fleet.stats?.last_known !== undefined"
-          >{{ $t("lastKnownSessions") }}: {{ fleet.stats.last_known }}</template
+        ><template v-if="stats?.last_known !== undefined"
+          >{{ $t("lastKnownSessions") }}: {{ stats.last_known }}</template
         ></MetricCard
       >
       <MetricCard

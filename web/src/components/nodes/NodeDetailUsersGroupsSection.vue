@@ -11,7 +11,7 @@ import type { UserGroupResourceState } from "@/api/models";
 import { ref, type Component } from "vue";
 
 import NodeSectionState from "@/components/nodes/NodeSectionState.vue";
-import type { DetailReadState } from "@/shared/fleet";
+import type { DetailReadState } from "@/features/nodes/node-detail";
 import SectionCard from "@/components/common/SectionCard.vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";

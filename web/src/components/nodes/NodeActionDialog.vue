@@ -1,66 +1,104 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, ref, type Ref } from "vue";
+import { upgradeNodeAgent } from "@/api/agents";
+import type { NodeObservedState } from "@/api/models";
+import { reloadService, removeIpBan, sessionAction } from "@/api/operations";
+import { cachedWorkspaceId } from "@/api/workspace";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import FormField from "@/components/common/FormField.vue";
 import OperationDialog from "@/components/common/OperationDialog.vue";
-import { useFleetStore } from "@/shared/fleet";
+import type { DetailReadState } from "@/features/nodes/node-detail";
+import { useNodeOperations } from "@/features/operations/node-operation";
 
-defineProps<{ nodeName: string | undefined }>();
-const fleet = useFleetStore();
+const props = defineProps<{
+  context: {
+    currentNode: Readonly<Ref<NodeObservedState | undefined>>;
+    readReady: Readonly<Ref<boolean>>;
+    sessionsState: Readonly<Ref<DetailReadState>>;
+    bansState: Readonly<Ref<DetailReadState>>;
+  };
+}>();
+const { currentNode, readReady, sessionsState, bansState } = props.context;
+const operations = useNodeOperations();
+type ActionKind =
+  "disconnect" | "terminate" | "unban" | "reload" | "upgradeAgent";
 const pendingAction = ref<{
-  kind: "disconnect" | "terminate" | "unban" | "reload" | "upgradeAgent";
+  kind: ActionKind;
   target: string;
   label: string;
+  nodeId: string;
+  workspaceId: string;
   bootId: string | undefined;
 }>();
 const actionReady = computed(() => {
-  if (!fleet.selected || fleet.selecting || fleet.selectionError) return false;
-  switch (pendingAction.value?.kind) {
+  const action = pendingAction.value;
+  const node = currentNode.value;
+  if (
+    !action ||
+    !node ||
+    !readReady.value ||
+    node.id !== action.nodeId ||
+    cachedWorkspaceId() !== action.workspaceId ||
+    operations.byNode.get(node.id)?.tracking
+  )
+    return false;
+  switch (action.kind) {
     case "disconnect":
     case "terminate":
       return (
-        fleet.sessionsState === "ready" &&
-        !!pendingAction.value.bootId &&
-        pendingAction.value.bootId === fleet.selected.boot_id
+        sessionsState.value === "ready" &&
+        !!action.bootId &&
+        action.bootId === node.boot_id
       );
     case "unban":
-      return fleet.ipBansState === "ready";
+      return bansState.value === "ready";
     case "reload":
     case "upgradeAgent":
       return true;
   }
-  return false;
 });
 const reason = ref("");
-function openAction(
-  kind: "disconnect" | "terminate" | "unban" | "reload" | "upgradeAgent",
-  target: string,
-  label: string,
-): void {
+function openAction(kind: ActionKind, target: string, label: string): void {
+  const node = currentNode.value;
+  const workspaceId = cachedWorkspaceId();
+  if (!node || !workspaceId) return;
   reason.value = "";
   pendingAction.value = {
     kind,
     target,
     label,
-    bootId: fleet.selected?.boot_id,
+    nodeId: node.id,
+    workspaceId,
+    bootId: node.boot_id,
   };
 }
 
 async function submitAction(): Promise<void> {
   const action = pendingAction.value;
+  const node = currentNode.value;
   const explanation = reason.value.trim();
-  if (!action || !explanation || !actionReady.value) return;
+  if (!action || !node || !explanation || !actionReady.value) return;
   pendingAction.value = undefined;
-  if (action.kind === "disconnect")
-    await fleet.disconnectSession(action.target, explanation);
-  else if (action.kind === "terminate")
-    await fleet.terminateSession(action.target, explanation);
-  else if (action.kind === "unban")
-    await fleet.removeIpBan(action.target, explanation);
-  else if (action.kind === "upgradeAgent")
-    await fleet.upgradeAgent(action.target, explanation);
-  else await fleet.reloadService(explanation);
+  await operations.track(node.id, (signal) => {
+    switch (action.kind) {
+      case "disconnect":
+      case "terminate":
+        return sessionAction(
+          action.kind,
+          node,
+          action.target,
+          explanation,
+          signal,
+        );
+      case "unban":
+        return removeIpBan(node, action.target, explanation, signal);
+      case "upgradeAgent":
+        return upgradeNodeAgent(node, action.target, explanation, signal);
+      case "reload":
+        return reloadService(node, explanation, signal);
+    }
+  });
 }
 
 function close() {
@@ -72,7 +110,7 @@ defineExpose({ open: openAction, close });
   <OperationDialog
     v-if="pendingAction"
     :title="pendingAction.label"
-    :subject="pendingAction.target || nodeName"
+    :subject="pendingAction.target || currentNode?.name"
     @close="close"
     @submit="submitAction"
   >

@@ -1201,9 +1201,9 @@ Session handling:
 Unconfirmed operations:
 
 - The client never adds automatic mutation retries and never resends a mutation whose response was lost. This covers rollout creation and resume and every node workflow request.
-- Closing a workflow dialog aborts its in-flight reads and polling loops and resets its transient form state, while leaving an already-sent mutation request running. If an accepted operation or plan ID arrives after the dialog closes, the shared receipt and ticket helpers in `features/node-workflow.ts` record it, so reopening the workflow waits for the in-flight request to settle and reloads authorized server state. Accepted server operations stay tracked in Fleet after a feature composable is disposed.
+- Closing a workflow dialog aborts its in-flight reads and polling loops and resets its transient form state, while leaving an already-sent mutation request running. If an accepted operation or plan ID arrives after the dialog closes, the shared receipt and ticket helpers in `features/node-workflow.ts` record it, so reopening the workflow waits for the in-flight request to settle and reloads authorized server state. Node operation tracking is scoped to the authenticated workspace and originating node and continues across route changes.
 - ConfigPlan workflows capture only a known, nonnegative JavaScript-safe configuration revision from the node detail response. They never substitute node version and never rebase or automatically retry a stale revision.
-- For a standalone node operation, an `unknown` state renders as a warning while Fleet keeps polling for convergence. For an Agent upgrade or rollout node item, `unknown` is treated as a terminal failure.
+- For a standalone node operation, an `unknown` state renders as a warning while the console keeps polling for convergence. For an Agent upgrade or rollout node item, `unknown` is treated as a terminal failure.
 - `effective_actions` on node detail responses is advisory UI guidance. Every write endpoint enforces its own server-side authorization and domain validation on submission.
 
 Certificate and P12 receipt limits:

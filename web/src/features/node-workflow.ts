@@ -1,4 +1,4 @@
-import type { ArtifactGrant, NodeObservedState } from "@/api/models";
+import type { ArtifactGrant, NodeObservedState, Operation } from "@/api/models";
 import { shallowReactive, type Ref } from "vue";
 import { abortableDelay } from "../shared/abortable-delay";
 
@@ -6,7 +6,10 @@ export interface NodeWorkflowInputs {
   currentNode: Readonly<Ref<NodeObservedState | undefined>>;
   readReady: Readonly<Ref<boolean>>;
   workspaceId: () => string | undefined;
-  trackOperation: (id: string) => Promise<void>;
+  trackOperation: (
+    context: NodeWorkflowContext,
+    operation: Operation,
+  ) => Promise<void>;
   t: (key: string) => string;
 }
 
@@ -40,7 +43,10 @@ export function createNodeWorkflow(
   }
   function isCurrent(context: NodeWorkflowContext): boolean {
     return (
-      current?.context === context && isOpen() && nodeId() === context.nodeId
+      current?.context === context &&
+      isOpen() &&
+      nodeId() === context.nodeId &&
+      workspaceId() === context.workspaceId
     );
   }
   return {

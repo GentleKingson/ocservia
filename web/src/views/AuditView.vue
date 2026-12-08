@@ -16,6 +16,7 @@ import {
 } from "../api/events";
 import VpnAuditHistory from "@/features/audit/VpnAuditHistory.vue";
 import { createReadRequest } from "../shared/read-request";
+import { createCursorList } from "../shared/cursor-pages";
 import { createForegroundRefresh } from "../shared/foreground-refresh";
 import { formatTimestamp } from "../shared/timestamp";
 import DataState from "@/components/common/DataState.vue";
@@ -37,14 +38,10 @@ import {
 import { auditResultTone } from "@/features/operations/state-tone";
 
 const { t } = useI18n();
-const items = shallowRef<AuditEventPage["items"]>([]);
-const loading = ref(false);
 const initialized = ref(false);
-const error = ref("");
 const verifying = ref(false);
 const verification = ref<AuditVerification>();
 const verifyError = ref("");
-const reads = createReadRequest();
 const verificationReads = createReadRequest();
 const eventsReads = createReadRequest();
 const events = shallowRef<PlatformEvent[]>();
@@ -84,42 +81,31 @@ const eventsRefresh = createForegroundRefresh(
 );
 
 let submitted: AuditQuery = {};
-const nextCursor = ref<string>();
+const list = createCursorList((cursor, signal) =>
+  listAuditEvents({ ...submitted, ...(cursor && { cursor }) }, signal),
+);
+const { loading, cursor: nextCursor } = list;
+const items = computed(() => list.items.value ?? []);
+const error = computed(() => {
+  const failure = list.error.value;
+  if (!failure) return "";
+  return t(
+    failure.cause instanceof ResponseError &&
+      failure.cause.response.status === 403
+      ? "auditForbidden"
+      : "auditUnavailable",
+  );
+});
 async function refresh(more = false): Promise<void> {
-  const request = reads.begin();
   if (!more) {
     submitted = {
       ...(search.value.trim() && { q: search.value.trim() }),
       ...(resultFilter.value && { result: resultFilter.value }),
     };
-    items.value = [];
-    nextCursor.value = undefined;
+    list.reset();
     expanded.value = [];
   }
-  loading.value = true;
-  error.value = "";
-  try {
-    const page = await listAuditEvents(
-      {
-        ...submitted,
-        ...(more && nextCursor.value && { cursor: nextCursor.value }),
-      },
-      request.signal,
-    );
-    if (!request.current()) return;
-    items.value = more ? [...items.value, ...page.items] : page.items;
-    nextCursor.value = page.page.next_cursor;
-    initialized.value = true;
-  } catch (cause) {
-    if (!request.current()) return;
-    error.value = t(
-      cause instanceof ResponseError && cause.response.status === 403
-        ? "auditForbidden"
-        : "auditUnavailable",
-    );
-  } finally {
-    if (request.finish()) loading.value = false;
-  }
+  if (await list.load(more)) initialized.value = true;
 }
 
 async function verifyChain(): Promise<void> {
@@ -192,7 +178,7 @@ onMounted(() => {
 });
 onBeforeUnmount(() => {
   eventsRefresh.stop();
-  reads.cancel();
+  list.cancel();
   verificationReads.cancel();
 });
 </script>

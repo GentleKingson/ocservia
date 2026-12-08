@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import DataState from "@/components/common/DataState.vue";
-import type { DetailReadState } from "@/shared/fleet";
+import type { DetailReadState } from "@/features/nodes/node-detail";
 
 defineProps<{ state: DetailReadState }>();
 </script>
