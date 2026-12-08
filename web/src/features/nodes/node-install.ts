@@ -28,7 +28,8 @@ export function validInstallConfig(config: NodeInstallConfig): boolean {
 export function installCommand(release: string): string {
   if (!validInstallField("release", release)) return "";
   const base = `https://github.com/GentleKingson/ocservia/releases/download/${release}`;
-  const download = "wget --https-only --secure-protocol=TLSv1_2 -O install-node";
+  const download =
+    "wget --https-only --secure-protocol=TLSv1_2 -O install-node";
   // Some already published releases only have the old installer name.
   return `(${download} \\\n  ${base}/install-node || \\\n ${download} \\\n  ${base}/managed-node-bootstrap.sh) && \\\n sudo bash ./install-node --join-token --version ${release}`;
 }
