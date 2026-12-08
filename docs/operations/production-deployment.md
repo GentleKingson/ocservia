@@ -196,27 +196,8 @@ application URL and CA certificate.
 
 ### Security review posture
 
-- Routine security monitoring uses GitHub-native **Security and quality**:
-  Dependabot, CodeQL, and Secret scanning with Push Protection.
-- Source dependency advisories (`govulncheck` for Go, `cargo audit` for the
-  relay lockfile plus `cargo deny check advisories` for Rust, and
-  `npm audit --omit=dev --audit-level=high` for production Web dependencies) run
-  only during `Release Check` via
-  [`Release Dependency Audit`](../../.github/workflows/security.yml), a reusable
-  workflow with no schedule or standalone manual trigger. Audit failures block
-  release qualification; dependency security scans are not part of Basic CI.
-  [SECURITY.md](../../SECURITY.md) covers vulnerability reporting and supported
-  versions.
-- In Release Check, `build-controller-images` scans all 9 manifest images (the
-  7 built Controller images plus the pinned third-party `postgres` and `otel`
-  images) on `amd64` using pinned Syft and Grype versions against a freshly
-  updated vulnerability database before running native image smoke tests or
-  uploading release assets (temporary scan databases are discarded after the
-  job). Any High or Critical finding with an upstream fix fails the build,
-  including explicit PostgreSQL CPE matching for PGDG `postgresql-18` packages
-  in `postgres` and `backup`, as well as Go module findings in `otel`. Both
-  `amd64` and `arm64` still run native container smoke checks before uploading
-  archives. Unfixed findings remain visible in the CI logs.
+- See [Release security checks](../development/release-checks.md#release-security-checks)
+  for dependency monitoring, image scanning, and release qualification gates.
 - Updating pinned database images or patch levels requires migration,
   role-permission, SQL-artifact, and backup/restore verification under
   [stable contracts](../reference/stable-contracts.md#database-and-recovery-matrix)

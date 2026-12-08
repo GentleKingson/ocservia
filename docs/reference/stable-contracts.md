@@ -125,6 +125,8 @@ same command under a different hash version, is rejected before execution.
 
 Normal startup checks the journal schema and owner-fence state without scanning
 historical rows. Missing critical tables in an existing journal are not recreated.
+First initialization publishes a fully committed journal atomically without replacing
+an existing file, so interruption before publication leaves the live path absent.
 If the Agent detects corruption while running, it stops serving commands rather
 than reconnecting. Before restarting it, stop the Agent, preserve the database
 and any WAL sidecar, and inspect the protected copy with
@@ -1019,7 +1021,7 @@ the old quota path. It does not rewrite VPN session history or usage totals.
 Unknown rows omit `start_estimated` and must not be used to calculate connection
 duration. Audit filtering and pagination still use the stored start timestamp.
 
-Results are newest first. The API defaults to 100 rows. Set `page_size` from 1 to 200 and pass `next_cursor` as `cursor` with the same filters for the next page. The Web console searches workspace nodes by name or ID using the paginated Nodes API and retains the selected node across searches. JSON export reads cursor pages for the submitted filters, not only the visible rows, with progress and cancellation. Exports are limited to 10,000 records and 16 MiB of JSON; exceeding either limit produces an explicit error and no file, never a partial download. The export follows the live query; it does not lock a point-in-time snapshot. Byte counters are decimal strings to preserve precision. Maintenance removes expired records in bounded batches. Management events use their own hash chain, verification endpoint and compaction policy.
+Results are newest first. The API defaults to 100 rows. Set `page_size` from 1 to 200 and pass `page.next_cursor` as `cursor` with the same filters for the next page. The Web console searches workspace nodes by name or ID using the paginated Nodes API and retains the selected node across searches. JSON export reads cursor pages for the submitted filters, not only the visible rows, with progress and cancellation. Exports are limited to 10,000 records and 16 MiB of JSON; exceeding either limit produces an explicit error and no file, never a partial download. The export follows the live query; it does not lock a point-in-time snapshot. Byte counters are decimal strings to preserve precision. Maintenance removes expired records in bounded batches. Management events use their own hash chain, verification endpoint and compaction policy.
 
 ### Telemetry upgrade and recovery
 
@@ -1101,7 +1103,7 @@ Before intervening manually, stop the scheduler and pause affected API writes, t
 
 ## Current application acceptance
 
-Candidate builds are gated by [Release Check](../development/release-checks.md#release-policy), which checks Basic CI, security scans, native packages and image smoke. It does not exercise a live production Compose deployment, VPN traffic, node upgrades, or backup and restore. The project does not maintain a cross-version native upgrade or migration matrix; target-version regression fixtures test the upgrade mechanism itself without promising compatibility with historical releases.
+Candidate builds are gated by [Release Check](../development/release-checks.md#release-policy). It does not exercise a live production Compose deployment, VPN traffic, node upgrades, or backup and restore. The project does not maintain a cross-version native upgrade or migration matrix; target-version regression fixtures test the upgrade mechanism itself without promising compatibility with historical releases.
 
 Nodes that advertise `ocserv.config.complete.plan` and `ocserv.config.complete.apply` follow the [complete node-local TLS profile](#node-local-tls-provisioning). `Apply` performs a daemon reload only, so startup-only settings (authentication mode, listeners, worker privilege settings, socket paths, and TLS file paths) must match the active protected configuration. Acceptance requires end-to-end VPN client authentication, verified rollback, and durable state recovery beyond simple config-parser or `occtl` status checks.
 
@@ -1193,7 +1195,7 @@ These rules bind the Web console to the backend contracts above. Handwritten mod
 
 Session handling:
 
-- `api/transport.ts` configures the authenticated fetch wrapper with the `/api/v1` base URL, `same-origin` credentials, the development-only bearer header, optional request signal propagation, and idempotency key generation. When a call (other than `/auth/login`) returns 401, the transport notifies the session coordinator (`shared/session.ts`, `redirectToLogin`) and throws `ResponseError` without retrying. The coordinator owns the unauthenticated redirect guard and the saved post-login return path.
+- `api/transport.ts` configures `openapi-fetch` with the `/api/v1` base URL and `same-origin` credentials. A 401 notifies the session coordinator (`shared/session.ts`, `redirectToLogin`) and does not retry. Login handles its own errors; the password-change endpoint distinguishes a rejected current password from an expired session. The coordinator owns the unauthenticated redirect guard and the saved post-login return path.
 - Post-login return paths are validated as internal console routes and consumed at most once. The login return path is stored in `sessionStorage` on a best-effort basis: if storage is unavailable or throws, the console proceeds without a saved return path and never blocks login or navigation.
 - `api/workspace.ts` coalesces and caches `GET /api/v1/auth/session`, which returns `username` and one `workspace` object without credentials or a session ID. The same helper rechecks the session on event-stream errors and clears the cache on return to login. The console uses the workspace for display and explicit payload fields such as installation-token creation; the Controller resolves scope for normal collection, object, and production event-stream requests.
 - Certificate artifact downloads authenticate with their one-time grant token and the same-origin session cookie, without a workspace header. SSE stream URLs never carry bearer tokens in query parameters.
@@ -1432,7 +1434,13 @@ execution receipts or authority.
 
 Buf lints with `STANDARD` (one documented exception in [`proto/buf.yaml`](../../proto/buf.yaml)) and checks compatibility with the `FILE` policy on external [`proto/ocserv/platform/agent/v1`](../../proto/ocserv/platform/agent/v1). Private single-release IPC [`proto/ocserv/platform/transport/v1`](../../proto/ocserv/platform/transport/v1) is excluded from cross-version `buf breaking` checks so Controller and `transportd` can evolve their paired local RPC cleanly within a release. In `agent/v1`, removed published field numbers and names must be reserved, field numbers must never be reused, and every enum starts with an `UNSPECIFIED` zero value.
 
-Toolchain setup and the choice of checks are in [Choose the validation scope](../development/release-checks.md#choose-the-validation-scope). Contract breaking checks (`scripts/check-breaking.sh [base-ref]`) and generated-code cleanliness checks (`scripts/generated-clean.sh`) run in Basic CI when contract inputs or outputs change and on manual checks. CI supplies the PR merge-base or push before SHA; manual workflows require a non-self `contract_base_ref`. Standalone breaking checks default to `origin/main`. Regeneration requires a clean committed candidate and compares both staged and unstaged outputs with HEAD. For CI job routing, see [Basic CI](../development/release-checks.md#basic-ci). Passing a schema diff check does not replace release-level behavioral testing.
+Standalone breaking checks (`scripts/check-breaking.sh [base-ref]`) default to `origin/main`. Generated-code verification requires a clean committed candidate and compares both staged and unstaged outputs with HEAD. See [Basic CI](../development/release-checks.md#basic-ci) for workflow selection and baselines. Passing a schema diff does not replace release-level behavioral testing.
+
+### Approved HTTP compatibility transition
+
+The [six approved operation removals](../../openapi/approved-retirements.txt) apply only to the historical OpenAPI comparison ending at `3059e6e4d7077d6c7b113f3980687b3aeb88349b`. The baseline must be before that checkpoint, on its history, and either at or after `276a5e87163b782eecd13f8d65105bac8297dab9` or carry that commit's identical OpenAPI spec (as `v2.0.0-rc.11` does). The candidate must contain the checkpoint; its spec is then checked against the checkpoint with no ignores. All other baselines use the normal HTTP breaking check, and Agent Protobuf compatibility is always checked against the original baseline.
+
+This transition replaces `GET /workspaces` with the single-object `GET /auth/session`, removes development bearer authentication, and makes workspace IDs assertions rather than selectors. `GET /audit/vpn` now returns `items` and `page` in its HTTP 200 response instead of `items` and optional `next_cursor`; oasdiff still reports the removed optional property as a warning. Rollout detail and list responses type `excluded` as `AgentRolloutExclusion[]`, with unclassifiable historical values preserved separately as `historical_exclusions` entries containing `ordinal` and `raw`. For platform SSE, a missing cursor now starts at `latest`; explicit retained cursors still resume exclusively, and an expired cursor requires REST refresh and reconnect. These are not ongoing exceptions for those paths, response schemas, or security schemes.
 
 HTTP timestamps use RFC 3339, and group membership responses expose ordered member names. Web TypeScript types are generated from `openapi/openapi.yaml` into `web/src/api/generated/schema.d.ts` by `openapi-typescript` via `scripts/generate.sh` and consumed with `openapi-fetch`; do not edit generated files by hand.
 

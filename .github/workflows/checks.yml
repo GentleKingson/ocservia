@@ -1,0 +1,234 @@
+name: Product Checks
+on:
+  workflow_call:
+    inputs:
+      profile:
+        description: quick or full validation scope
+        type: string
+        required: true
+      contract_base_ref:
+        description: Prior commit or tag for manual runs
+        type: string
+    outputs:
+      contract_base_sha:
+        value: ${{ jobs.contracts.outputs.base_sha }}
+
+permissions:
+  contents: read
+
+jobs:
+  ci-relevance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      run_go: ${{ steps.relevance.outputs.run_go }}
+      run_rust: ${{ steps.relevance.outputs.run_rust }}
+      run_web: ${{ steps.relevance.outputs.run_web }}
+      run_database: ${{ steps.relevance.outputs.run_database }}
+      run_contracts: ${{ steps.relevance.outputs.run_contracts }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: ${{ github.event_name == 'workflow_dispatch' && 1 || 0 }}
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Classify the change set
+        id: relevance
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || '' }}
+          CI_PROFILE: ${{ inputs.profile }}
+          CI_EVENT: ${{ github.event_name }}
+        run: scripts/ci-relevance.sh "$CI_EVENT" "$BASE_SHA" "$GITHUB_SHA" "$GITHUB_OUTPUT" "$CI_PROFILE"
+
+  engineering:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-tools
+        with:
+          profiles: source-style
+      - name: Check source style, documentation, policy and hygiene
+        run: |
+          scripts/lint.sh source-style
+          make docs-check policy-check hygiene-check
+
+  contracts:
+    needs: ci-relevance
+    if: needs.ci-relevance.outputs.run_contracts == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      base_sha: ${{ steps.check.outputs.contract_base_sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-tools
+        with:
+          profiles: contracts
+          cache-npm: 'true'
+      - name: Check lint, breaking changes and generated sources
+        id: check
+        env:
+          CONTRACT_BASE_REF: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event_name == 'push' && github.event.before || inputs.contract_base_ref }}
+          CONTRACT_HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          CONTRACT_EVENT: ${{ github.event_name }}
+        run: bash scripts/ci-tools-check.sh
+      - name: Contract baseline ${{ steps.check.outputs.contract_base_sha }}
+        if: steps.check.outputs.contract_base_sha != ''
+        run: ':'
+
+  go:
+    needs: ci-relevance
+    if: needs.ci-relevance.outputs.run_go == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ inputs.profile == 'full' && 20 || 10 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-tools
+        with:
+          profiles: go-test
+      - id: cache-key
+        run: bash scripts/ci-go-cache-key.sh >> "${GITHUB_OUTPUT}"
+      - id: go-mod-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: .cache/go-mod
+          key: basic-go-mod-v2-${{ steps.cache-key.outputs.mod_identity }}
+          restore-keys: basic-go-mod-v2-
+      - id: go-build-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: .cache/go-build
+          key: basic-go-build-v1-unit-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache-key.outputs.identity }}-${{ github.sha }}
+          restore-keys: basic-go-build-v1-unit-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache-key.outputs.identity }}-
+      - run: |
+          scripts/go-check.sh ${{ inputs.profile == 'full' && 'full' || 'standard' }}
+          scripts/transport-boundary-check.sh --go-only
+      - name: Save Go modules (main only)
+        if: ${{ success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-mod-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: .cache/go-mod
+          key: ${{ steps.go-mod-cache.outputs.cache-primary-key }}
+      - name: Save ordinary Go objects (main only)
+        if: ${{ success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-build-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: .cache/go-build
+          key: ${{ steps.go-build-cache.outputs.cache-primary-key }}
+
+  rust:
+    needs: ci-relevance
+    if: needs.ci-relevance.outputs.run_rust == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-tools
+        with:
+          profiles: rust-basic
+          key-suffix: -${{ hashFiles('rust/Cargo.lock') }}
+      - name: Restore Rust workspace build cache
+        id: rust-target-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: rust/target/debug
+          key: basic-rust-target-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('toolchains.lock', 'rust/rust-toolchain.toml') }}-${{ hashFiles('scripts/checksums.txt', 'scripts/bootstrap.sh', 'scripts/env.sh', 'rust/Cargo.lock', 'rust/**/Cargo.toml', 'rust/.cargo/**', 'scripts/rust-check.sh') }}-${{ github.sha }}
+          restore-keys: |
+            basic-rust-target-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('toolchains.lock', 'rust/rust-toolchain.toml') }}-${{ hashFiles('scripts/checksums.txt', 'scripts/bootstrap.sh', 'scripts/env.sh', 'rust/Cargo.lock', 'rust/**/Cargo.toml', 'rust/.cargo/**', 'scripts/rust-check.sh') }}-
+            basic-rust-target-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('toolchains.lock', 'rust/rust-toolchain.toml') }}-
+      - run: |
+          scripts/rust-check.sh
+          scripts/transport-boundary-check.sh --rust-only
+          scripts/agent-boundary-check.sh --rust-only
+      - name: Save Rust workspace build cache (main only)
+        if: ${{ success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.rust-target-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: rust/target/debug
+          key: ${{ steps.rust-target-cache.outputs.cache-primary-key }}
+
+  web:
+    needs: ci-relevance
+    if: needs.ci-relevance.outputs.run_web == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-tools
+        with:
+          profiles: web
+          cache-npm: 'true'
+      - run: scripts/web-check.sh basic
+
+  database-smoke:
+    needs: ci-relevance
+    if: needs.ci-relevance.outputs.run_database == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-tools
+        with:
+          profiles: go-test
+      - id: cache-key
+        run: bash scripts/ci-go-cache-key.sh >> "${GITHUB_OUTPUT}"
+      - id: go-mod-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: .cache/go-mod
+          key: basic-go-mod-v2-${{ steps.cache-key.outputs.mod_identity }}
+          restore-keys: basic-go-mod-v2-
+      - id: go-build-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: .cache/go-build
+          key: basic-go-build-v1-unit-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache-key.outputs.identity }}-${{ github.sha }}
+          restore-keys: basic-go-build-v1-unit-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache-key.outputs.identity }}-
+      - run: scripts/database-postgres-smoke.sh
+
+  result:
+    name: Product Checks Result
+    if: ${{ always() && !cancelled() }}
+    needs: [ci-relevance, engineering, contracts, go, rust, web, database-smoke]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check selected jobs
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+          PROFILE: ${{ inputs.profile }}
+        run: |
+          jq -e --arg profile "$PROFILE" '
+            . as $results | .["ci-relevance"].outputs as $routing |
+            ($profile == "quick" or $profile == "full") and
+            .["ci-relevance"].result == "success" and
+            .engineering.result == "success" and
+            all({contracts: "run_contracts", go: "run_go", rust: "run_rust",
+                 web: "run_web", "database-smoke": "run_database"} | to_entries[];
+              $routing[.value] as $selected |
+              ($selected == "true" and $results[.key].result == "success") or
+              ($profile == "quick" and $selected == "false" and $results[.key].result == "skipped"))
+          ' <<<"$RESULTS" >/dev/null

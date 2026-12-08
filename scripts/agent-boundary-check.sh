@@ -34,12 +34,33 @@ if grep -R -n -E --exclude-dir=.cache --exclude-dir=target --include='*.go' --in
   exit 1
 fi
 
-grep -Fxq 'User=ocserv-agent' "${ROOT}/deploy/systemd/ocservia-agent.service"
-grep -Fxq 'CapabilityBoundingSet=' "${ROOT}/deploy/systemd/ocservia-agent.service"
-grep -Fxq 'CapabilityBoundingSet=CAP_DAC_OVERRIDE' "${ROOT}/deploy/systemd/ocservia-privd.service"
-grep -Fxq 'SupplementaryGroups=root' "${ROOT}/deploy/systemd/ocservia-privd.service"
-grep -Fxq 'EnvironmentFile=/etc/ocservia-agent/agent.env' "${ROOT}/deploy/systemd/ocservia-privd.service"
-privd_exec="$(awk '/^ExecStart=/ { sub(/^ExecStart=/, ""); print }' "${ROOT}/deploy/systemd/ocservia-privd.service")"
+# Match single assignments rather than accepting a safe-looking line followed
+# by an override or a second additive capability/address-family assignment.
+unit_assignment() {
+  awk -v key="$2" '/^[[:blank:]]*\[/ { service = ($0 ~ /^[[:blank:]]*\[Service\][[:blank:]]*$/) }
+  service && $0 ~ "^[[:blank:]]*" key "[[:blank:]]*=" {
+    sub(/^[[:blank:]]*/, ""); sub(/[[:blank:]]*=[[:blank:]]*/, "="); sub(/[[:blank:]]*$/, ""); print
+  }' "$1"
+}
+
+require_assignment() {
+  [[ "$(unit_assignment "$1" "${2%%=*}")" == "$2" ]] || {
+    echo "$1 must have exactly one $2 assignment" >&2
+    exit 1
+  }
+}
+
+agent="${ROOT}/deploy/systemd/ocservia-agent.service"
+privd="${ROOT}/deploy/systemd/ocservia-privd.service"
+require_assignment "$agent" 'User=ocserv-agent'
+require_assignment "$agent" 'CapabilityBoundingSet='
+require_assignment "$privd" 'CapabilityBoundingSet=CAP_DAC_OVERRIDE'
+require_assignment "$privd" 'SupplementaryGroups=root'
+require_assignment "$privd" 'NoNewPrivileges=yes'
+grep -Fxq 'EnvironmentFile=/etc/ocservia-agent/agent.env' "$privd"
+privd_exec="$(unit_assignment "$privd" ExecStart)"
+privd_exec="${privd_exec#ExecStart=}"
+[[ "${privd_exec}" != *$'\n'* ]] || exit 1
 [[ "${privd_exec}" == /usr/libexec/ocservia/ocservia-privd\ * ]] || {
   echo "privd ExecStart must launch /usr/libexec/ocservia/ocservia-privd" >&2
   exit 1
@@ -58,36 +79,42 @@ for required_flag in \
   '--p12-password-seal-key-file $P12_PASSWORD_SEAL_PRIVATE_KEY_FILE' \
   '--p12-password-seal-key-id $P12_PASSWORD_SEAL_KEY_ID' \
   '--p12-password-seal-public-key-sha256 $P12_PASSWORD_SEAL_PUBLIC_KEY_SHA256'; do
-  grep -Fq -- "${required_flag}" <<<"${privd_exec}" || {
+  [[ " ${privd_exec} " == *" ${required_flag} "* ]] || {
     echo "privd ExecStart missing required flag: ${required_flag}" >&2
     exit 1
   }
 done
-grep -Fxq 'RestrictAddressFamilies=AF_UNIX AF_NETLINK' "${ROOT}/deploy/systemd/ocservia-privd.service"
-grep -Fxq 'IPAddressDeny=any' "${ROOT}/deploy/systemd/ocservia-privd.service"
-grep -Fxq 'StateDirectory=ocservia-privd' "${ROOT}/deploy/systemd/ocservia-privd.service"
-grep -Fxq 'StateDirectoryMode=0700' "${ROOT}/deploy/systemd/ocservia-privd.service"
-grep -Fxq 'ReadWritePaths=-/etc/ocserv /var/lib/ocservia-privd /var/lib/ocservia-upgrade' "${ROOT}/deploy/systemd/ocservia-privd.service"
+require_assignment "$privd" 'RestrictAddressFamilies=AF_UNIX AF_NETLINK'
+require_assignment "$privd" 'IPAddressDeny=any'
+[[ -z "$(unit_assignment "$privd" IPAddressAllow)" ]] || {
+  echo 'privd must not override IPAddressDeny with IPAddressAllow' >&2
+  exit 1
+}
+require_assignment "$privd" 'StateDirectory=ocservia-privd'
+require_assignment "$privd" 'StateDirectoryMode=0700'
+require_assignment "$privd" 'ReadWritePaths=-/etc/ocserv /var/lib/ocservia-privd /var/lib/ocservia-upgrade'
 
 # The durable upgrade runner is a fixed on-demand unit: root-owned, bound to
 # the committed immutable intent, exec-only handoff, and never installable.
-grep -Fxq 'Type=exec' "${ROOT}/deploy/systemd/ocservia-upgrader@.service"
-grep -Fxq 'User=root' "${ROOT}/deploy/systemd/ocservia-upgrader@.service"
-grep -Fxq 'Group=root' "${ROOT}/deploy/systemd/ocservia-upgrader@.service"
-grep -Fxq 'ExecStart=/usr/libexec/ocservia/ocservia-upgrader --operation %i' "${ROOT}/deploy/systemd/ocservia-upgrader@.service"
-if grep -Eq '^[[:space:]]*ConditionPathExists[[:space:]]*=.*\/var\/lib\/ocservia-upgrade\/operations\/' "${ROOT}/deploy/systemd/ocservia-upgrader@.service"; then
+upgrader="${ROOT}/deploy/systemd/ocservia-upgrader@.service"
+require_assignment "$upgrader" 'Type=exec'
+require_assignment "$upgrader" 'User=root'
+require_assignment "$upgrader" 'Group=root'
+require_assignment "$upgrader" 'ExecStart=/usr/libexec/ocservia/ocservia-upgrader --operation %i'
+if grep -Eq '^[[:space:]]*ConditionPathExists[[:space:]]*=.*\/var\/lib\/ocservia-upgrade\/operations\/' "$upgrader"; then
   echo "the upgrade runner must validate intent in the active binding namespace, not require a legacy path" >&2
   exit 1
 fi
-grep -Fxq 'ProtectSystem=strict' "${ROOT}/deploy/systemd/ocservia-upgrader@.service"
-grep -Fxq 'RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK' "${ROOT}/deploy/systemd/ocservia-upgrader@.service"
-if grep -q '^\[Install\]' "${ROOT}/deploy/systemd/ocservia-upgrader@.service"; then
+require_assignment "$upgrader" 'ProtectSystem=strict'
+require_assignment "$upgrader" 'RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK'
+if grep -Eq '^[[:blank:]]*\[Install\]' "$upgrader"; then
   echo "the durable upgrade runner must stay an on-demand unit without an [Install] section" >&2
   exit 1
 fi
 
 # Boot recovery only hands an already committed operation to the same runner.
-grep -Fxq 'ExecStart=/usr/libexec/ocservia/ocservia-upgrader --resume' "${ROOT}/deploy/systemd/ocservia-upgrade-resume.service"
-grep -Fxq 'User=root' "${ROOT}/deploy/systemd/ocservia-upgrade-resume.service"
-grep -Fxq 'RestrictAddressFamilies=AF_UNIX' "${ROOT}/deploy/systemd/ocservia-upgrade-resume.service"
-grep -Fxq 'WantedBy=multi-user.target' "${ROOT}/deploy/systemd/ocservia-upgrade-resume.service"
+resume="${ROOT}/deploy/systemd/ocservia-upgrade-resume.service"
+require_assignment "$resume" 'ExecStart=/usr/libexec/ocservia/ocservia-upgrader --resume'
+require_assignment "$resume" 'User=root'
+require_assignment "$resume" 'RestrictAddressFamilies=AF_UNIX'
+grep -Fxq 'WantedBy=multi-user.target' "$resume"

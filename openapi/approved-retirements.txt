@@ -1,0 +1,6 @@
+POST /auth/break-glass api path removed without deprecation
+GET /workspaces api path removed without deprecation
+GET /development/runtime api path removed without deprecation
+POST /development/simulations api path removed without deprecation
+POST /nodes/{node_id}/synthetic-commands api path removed without deprecation
+GET /operations/{operation_id}/events api path removed without deprecation

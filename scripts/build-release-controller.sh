@@ -20,19 +20,6 @@ max_jobs="${CONTROLLER_BUILD_PARALLELISM:-3}"
   echo "CONTROLLER_BUILD_PARALLELISM must be a positive integer: ${max_jobs}" >&2
   exit 2
 }
-cache_images=("${RELEASE_CONTROLLER_ROLES[@]}")
-if [[ "${export_cache}" == true && -n "${CONTROLLER_CACHE_IMAGES:-}" ]]; then
-  [[ "${CONTROLLER_CACHE_IMAGES}" != *$'\n'* && "${CONTROLLER_CACHE_IMAGES}" != *$'\r'* ]] || exit 2
-  read -r -a selected_images <<<"${CONTROLLER_CACHE_IMAGES}"
-  if ((${#selected_images[@]})); then
-    for image in "${selected_images[@]}"; do
-      [[ " ${RELEASE_CONTROLLER_ROLES[*]} " == *" ${image} "* ]] || {
-        echo "unknown Controller cache image: ${image}" >&2; exit 2
-      }
-    done
-    cache_images=("${selected_images[@]}")
-  fi
-fi
 case "${CONTROLLER_ARCH}:$(uname -m)" in amd64:x86_64|arm64:aarch64) ;; *) exit 2 ;; esac
 # buildx forwards SOURCE_DATE_EPOCH as a build arg, which stamps WORKDIR and
 # changes cache keys per commit; keep keys identical to the main cache refresh.
@@ -74,7 +61,7 @@ build_image() {
   esac
   # Keep compiler/dependency layers only for the expensive native builds.
   case "${name}" in control|transport|relay|signer) cache_mode=max ;; esac
-  # Release and Business restore only; main CI refreshes both native arches.
+  # Release builds only restore; the separate main-push job warms both arches.
   local started="${SECONDS}" result=0 log_file="${timing_dir}/${name}.log" timing_file="${timing_dir}/${name}.timing"
   BUILD_CACHE_MODE="${cache_mode}" bash "${ROOT}/scripts/buildx-cache.sh" "controller-v1-${name}-linux-${CONTROLLER_ARCH}" "${export_cache}" \
     "controller-${name}-${CONTROLLER_ARCH}" --progress plain "${args[@]}" "${ROOT}" >"${log_file}" 2>&1 || result=$?
@@ -104,7 +91,7 @@ build_image() {
   fi
 }
 
-all_targets=(
+targets=(
   "transport:rust/transportd.Dockerfile"
   "relay:deploy/production/relay.Dockerfile"
   "control:control-plane/Dockerfile"
@@ -113,15 +100,6 @@ all_targets=(
   "signer:deploy/production/signer.Dockerfile"
   "edge:deploy/production/edge.Dockerfile"
 )
-
-targets=()
-for spec in "${all_targets[@]}"; do
-  name="${spec%%:*}"
-  if [[ "${export_cache}" == true && " ${cache_images[*]} " != *" ${name} "* ]]; then
-    continue
-  fi
-  targets+=("${spec}")
-done
 
 pids=()
 names=()

@@ -229,13 +229,13 @@ Authorization, event-stream ownership, shutdown, status codes, and error precede
 
 ### Web client
 
-The Vue Web console lives in `web/src`. [`main.ts`](../web/src/main.ts) registers Pinia, the router, and i18n and mounts after `router.isReady()`, so `/login` never flashes the shell. [`shared/routes.ts`](../web/src/shared/routes.ts) defines the route table, and views other than Overview load lazily. A failed lazy chunk keeps the current view and unsaved input on screen and asks for a manual reload. [`App.vue`](../web/src/App.vue) coordinates initial workspace discovery, periodic readiness refreshes, and the one-time post-login redirect.
+The Vue Web console lives in `web/src`. [`main.ts`](../web/src/main.ts) registers Pinia, the router, and i18n and mounts after `router.isReady()`, so `/login` never flashes the shell. [`shared/routes.ts`](../web/src/shared/routes.ts) defines the route table, and views other than Overview load lazily. A failed lazy chunk keeps the current view and unsaved input on screen and asks for a manual reload. [`App.vue`](../web/src/App.vue) coordinates the initial session read, periodic readiness refreshes, and the one-time post-login redirect.
 
 In development, `npm run dev` proxies `/api` to `VITE_API_TARGET`. In production, Gateway serves the static bundle with `Cache-Control: no-cache` on HTML, and its [Caddyfile](../deploy/production/Caddyfile) proxies `/api/*`. The supported browser floor (Chrome 111, Safari 16.4, Firefox 128, and matching Chromium browsers) is the `build.target` in `vite.config.ts`.
 
 API ownership:
 
-- Handwritten `web/src/api` modules wrap `openapi-fetch` and generated OpenAPI types without owning UI state. Session, workspace discovery, authentication probes, and mutation recovery follow [Web sessions and workspaces](reference/stable-contracts.md#web-sessions-and-workspaces).
+- Handwritten `web/src/api` modules wrap `openapi-fetch` and generated OpenAPI types without owning UI state. The session's management workspace and mutation recovery follow [Web sessions and workspaces](reference/stable-contracts.md#web-sessions-and-workspaces).
 - Domain API modules translate endpoint parameters and responses. `api/events.ts` decodes audit verification evidence on both HTTP 200 and 409. Components import the owning module directly, with no barrel file.
 - Page read channels use [`read-request.ts`](../web/src/shared/read-request.ts) for independent cancellation and stale-read fencing. [`cursor-pages.ts`](../web/src/shared/cursor-pages.ts) owns cursor navigation and append mechanics; filters remain with the page. [`foreground-refresh.ts`](../web/src/shared/foreground-refresh.ts) merges invalidations and schedules REST refreshes without overlap.
 - [`platform-events.ts`](../web/src/shared/platform-events.ts) owns the authenticated shell's single platform SSE connection and resume cursor. Each page selects events relevant to its own REST snapshot. Mutation tracking is independent of both the stream and the view lifecycle.

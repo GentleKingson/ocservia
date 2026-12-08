@@ -7,6 +7,10 @@ on:
         description: Intended release version without v (X.Y.Z or X.Y.Z-rc.N)
         type: string
         required: true
+      contract_base_ref:
+        description: Prior release tag or approved baseline commit on candidate history
+        type: string
+        required: true
 permissions:
   contents: read
 concurrency:
@@ -25,25 +29,12 @@ jobs:
           test "$GITHUB_REF" = refs/heads/main
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-rc[.][1-9][0-9]*)?$ && "$VERSION" != 0.0.0 ]]
 
-  ci:
-    name: Resolve Basic CI evidence
+  checks:
     needs: prepare
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    permissions:
-      contents: read
-      actions: write
-    outputs:
-      quick_url: ${{ steps.evidence.outputs.quick_url }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - id: evidence
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: python3 scripts/release_evidence.py ci
+    uses: ./.github/workflows/checks.yml
+    with:
+      profile: full
+      contract_base_ref: ${{ inputs.contract_base_ref }}
 
   security:
     needs: prepare
@@ -88,6 +79,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
       - name: Download and verify amd64 Agent packages
         uses: ./.github/actions/download-release-product
@@ -131,7 +123,7 @@ jobs:
 
   result:
     name: Release Check Result
-    needs: [prepare, ci, security, agent-amd64, agent-arm64,
+    needs: [prepare, checks, security, agent-amd64, agent-arm64,
             controller-amd64, controller-arm64, assets]
     if: always()
     runs-on: ubuntu-24.04
@@ -146,10 +138,11 @@ jobs:
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
       - name: Record the accepted artifacts and checks
         env:
-          QUICK_URL: ${{ needs.ci.outputs.quick_url }}
+          CONTRACT_BASE_SHA: ${{ needs.checks.outputs.contract_base_sha }}
           AGENT_AMD64_ID: ${{ needs.agent-amd64.outputs.artifact_id }}
           AGENT_AMD64_SHA256: ${{ needs.agent-amd64.outputs.manifest_sha256 }}
           AGENT_ARM64_ID: ${{ needs.agent-arm64.outputs.artifact_id }}
@@ -168,6 +161,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - env:
-          QUICK_URL: ${{ needs.ci.outputs.quick_url }}
+          CONTRACT_BASE_SHA: ${{ needs.checks.outputs.contract_base_sha }}
         run: |
-          printf 'PASS\n\n- Basic CI: %s\n' "$QUICK_URL" >>"$GITHUB_STEP_SUMMARY"
+          printf 'PASS\n\n- Full Product Checks: %s\n- Contract baseline: %s\n' \
+            "$GITHUB_SHA" "$CONTRACT_BASE_SHA" >>"$GITHUB_STEP_SUMMARY"

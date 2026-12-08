@@ -46,7 +46,7 @@
 | Go（Controller、Signer） | `scripts/go-check.sh standard`、`scripts/transport-boundary-check.sh --go-only`；涉及迁移或数据库再跑 `scripts/database-postgres-smoke.sh` |
 | Rust | `make rust-check`、`scripts/transport-boundary-check.sh --rust-only`、`scripts/agent-boundary-check.sh` |
 | Web | `scripts/web-check.sh basic` |
-| Workflow、脚本或部署 | `scripts/lint.sh source-style`、`scripts/test-hygiene-check.sh` |
+| Workflow、脚本或部署 | `scripts/lint.sh source-style`、`make policy-check hygiene-check` |
 | 协议 | 确认生成目录无未提交改动后 `make generate` 并审阅差异；干净提交上跑 `make generated-clean`（`buf breaking` 仅约束外部 `agent/v1`，私有 `transport/v1` 已解绑）。[契约与生成](docs/reference/stable-contracts.md#schema-sources-and-generation) |
 
 - **默认交付流程**：常规改动完成最小范围本地检查后即可直接 Commit 到 `main`，经用户明确授权后直接 Push `main`，由现有 Basic CI 自动按变更路径检查；不要求创建 PR、等待 PR CI 或合并 PR。大型重构、安全敏感变更及多人协作可选用 PR 审阅，创建或合并 PR 仍须明确授权。CI 失败通过修复提交或 `git revert` 恢复，后续推送沿用既有授权边界；禁止 force push。[交付流程](docs/development/release-checks.md#development-and-delivery)

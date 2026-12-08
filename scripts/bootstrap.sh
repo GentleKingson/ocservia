@@ -8,7 +8,7 @@ CHECKSUMS="${ROOT}/scripts/checksums.txt"
 PROFILE="${1:-}"
 
 if (($# > 1)); then
-  echo "usage: $0 [all|source-style|contracts|go-test|go-security|native-packages|image-security|rust-basic|rust-security|node|web|npm-security]" >&2
+  echo "usage: $0 [all|source-style|contracts|go-test|go-security|native-packages|image-security|rust-basic|rust-security|web|npm-security]" >&2
   exit 2
 fi
 
@@ -21,7 +21,7 @@ if [[ -z "${PROFILE}" ]]; then
 fi
 
 case "${PROFILE}" in
-  all | source-style | contracts | go-test | go-security | native-packages | image-security | rust-basic | rust-security | node | web | npm-security) ;;
+  all | source-style | contracts | go-test | go-security | native-packages | image-security | rust-basic | rust-security | web | npm-security) ;;
   *)
     echo "unsupported bootstrap profile: ${PROFILE}" >&2
     exit 2
@@ -375,9 +375,6 @@ case "${PROFILE}" in
     install_syft
     install_grype
     verify_host_command jq
-    ;;
-  node)
-    install_node
     ;;
   web)
     install_node

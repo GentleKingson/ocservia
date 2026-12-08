@@ -51,6 +51,7 @@ generated-clean:
 
 policy-check:
 	./scripts/check-public-repository.sh
+	./scripts/agent-boundary-check.sh --repo-only
 
 contracts-breaking:
 	./scripts/check-breaking.sh
