@@ -2,6 +2,8 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+# shellcheck source=deploy/lib/controller-runtime.sh
+source "${ROOT}/deploy/lib/controller-runtime.sh"
 COMPOSE_LAUNCHER="${OCSERV_CONTROLLER_COMPOSE_SH:-${ROOT}/deploy/production/compose.sh}"
 PUBLIC_URL="${OCSERV_CONTROLLER_PUBLIC_URL:-}"
 
@@ -33,31 +35,10 @@ command -v curl >/dev/null 2>&1 || fail "curl is required"
 [[ "${COMPOSE_LAUNCHER}" == /* && "$(realpath "${COMPOSE_LAUNCHER}")" == "${COMPOSE_LAUNCHER}" ]] ||
   fail "production Compose launcher must be a canonical path"
 
-jq -e -s '
-  length == 1 and
-  (.[0] | type == "object" and
-    (.release_version | type == "string") and
-    (.source_commit | type == "string") and
-    (.images | type == "object"))
-' "${RELEASE_FILE}" >/dev/null || fail "release file is invalid"
+runtime_validate_manifest "release file" "${RELEASE_FILE}"
 expected_version="$(jq -er '.release_version' "${RELEASE_FILE}")"
 expected_commit="$(jq -er '.source_commit' "${RELEASE_FILE}")"
-[[ "${expected_commit}" =~ ^[0-9a-f]{40}$ ]] || fail "release source_commit is invalid"
-
-for image in gateway control transport backup postgres otel; do
-  if ! value="$(jq -er --arg image "${image}" '.images[$image]' "${RELEASE_FILE}")" ||
-    [[ ! "${value}" =~ ^[^[:space:]@]+@sha256:[0-9a-f]{64}$ ]]; then
-    fail "release image ${image} is invalid"
-  fi
-  export "OCSERV_${image^^}_IMAGE=${value}"
-done
-if [[ "$(jq -r '.manifest_version' "${RELEASE_FILE}")" == 2 ]]; then
-  for image in edge relay signer; do
-    value="$(jq -er --arg image "${image}" '.images[$image]' "${RELEASE_FILE}")"
-    [[ "${value}" =~ ^[^[:space:]@]+@sha256:[0-9a-f]{64}$ ]] || fail "invalid ${image} reference"
-    export "OCSERV_${image^^}_IMAGE=${value}"
-  done
-fi
+runtime_export_images "${RELEASE_FILE}"
 
 if [[ -z "${PUBLIC_URL}" ]]; then
   [[ -n "${OCSERV_PUBLIC_HOST:-}" ]] || fail "OCSERV_PUBLIC_HOST or OCSERV_CONTROLLER_PUBLIC_URL is required"

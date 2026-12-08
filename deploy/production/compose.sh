@@ -2,6 +2,8 @@
 set -euo pipefail
 
 COMPOSE_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+# shellcheck source=deploy/lib/install-env.sh
+source "${COMPOSE_ROOT}/deploy/lib/install-env.sh"
 
 unset COMPOSE_PROFILES COMPOSE_ENV_FILES OCSERV_RELAY_TRUST_SECRET OCSERV_RELAY_TRUST_TARGET \
   OCSERV_DATABASE_NETWORK OCSERV_DATABASE_TLS_CA_FILE OCSERV_DATABASE_BUNDLED_POSTGRES \
@@ -26,14 +28,10 @@ case "${deployment_mode}" in
       exit 2
     fi
     for hostname in "${OCSERV_PUBLIC_HOST:-}" "${OCSERV_RELAY_PUBLIC_HOST:-}"; do
-      if [[ ${#hostname} -gt 253 || ! "${hostname}" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]]; then
+      if ! install_valid_domain "${hostname}"; then
         echo "Integrated requires valid lowercase DNS names" >&2
         exit 2
       fi
-      IFS=. read -ra labels <<<"${hostname}"
-      for label in "${labels[@]}"; do
-        (( ${#label} <= 63 )) || exit 2
-      done
     done
     if [[ "${OCSERV_PUBLIC_HOST}" == "${OCSERV_RELAY_PUBLIC_HOST}" ]]; then
       shared_domain=true

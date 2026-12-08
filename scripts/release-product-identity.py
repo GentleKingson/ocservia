@@ -6,11 +6,12 @@ import json
 import re
 from pathlib import Path
 
+from controller_release_manifest import ROLES
+
 
 def product_files(kind, version, arch):
     if kind == 'controller':
-        return [f'{role}-linux-{arch}.tar' for role in
-                ('gateway', 'control', 'transport', 'backup', 'edge', 'relay', 'signer')]
+        return [f'{role}-linux-{arch}.tar' for role in ROLES]
     rpm_arch = {'amd64': 'x86_64', 'arm64': 'aarch64'}[arch]
     return [f'ocservia-agent_{version}-1_{arch}.deb',
             f'ocservia-agent-{version}-1.{rpm_arch}.rpm']

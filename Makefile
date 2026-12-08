@@ -19,14 +19,8 @@ lint:
 test:
 	./scripts/test.sh
 
-test-go:
-	source ./scripts/env.sh && (cd control-plane && go test ./...) && (cd signer && go test ./...)
-
-test-rust:
-	source ./scripts/env.sh && cd rust && cargo test --workspace --all-features --lib --bins
-
-test-web:
-	source ./scripts/env.sh && cd web && npm test
+test-go test-rust test-web:
+	./scripts/test.sh $(@:test-%=%)
 
 go-check:
 	./scripts/go-check.sh

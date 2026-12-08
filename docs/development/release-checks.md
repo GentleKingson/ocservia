@@ -20,7 +20,7 @@ Pick the smallest validation target that covers what you changed. Direct `go`, `
 
 | Scope | Primary entrypoint | Notes |
 | --- | --- | --- |
-| Fast workspace tests | `make test` | Runs unit tests across Go (`control-plane`, `signer`), Rust (`--lib --bins`), and Web (`npm test`). |
+| Fast workspace tests | `make test` | Runs unit tests across Go (`control-plane`, `signer`), Rust (`--lib --bins`), and Web (`npm test`). `make test-go`, `make test-rust`, and `make test-web` select one stack through `scripts/test.sh [go\|rust\|web]`; Go always gets a private temporary directory. |
 | Go (`control-plane`, `signer`) | `scripts/go-check.sh standard` | Runs `gofmt`, `go vet`, and `go test -count=1`; use `full` for `-race`. |
 | Rust | `make rust-check` | Runs `cargo fmt --check`, `cargo clippy -- -D warnings`, and `cargo test --workspace --all-features --lib --bins`. |
 | Web | `scripts/web-check.sh basic` | Runs Prettier, ESLint, `vue-tsc`, Vitest, and Vite build; `full` adds desktop Playwright E2E. |
@@ -46,7 +46,7 @@ When intentionally updating wire fixtures, run the Go test with `UPDATE_STRICT_W
 
 [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) runs on every push to `main` and on optional pull requests, reporting `Basic CI Result` for the checked candidate SHA. The routing job runs documentation, public-repository policy, test hygiene, and source/systemd Agent boundary checks once. `scripts/ci-relevance.sh` selects the remaining jobs (`ci-tools`, `go`, `rust`, `web`, `database-smoke`) from the changed inputs. For example, Protobuf changes select contract, Go, and Rust checks; OpenAPI changes select contract, Go, and Web checks because the Controller checks route conformance against the spec. Shared tooling and unknown paths select all suites. Automatic runs use `quick` (`go-check.sh standard`); manual `workflow_dispatch` runs all suites with either `quick` or `full` (`go-check.sh full`).
 
-Controller build-cache refresh selects affected image inputs on pushes to `main`. It is not part of `Basic CI Result` and does not replace the release builds or smoke checks.
+Controller build-cache refresh selects affected image inputs on pushes to `main`. Shared validation-entrypoint changes, unknown paths and unavailable diffs select all suites and Controller caches. The cache refresh is not part of `Basic CI Result` and does not replace the release builds or smoke checks. `scripts/controller_release_manifest.py` owns the seven project image roles and pinned PostgreSQL/OTel references used by publication, product identity and `scripts/release-common.sh`.
 
 ## Release policy
 

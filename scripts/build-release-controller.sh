@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=scripts/release-common.sh
+source "${ROOT}/scripts/release-common.sh"
 : "${VERSION:?}" "${SOURCE_COMMIT:?}" "${CONTROLLER_ARCH:?}" "${BUILDX_BUILDER:?}"
 export_cache=false
 case "${1:-}" in
@@ -18,16 +20,15 @@ max_jobs="${CONTROLLER_BUILD_PARALLELISM:-3}"
   echo "CONTROLLER_BUILD_PARALLELISM must be a positive integer: ${max_jobs}" >&2
   exit 2
 }
-cache_images=(gateway control transport backup edge relay signer)
+cache_images=("${RELEASE_CONTROLLER_ROLES[@]}")
 if [[ "${export_cache}" == true && -n "${CONTROLLER_CACHE_IMAGES:-}" ]]; then
   [[ "${CONTROLLER_CACHE_IMAGES}" != *$'\n'* && "${CONTROLLER_CACHE_IMAGES}" != *$'\r'* ]] || exit 2
   read -r -a selected_images <<<"${CONTROLLER_CACHE_IMAGES}"
   if ((${#selected_images[@]})); then
     for image in "${selected_images[@]}"; do
-      case "${image}" in
-        gateway|control|transport|backup|edge|relay|signer) ;;
-        *) echo "unknown Controller cache image: ${image}" >&2; exit 2 ;;
-      esac
+      [[ " ${RELEASE_CONTROLLER_ROLES[*]} " == *" ${image} "* ]] || {
+        echo "unknown Controller cache image: ${image}" >&2; exit 2
+      }
     done
     cache_images=("${selected_images[@]}")
   fi

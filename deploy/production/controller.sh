@@ -179,47 +179,6 @@ select_release_source() {
   SMOKE_SCRIPT="${OCSERV_CONTROLLER_SMOKE_SH:-${source_root}/deploy/production/controller-release-smoke.sh}"
 }
 
-validate_manifest_file() {
-  local label="$1" path="$2" manifest_filter
-  [[ -n "${path}" && -f "${path}" && ! -L "${path}" ]] || fail "${label} file missing: ${path:-<unset>}"
-  # jq variables in this filter are intentionally not shell variables.
-  # shellcheck disable=SC2016
-  manifest_filter='
-    def matches($pattern): if type == "string" then test($pattern) else false end;
-    def positive_integer: if type == "number" then (floor == . and . >= 1 and . <= 9007199254740991) else false end;
-    def migration_identity:
-      if type == "object" then
-        keys == ["epoch", "revision"] and
-        (.epoch | positive_integer) and
-        (.revision | type == "number" and floor == . and . >= 0 and . <= 9007199254740991)
-      else positive_integer end;
-    if length != 1 then false
-    else
-      .[0] as $manifest |
-      ($manifest | type == "object") and
-      (if $manifest.manifest_version == 1 then
-        ($manifest | keys == ["database_migration", "images", "manifest_version", "platform", "release_tag", "release_version", "source_commit"]) and
-        ($manifest.images | keys == ["backup", "control", "gateway", "otel", "postgres", "transport"])
-      elif $manifest.manifest_version == 2 then
-        ($manifest | keys == ["database_migration", "images", "manifest_version", "platform", "release_tag", "release_version", "signer_state_version", "source_commit"]) and
-        ($manifest.signer_state_version == 1) and
-        ($manifest.images | keys == ["backup", "control", "edge", "gateway", "otel", "postgres", "relay", "signer", "transport"])
-      else false end) and
-      ($manifest.release_version | matches("^[0-9]+\\.[0-9]+\\.[0-9]+(-rc[.][1-9][0-9]*)?$")) and
-      ($manifest.release_tag | matches("^v[0-9]+\\.[0-9]+\\.[0-9]+(-rc[.][1-9][0-9]*)?$") and . == ("v" + $manifest.release_version)) and
-      ($manifest.source_commit | matches("^[0-9a-f]{40}$")) and
-      ($manifest.platform | IN("linux/amd64", "linux/arm64")) and
-      ($manifest.database_migration | migration_identity) and
-      ($manifest.images | type == "object" and
-        all(.[]; matches("^[^[:space:]@]+@sha256:[0-9a-f]{64}$")))
-    end
-  '
-  jq -e -s "${manifest_filter}" "${path}" >/dev/null ||
-    fail "${label} is invalid"
-
-
-}
-
 check_active_profile_supported() {
   local profile="${STATE_ROOT}/deployment-profile.json"
   [[ -e "${profile}" || -L "${profile}" ]] || return 0
@@ -264,10 +223,7 @@ map_manifest_images() {
   if [[ "${mode}" == integrated && "$(jq -r '.manifest_version' "${manifest}")" != 2 ]]; then
     fail "Integrated deployment requires a v2 release manifest"
   fi
-  local role image
-  while IFS=$'\t' read -r role image; do
-    export "OCSERV_${role^^}_IMAGE=${image}"
-  done < <(jq -r '.images | to_entries[] | [.key, .value] | @tsv' "${manifest}")
+  runtime_export_images "${manifest}"
 }
 
 check_manifest_platform() {
@@ -403,7 +359,7 @@ fi
 if [[ "${command}" == install ]]; then
   [[ ! -e "${CURRENT_RELEASE}" ]] || fail "Controller is already installed; use upgrade"
 else
-  validate_manifest_file "current release" "${CURRENT_RELEASE}"
+  runtime_validate_manifest "current release" "${CURRENT_RELEASE}"
 fi
 
 case "${command}" in
@@ -413,7 +369,7 @@ case "${command}" in
     cp -- "${PREVIOUS_RELEASE}" "${STAGED_RELEASE}" ;;
   *) cp -- "${CURRENT_RELEASE}" "${STAGED_RELEASE}" ;;
 esac
-validate_manifest_file "target release" "${STAGED_RELEASE}"
+runtime_validate_manifest "target release" "${STAGED_RELEASE}"
 select_release_source "${STAGED_RELEASE}"
 if [[ "${command}" == uninstall ]]; then validate_prerequisites false; else validate_prerequisites true; fi
 map_manifest_images "${STAGED_RELEASE}"

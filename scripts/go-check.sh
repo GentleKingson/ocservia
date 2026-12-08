@@ -29,13 +29,6 @@ fi
 
 GO_MODULES=(control-plane signer)
 
-# The signer store and UDS tests refuse state under a group/world-writable
-# ancestor such as /tmp or a 0775 checkout, so Go tests use a private temporary
-# directory outside the repository tree.
-GO_TEST_TMPDIR="$(private_go_tmpdir go-test-tmp)"
-trap 'rm -rf -- "${GO_TEST_TMPDIR}"' EXIT
-export TMPDIR="${GO_TEST_TMPDIR}"
-
 if [[ "${MODE}" != "race" ]]; then
   test -z "$(gofmt -l "${GO_MODULES[@]/#/${ROOT}/}")"
   for module in "${GO_MODULES[@]}"; do
@@ -43,12 +36,6 @@ if [[ "${MODE}" != "race" ]]; then
   done
 fi
 
-if [[ "${MODE}" == "standard" ]]; then
-  for module in "${GO_MODULES[@]}"; do
-    (cd "${ROOT}/${module}" && go test -count=1 ./...)
-  done
-else
-  for module in "${GO_MODULES[@]}"; do
-    (cd "${ROOT}/${module}" && go test -race -count=1 ./...)
-  done
-fi
+test_flags=(-count=1)
+[[ "${MODE}" == standard ]] || test_flags+=(-race)
+"${ROOT}/scripts/test.sh" go "${test_flags[@]}"

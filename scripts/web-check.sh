@@ -11,7 +11,7 @@ cache_action=.github/actions/build-cache-credentials/index.js
 (cd "${ROOT}" && web/node_modules/.bin/prettier --check "${cache_action}")
 (cd "${ROOT}" && web/node_modules/.bin/eslint --config web/eslint.config.ts "${cache_action}")
 (cd "${ROOT}/web" && npx --no-install vue-tsc --noEmit)
-(cd "${ROOT}/web" && npm test)
+"${ROOT}/scripts/test.sh" web
 (cd "${ROOT}/web" && npm run build)
 if [[ "${mode}" == full ]]; then
   (cd "${ROOT}/web" && npx --no-install playwright test --project=desktop)

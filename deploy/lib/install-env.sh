@@ -109,10 +109,8 @@ install_validate_quick_domains() {
 install_env_load() {
   local file="$1"
   shift
-  local -a allowlist=("$@")
-  local -a seen=()
-  local -a preset=()
-  local allowed key line value mode first last lineno=0 known
+  local -A allowlist=() seen=() preset=()
+  local allowed key line value mode first last lineno=0
 
   if [[ -L "${file}" ]]; then
     install_env_die "refusing the configuration symlink ${file}; install.env must be a regular file"
@@ -136,9 +134,10 @@ install_env_load() {
   # always wins over the file; only unset variables are filled from it.
   # (${!allowed+x} is the portable set-ness probe: it expands to "x" for a
   # set-but-empty variable and to nothing for an unset one.)
-  for allowed in "${allowlist[@]}"; do
+  for allowed in "$@"; do
+    allowlist["${allowed}"]=1
     if [[ -n "${!allowed+x}" ]]; then
-      preset+=("${allowed}")
+      preset["${allowed}"]=1
     fi
   done
 
@@ -167,27 +166,14 @@ install_env_load() {
         value="${value:1:${#value}-2}"
       fi
     fi
-    known=false
-    for allowed in "${allowlist[@]}"; do
-      if [[ "${key}" == "${allowed}" ]]; then
-        known=true
-        break
-      fi
-    done
-    if [[ "${known}" != true ]]; then
+    if [[ -z "${allowlist[${key}]:-}" ]]; then
       install_env_die "${file}:${lineno}: unknown configuration variable ${key}"
     fi
-    for allowed in ${seen[@]+"${seen[@]}"}; do
-      if [[ "${key}" == "${allowed}" ]]; then
-        install_env_die "${file}:${lineno}: duplicate configuration variable ${key}"
-      fi
-    done
-    seen+=("${key}")
-    for allowed in ${preset[@]+"${preset[@]}"}; do
-      if [[ "${key}" == "${allowed}" ]]; then
-        continue 2
-      fi
-    done
+    if [[ -n "${seen[${key}]:-}" ]]; then
+      install_env_die "${file}:${lineno}: duplicate configuration variable ${key}"
+    fi
+    seen["${key}"]=1
+    [[ -z "${preset[${key}]:-}" ]] || continue
     printf -v "${key}" '%s' "${value}"
     # shellcheck disable=SC2163 # key is a validated allowlisted identifier
     export "${key}"

@@ -96,7 +96,7 @@ jobs:
           docker save -o "${pinned_dir}/otel-linux-${CONTROLLER_ARCH}.tar" "${OCSERV_OTEL_IMAGE}"
           scan_table="${RUNNER_TEMP}/controller-images.tsv"
           : >"$scan_table"
-          for name in gateway control transport backup edge relay signer; do
+          for name in "${RELEASE_CONTROLLER_ROLES[@]}"; do
             printf '%s\t%s\t%s\n' "$name" "$CONTROLLER_ARCH" "$RUNNER_TEMP/controller-images/$name-linux-$CONTROLLER_ARCH.tar" >>"$scan_table"
           done
           printf 'postgres\t%s\t%s\n' "$CONTROLLER_ARCH" "${pinned_dir}/postgres-linux-${CONTROLLER_ARCH}.tar" >>"$scan_table"

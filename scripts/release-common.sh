@@ -1,9 +1,14 @@
 #!/usr/bin/env bash
 # Pinned third-party runtime images and Controller image loading for CI.
 
-readonly RELEASE_CONTROLLER_ROLES=(gateway control transport backup edge relay signer)
-readonly OCSERV_POSTGRES_IMAGE="docker.io/library/postgres@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328"
-readonly OCSERV_OTEL_IMAGE="docker.io/otel/opentelemetry-collector@sha256:5dfb40297a8da893e4e9b6b98d3ddbdd9082f73611170d6381e355e08b235334"
+release_metadata="$(python3 "$(dirname "${BASH_SOURCE[0]}")/controller_release_manifest.py")" || return
+{
+  read -r -a RELEASE_CONTROLLER_ROLES
+  read -r OCSERV_POSTGRES_IMAGE
+  read -r OCSERV_OTEL_IMAGE
+} <<<"${release_metadata}"
+unset release_metadata
+readonly RELEASE_CONTROLLER_ROLES OCSERV_POSTGRES_IMAGE OCSERV_OTEL_IMAGE
 export OCSERV_POSTGRES_IMAGE OCSERV_OTEL_IMAGE
 
 release_load_controller_images() {

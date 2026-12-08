@@ -20,6 +20,51 @@ runtime_valid_tag() {
   [[ "$1" =~ ^v[0-9]+[.][0-9]+[.][0-9]+(-rc[.][1-9][0-9]*)?$ ]]
 }
 
+runtime_validate_manifest() {
+  local label="$1" path="$2"
+  [[ -n "${path}" && -f "${path}" && ! -L "${path}" ]] || fail "${label} file missing: ${path:-<unset>}"
+  # jq variables in this filter are intentionally not shell variables.
+  # shellcheck disable=SC2016
+  jq -e -s '
+    def matches($pattern): if type == "string" then test($pattern) else false end;
+    def positive_integer: if type == "number" then (floor == . and . >= 1 and . <= 9007199254740991) else false end;
+    def migration_identity:
+      if type == "object" then
+        keys == ["epoch", "revision"] and
+        (.epoch | positive_integer) and
+        (.revision | type == "number" and floor == . and . >= 0 and . <= 9007199254740991)
+      else positive_integer end;
+    if length != 1 then false
+    else
+      .[0] as $manifest |
+      ($manifest | type == "object") and
+      (if $manifest.manifest_version == 1 then
+        ($manifest | keys == ["database_migration", "images", "manifest_version", "platform", "release_tag", "release_version", "source_commit"]) and
+        ($manifest.images | keys == ["backup", "control", "gateway", "otel", "postgres", "transport"])
+      elif $manifest.manifest_version == 2 then
+        ($manifest | keys == ["database_migration", "images", "manifest_version", "platform", "release_tag", "release_version", "signer_state_version", "source_commit"]) and
+        ($manifest.signer_state_version == 1) and
+        ($manifest.images | keys == ["backup", "control", "edge", "gateway", "otel", "postgres", "relay", "signer", "transport"])
+      else false end) and
+      ($manifest.release_version | matches("^[0-9]+\\.[0-9]+\\.[0-9]+(-rc[.][1-9][0-9]*)?$")) and
+      ($manifest.release_tag | matches("^v[0-9]+\\.[0-9]+\\.[0-9]+(-rc[.][1-9][0-9]*)?$") and . == ("v" + $manifest.release_version)) and
+      ($manifest.source_commit | matches("^[0-9a-f]{40}$")) and
+      ($manifest.platform | IN("linux/amd64", "linux/arm64")) and
+      ($manifest.database_migration | migration_identity) and
+      ($manifest.images | type == "object" and
+        all(.[]; matches("^[^[:space:]@]+@sha256:[0-9a-f]{64}$")))
+    end
+  ' "${path}" >/dev/null || fail "${label} is invalid"
+}
+
+# Only validated manifests reach this mapping; never source release data.
+runtime_export_images() {
+  local role image
+  while IFS=$'\t' read -r role image; do
+    export "OCSERV_${role^^}_IMAGE=${image}"
+  done < <(jq -r '.images | to_entries[] | [.key, .value] | @tsv' "$1")
+}
+
 controller_host_platform() {
   local os id version codename suite
   [[ "$(uname -s)" == Linux ]] || { echo 'Controller requires Linux' >&2; return 1; }

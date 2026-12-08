@@ -942,7 +942,7 @@ PostgreSQL and OpenTelemetry dependencies use SHA-256 digest references. GHCR
 version tags remain publication aliases, but release manifests never depend on
 their mutable resolution.
 
-Manifest validation checks the required roles, digest references, schema, source commit, platform and exact release tag. When upgrading a host with legacy release state, finish any pending lifecycle operation with its original launcher first. The new launcher reads the existing confirmed manifests and writes the new history on a successful activation.
+The lifecycle and standalone release smoke entrypoints share manifest validation for required roles, digest references, schema, source commit, platform and exact release tag. When upgrading a host with legacy release state, finish any pending lifecycle operation with its original launcher first. The new launcher reads the existing confirmed manifests and writes the new history on a successful activation.
 
 Formal GitHub Releases publish:
 

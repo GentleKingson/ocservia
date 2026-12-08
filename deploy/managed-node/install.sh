@@ -176,17 +176,6 @@ verify_enrolled_sealing_fingerprint() {
     fail "the ${label} sealing key re-derives ${actual} but the enrolled agent.env pins ${expected}; a regenerated or replaced key cannot silently take the enrolled binding — restore the enrolled key or re-enroll deliberately (docs/operations/agent-lifecycle.md)"
 }
 
-run_agent_prepare_enrollment() {
-  local fail_message="$1" invalid_message="$2" output endpoint_id
-  output="$(runuser -u ocserv-agent -- "${AGENT_BINARY}" \
-    --identity-dir "${IDENTITY_DIR}" \
-    --controller "${CONTROLLER_ENDPOINT_ID}" \
-    --prepare-enrollment)" || fail "${fail_message}"
-  endpoint_id="$(printf '%s\n' "${output}" | awk 'NF {last=$0} END {print last}')"
-  [[ "${endpoint_id}" =~ ^[0-9a-f]{64}$ ]] || fail "${invalid_message}"
-  printf '%s\n' "${endpoint_id}"
-}
-
 forward_root_lifecycle() {
   local variable
   local -a forwarded_environment=()
@@ -427,7 +416,7 @@ validate_enrolled_sealing_keys() {
 }
 
 prepare_identity() {
-  local file expected=""
+  local file output expected=""
   if [[ -n "${ENROLLED_NODE_ID}" ]]; then
     for file in "${IDENTITY_DIR}/endpoint.key" "${IDENTITY_DIR}/controller.endpoint"; do
       [[ -f "${file}" && ! -L "${file}" ]] || fail 'enrolled identity is incomplete; restore the original identity before resuming'
@@ -436,9 +425,12 @@ prepare_identity() {
     [[ "${expected}" =~ ^[0-9a-f]{64}$ ]] || fail 'invalid enrolled EndpointID; restore the original configuration'
   fi
   # Agent owns identity parsing and controller pin validation in both modes.
-  ENDPOINT_ID="$(run_agent_prepare_enrollment \
-    'Agent identity preparation failed; retain the original identity and Controller pin' \
-    'Agent did not return a valid EndpointID')"
+  output="$(runuser -u ocserv-agent -- "${AGENT_BINARY}" \
+    --identity-dir "${IDENTITY_DIR}" \
+    --controller "${CONTROLLER_ENDPOINT_ID}" \
+    --prepare-enrollment)" || fail 'Agent identity preparation failed; retain the original identity and Controller pin'
+  ENDPOINT_ID="$(printf '%s\n' "${output}" | awk 'NF {last=$0} END {print last}')"
+  [[ "${ENDPOINT_ID}" =~ ^[0-9a-f]{64}$ ]] || fail 'Agent did not return a valid EndpointID'
   [[ -z "${expected}" || "${ENDPOINT_ID}" == "${expected}" ]] || fail 'Agent identity differs from the enrolled EndpointID; restore the original identity'
   echo "persistent identity validated; EndpointID: ${ENDPOINT_ID}"
 }

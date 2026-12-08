@@ -17,18 +17,13 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 from zipfile import BadZipFile
 
-from controller_release_manifest import build_manifest
+from controller_release_manifest import PINNED_IMAGES, ROLES, build_manifest
 import release_evidence
 
-ROLES = ('gateway', 'control', 'transport', 'backup', 'edge', 'relay', 'signer')
 ARCHES = ('amd64', 'arm64')
 PREFIX = 'ghcr.io/gentlekingson/ocservia'
 ROOT = Path(__file__).resolve().parent.parent
 MIGRATIONS = ROOT / 'control-plane/migrations'
-PINNED_IMAGES = {
-    'postgres': 'docker.io/library/postgres@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328',
-    'otel': 'docker.io/otel/opentelemetry-collector@sha256:5dfb40297a8da893e4e9b6b98d3ddbdd9082f73611170d6381e355e08b235334',
-}
 MANIFEST_ASSETS = ('controller-release.json', 'controller-release-amd64.json',
                    'controller-release-arm64.json')
 ACCEPT = ', '.join(('application/vnd.oci.image.index.v1+json',

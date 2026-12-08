@@ -3,14 +3,26 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=scripts/env.sh
 source "${ROOT}/scripts/env.sh"
-# shellcheck source=scripts/go-test-environment.sh
-source "${ROOT}/scripts/go-test-environment.sh"
+scope="${1:-all}"
+(($# == 0)) || shift
+case "${scope}:$#" in
+  all:0|rust:0|web:0|go:*) ;;
+  *) echo 'usage: test.sh [all|rust|web|go [go-test-flags...]]' >&2; exit 2 ;;
+esac
 
-GO_TEST_TMPDIR="$(private_go_tmpdir go-test-tmp)"
-trap 'rm -rf -- "${GO_TEST_TMPDIR}"' EXIT
-export TMPDIR="${GO_TEST_TMPDIR}"
-
-(cd "${ROOT}/control-plane" && go test ./...)
-(cd "${ROOT}/signer" && go test ./...)
-(cd "${ROOT}/rust" && cargo test --workspace --all-features --lib --bins)
-(cd "${ROOT}/web" && npm test)
+if [[ "${scope}" == all || "${scope}" == go ]]; then
+  # shellcheck source=scripts/go-test-environment.sh
+  source "${ROOT}/scripts/go-test-environment.sh"
+  GO_TEST_TMPDIR="$(private_go_tmpdir go-test-tmp)"
+  trap 'rm -rf -- "${GO_TEST_TMPDIR}"' EXIT
+  export TMPDIR="${GO_TEST_TMPDIR}"
+  for module in control-plane signer; do
+    (cd "${ROOT}/${module}" && go test "$@" ./...)
+  done
+fi
+if [[ "${scope}" == all || "${scope}" == rust ]]; then
+  (cd "${ROOT}/rust" && cargo test --workspace --all-features --lib --bins)
+fi
+if [[ "${scope}" == all || "${scope}" == web ]]; then
+  (cd "${ROOT}/web" && npm test)
+fi

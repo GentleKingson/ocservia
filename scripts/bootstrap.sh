@@ -85,18 +85,6 @@ version_output_matches() {
   esac
 }
 
-version_output_contains() {
-  local expected="$1"
-  shift
-  version_output_matches contains "${expected}" "$@"
-}
-
-version_output_equals() {
-  local expected="$1"
-  shift
-  version_output_matches equals "${expected}" "$@"
-}
-
 install_tar_binary() {
   local match_mode="$1" expected="$2" dest="$3" version_arg="$4" url="$5" artifact="$6" member="$7" strip="${8:-0}"
   local archive
@@ -192,7 +180,7 @@ install_node() {
   local node_version node_artifact archive
   node_version="$(version node)"
   node_artifact="node-v${node_version}-${node_platform}.tar.xz"
-  if ! version_output_equals "v${node_version}" "${TOOLS}/node/bin/node" \
+  if ! version_output_matches equals "v${node_version}" "${TOOLS}/node/bin/node" \
     "${TOOLS}/node/bin/node" --version; then
     archive="$(download "https://nodejs.org/dist/v${node_version}/${node_artifact}" "${node_artifact}")"
     rm -rf "${TOOLS}/node"
@@ -213,7 +201,7 @@ install_rust() {
   local rustup_artifact rustup_init
   rustup_artifact="rustup-init-${rust_platform}"
   if ! RUSTUP_HOME="${TOOLS}/rustup" CARGO_HOME="${TOOLS}/cargo" \
-    version_output_contains "rustc $(version rust) " "${TOOLS}/cargo/bin/rustc" \
+    version_output_matches contains "rustc $(version rust) " "${TOOLS}/cargo/bin/rustc" \
     "${TOOLS}/cargo/bin/rustc" --version || \
     [[ ! -x "${TOOLS}/cargo/bin/cargo" || ! -x "${TOOLS}/cargo/bin/rustup" ]]; then
     rustup_init="$(download "https://static.rust-lang.org/rustup/archive/1.29.0/${rust_platform}/rustup-init" "${rustup_artifact}")"
@@ -235,7 +223,7 @@ install_rust() {
 install_buf() {
   local artifact binary
   artifact="buf-${buf_platform}"
-  if ! version_output_equals "$(version buf)" "${TOOLS}/bin/buf" \
+  if ! version_output_matches equals "$(version buf)" "${TOOLS}/bin/buf" \
     "${TOOLS}/bin/buf" --version; then
     binary="$(download "https://github.com/bufbuild/buf/releases/download/v$(version buf)/${artifact}" "${artifact}")"
     install -m 0755 "${binary}" "${TOOLS}/bin/buf"
@@ -272,7 +260,7 @@ install_oasdiff() {
 }
 
 install_govulncheck() {
-  if ! version_output_contains "v$(version govulncheck)" "${TOOLS}/bin/govulncheck" \
+  if ! version_output_matches contains "v$(version govulncheck)" "${TOOLS}/bin/govulncheck" \
     "${TOOLS}/bin/govulncheck" -version; then
     GOBIN="${TOOLS}/bin" go install \
       "golang.org/x/vuln/cmd/govulncheck@v$(version govulncheck)"
