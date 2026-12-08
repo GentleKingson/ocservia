@@ -13,7 +13,6 @@ use tonic::transport::Server;
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config = parse_args()?;
     let (listener, socket_identity) = bind_socket(&config.socket)?;
-    let service = StubService::new(config.queue_capacity);
     let (health_reporter, health_service) = tonic_health::server::health_reporter();
     health_reporter
         .set_serving::<TransportServiceServer<StubService>>()
@@ -29,7 +28,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     let result = Server::builder()
         .add_service(health_service)
-        .add_service(TransportServiceServer::new(service))
+        .add_service(TransportServiceServer::new(StubService))
         .serve_with_incoming_shutdown(incoming, ocservia_observability::shutdown_signal())
         .await;
     let socket_result = remove_socket(&config.socket, socket_identity);
@@ -40,14 +39,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 struct Config {
     socket: PathBuf,
-    queue_capacity: usize,
     control_plane_uid: u32,
 }
 
 fn parse_args() -> Result<Config, io::Error> {
     let mut config = Config {
         socket: PathBuf::from("/run/ocserv-platform/transportd.sock"),
-        queue_capacity: 256,
         control_plane_uid: u32::MAX,
     };
     let mut args = env::args().skip(1);
@@ -57,20 +54,6 @@ fn parse_args() -> Result<Config, io::Error> {
                 config.socket = PathBuf::from(args.next().ok_or_else(|| {
                     io::Error::new(io::ErrorKind::InvalidInput, "--socket requires a path")
                 })?);
-            }
-            "--queue-capacity" => {
-                config.queue_capacity = args
-                    .next()
-                    .ok_or_else(|| {
-                        io::Error::new(
-                            io::ErrorKind::InvalidInput,
-                            "--queue-capacity requires a value",
-                        )
-                    })?
-                    .parse()
-                    .map_err(|_| {
-                        io::Error::new(io::ErrorKind::InvalidInput, "invalid --queue-capacity")
-                    })?;
             }
             "--control-plane-uid" => {
                 config.control_plane_uid = parse_u32(
@@ -91,14 +74,10 @@ fn parse_args() -> Result<Config, io::Error> {
             }
         }
     }
-    if !config.socket.is_absolute()
-        || config.queue_capacity == 0
-        || config.queue_capacity > 4096
-        || config.control_plane_uid == u32::MAX
-    {
+    if !config.socket.is_absolute() || config.control_plane_uid == u32::MAX {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "socket path must be absolute, peer identity is required, and queue capacity must be 1..4096",
+            "socket path must be absolute and peer identity is required",
         ));
     }
     Ok(config)

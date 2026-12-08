@@ -19,8 +19,6 @@ import (
 // a value, not a pointer; validation rejects nil and pointer payloads.
 type Payload interface{ kind() Kind }
 
-type SyntheticNoopPayload struct{}
-type SyntheticEchoPayload struct{ Message string }
 type SessionDisconnectPayload struct{ SessionID, BootID string }
 type SessionTerminatePayload struct{ SessionID, BootID string }
 type IPBanRemovePayload struct{ IP string }
@@ -73,8 +71,6 @@ type AgentUpgradePayload struct {
 	RolloutID uuid.UUID
 }
 
-func (SyntheticNoopPayload) kind() Kind     { return SyntheticNoop }
-func (SyntheticEchoPayload) kind() Kind     { return SyntheticEcho }
 func (SessionDisconnectPayload) kind() Kind { return SessionDisconnect }
 func (SessionTerminatePayload) kind() Kind  { return SessionTerminate }
 func (IPBanRemovePayload) kind() Kind       { return IPBanRemove }
@@ -95,11 +91,6 @@ func validateCreate(r CreateRequest) error {
 	}
 	// Explicit value cases also reject typed nil pointers before invoking kind.
 	switch p := r.Payload.(type) {
-	case SyntheticNoopPayload:
-	case SyntheticEchoPayload:
-		if len(p.Message) > 4096 {
-			return ErrInvalidRequest
-		}
 	case SessionDisconnectPayload:
 		if !validSessionTarget(p.SessionID, p.BootID) {
 			return ErrInvalidRequest
@@ -152,12 +143,8 @@ func validateCreate(r CreateRequest) error {
 	default:
 		return ErrInvalidRequest
 	}
-	switch r.Payload.(type) {
-	case SyntheticNoopPayload, SyntheticEchoPayload:
-	default:
-		if r.Action == "" || r.Reason == "" || len(r.Reason) > 512 {
-			return ErrInvalidRequest
-		}
+	if r.Action == "" || r.Reason == "" || len(r.Reason) > 512 {
+		return ErrInvalidRequest
 	}
 	return nil
 }

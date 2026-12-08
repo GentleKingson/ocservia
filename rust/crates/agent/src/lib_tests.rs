@@ -11,11 +11,12 @@ use std::path::Path;
 use ed25519_dalek::{Signer as _, SigningKey};
 use ocservia_command_authorization::{
     COMMAND_PROTOCOL_VERSION, ControllerCommandKeyring, canonical_v1, claims_from_envelope_v1,
-    verification_key_id,
+    semantic_payload_hash_v2, verification_key_id,
 };
 use ocservia_contracts::generated::ocserv::platform::agent::v1::{
-    CommandAuthorizationProof, ConfigPlan, SemanticPayloadHashVersion, SessionDisconnect,
-    SyntheticEcho, UserCreate, UserDisable, UserPasswordRotate, command_envelope,
+    CommandAuthorizationProof, CommandDeliveryMode, ConfigPlan, SemanticPayloadHashVersion,
+    SessionDisconnect, SimulationProbe, SyntheticEcho, SyntheticNoop, UserCreate, UserDisable,
+    UserPasswordRotate, command_envelope,
 };
 use ocservia_test_support::{PrivateTempDir, keyring, ts, user_password_secret as user_password};
 use uuid::Uuid;
@@ -56,7 +57,6 @@ fn test_keyring() -> ControllerCommandKeyring {
 
 fn authorize_test_command(envelope: &mut CommandEnvelope) {
     let (action, capability) = match envelope.payload.as_ref() {
-        Some(command_envelope::Payload::SyntheticEcho(_)) => ("operation.create", "synthetic.echo"),
         Some(command_envelope::Payload::SessionDisconnect(_)) => {
             ("session.disconnect", "ocserv.session.disconnect")
         }
@@ -82,7 +82,7 @@ fn authorize_test_command(envelope: &mut CommandEnvelope) {
         key.sign(&canonical).to_bytes().to_vec();
 }
 
-fn command(node_id: [u8; 16], key: [u8; 16], message: &str, now: i64) -> CommandEnvelope {
+fn command(node_id: [u8; 16], key: [u8; 16], now: i64) -> CommandEnvelope {
     let mut env = CommandEnvelope {
         protocol_version: COMMAND_PROTOCOL_VERSION.into(),
         message_id: Uuid::now_v7().as_bytes().to_vec(),
@@ -97,12 +97,13 @@ fn command(node_id: [u8; 16], key: [u8; 16], message: &str, now: i64) -> Command
         actor_id: "test".into(),
         reason: "fault matrix".into(),
         operation_id: key.to_vec(),
-        action: "operation.create".into(),
-        required_capability: "synthetic.echo".into(),
         delivery_mode: CommandDeliveryMode::ExecuteOrReplay.into(),
-        payload: Some(command_envelope::Payload::SyntheticEcho(SyntheticEcho {
-            message: message.into(),
-        })),
+        payload: Some(command_envelope::Payload::SessionDisconnect(
+            SessionDisconnect {
+                session_id: "42".into(),
+                boot_id: Uuid::now_v7().to_string(),
+            },
+        )),
         semantic_payload_hash_version: SemanticPayloadHashVersion::V2 as i32,
         ..CommandEnvelope::default()
     };
@@ -115,7 +116,7 @@ fn context(node_id: [u8; 16], now: i64) -> CommandContext {
     CommandContext {
         node_id,
         authorization_revision: 1,
-        capabilities: capabilities(&["synthetic.noop", "synthetic.echo", "ocserv.users.write"]),
+        capabilities: capabilities(&["ocserv.session.disconnect", "ocserv.users.write"]),
         session_expires_at_unix_seconds: now + 300,
         command_keys: test_keyring(),
         now_unix_seconds: now,
@@ -130,7 +131,7 @@ fn assert_exec_rejected(
     expected: &'static str,
 ) {
     assert!(
-        matches!(executor.execute(env, ctx), Err(CommandError::Rejected(c)) if c == expected),
+        matches!(executor.prepare_external(env, ctx), Err(CommandError::Rejected(c)) if c == expected),
         "expected rejection {expected}"
     );
 }
@@ -139,7 +140,7 @@ fn assert_exec_rejected(
 fn external_command_replay_and_reconcile_only_recovery() {
     let j1 = TempJournal::new("external-replay");
     let node = [0x41; 16];
-    let mut disc = command(node, *Uuid::now_v7().as_bytes(), "", 100);
+    let mut disc = command(node, *Uuid::now_v7().as_bytes(), 100);
     disc.payload = Some(command_envelope::Payload::SessionDisconnect(
         SessionDisconnect {
             session_id: "42".into(),
@@ -170,7 +171,7 @@ fn external_command_replay_and_reconcile_only_recovery() {
     let j2 = TempJournal::new("reconcile-running");
     let node2 = *Uuid::now_v7().as_bytes();
     let mut ctx = context(node2, 100);
-    let mut cmd = command(node2, *Uuid::now_v7().as_bytes(), "", 100);
+    let mut cmd = command(node2, *Uuid::now_v7().as_bytes(), 100);
     cmd.payload = Some(command_envelope::Payload::UserCreate(UserCreate {
         username: "alice".into(),
         desired_revision: 1,
@@ -216,7 +217,7 @@ fn desired_revision_fences_and_idempotency_conflicts() {
     let journal = TempJournal::new("fences-conflicts");
     let node = *Uuid::now_v7().as_bytes();
     let mut ctx = context(node, 100);
-    let mut create = command(node, *Uuid::now_v7().as_bytes(), "", 100);
+    let mut create = command(node, *Uuid::now_v7().as_bytes(), 100);
     create.payload = Some(command_envelope::Payload::UserCreate(UserCreate {
         username: "alice".into(),
         desired_revision: 1,
@@ -232,7 +233,7 @@ fn desired_revision_fences_and_idempotency_conflicts() {
     ex.complete_external_applied_attested(&c1, "user", "alice", 1, b"ok", b"proof", 100)
         .expect("done");
 
-    let mut stale = command(node, *Uuid::now_v7().as_bytes(), "", 101);
+    let mut stale = command(node, *Uuid::now_v7().as_bytes(), 101);
     stale.payload = Some(command_envelope::Payload::UserPasswordRotate(
         UserPasswordRotate {
             username: "alice".into(),
@@ -251,17 +252,19 @@ fn desired_revision_fences_and_idempotency_conflicts() {
     ));
 
     let key = *Uuid::now_v7().as_bytes();
-    let first = command(node, key, "first", 101);
-    ex.execute(&first, &ctx).expect("first");
+    let first = command(node, key, 101);
+    ex.prepare_external(&first, &ctx).expect("first");
     let mut diff_payload = first.clone();
-    diff_payload.payload = Some(command_envelope::Payload::SyntheticEcho(SyntheticEcho {
-        message: "second".into(),
-    }));
+    let Some(command_envelope::Payload::SessionDisconnect(target)) = diff_payload.payload.as_mut()
+    else {
+        panic!("typed fixture")
+    };
+    target.session_id = "43".into();
     diff_payload.semantic_payload_sha256 =
         semantic_payload_hash_v2(&diff_payload).expect("h").to_vec();
     authorize_test_command(&mut diff_payload);
     assert!(matches!(
-        ex.execute(&diff_payload, &ctx),
+        ex.prepare_external(&diff_payload, &ctx),
         Err(CommandError::PayloadConflict)
     ));
 
@@ -269,7 +272,7 @@ fn desired_revision_fences_and_idempotency_conflicts() {
     diff_cmd.command_id = Uuid::now_v7().as_bytes().to_vec();
     authorize_test_command(&mut diff_cmd);
     assert!(matches!(
-        ex.execute(&diff_cmd, &ctx),
+        ex.prepare_external(&diff_cmd, &ctx),
         Err(CommandError::IdentityConflict)
     ));
 }
@@ -279,10 +282,19 @@ fn command_validation_authorization_tampering_and_semantic_hash_vector() {
     let journal = TempJournal::new("validation-auth");
     let node = *Uuid::now_v7().as_bytes();
     let key = *Uuid::now_v7().as_bytes();
-    let base = command(node, key, "authorized", 100);
+    let base = command(node, key, 100);
     let ctx = context(node, 100);
     let mut ex = journal.open();
 
+    for payload in [
+        command_envelope::Payload::SimulationProbe(SimulationProbe::default()),
+        command_envelope::Payload::SyntheticNoop(SyntheticNoop::default()),
+        command_envelope::Payload::SyntheticEcho(SyntheticEcho::default()),
+    ] {
+        let mut retired = base.clone();
+        retired.payload = Some(payload);
+        assert_exec_rejected(&mut ex, &retired, &ctx, "payload_retired");
+    }
     let mut no_cap = ctx.clone();
     no_cap.capabilities.clear();
     assert_exec_rejected(&mut ex, &base, &no_cap, "capability_rejected");

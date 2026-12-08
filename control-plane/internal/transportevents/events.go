@@ -56,21 +56,10 @@ func (s *Service) EventSequenceInWorkspace(ctx context.Context, workspace, event
 	return sequence, true, nil
 }
 
-func (s *Service) ReconcileEventGap(ctx context.Context, readConnection transportclient.NodeConnectionReader) error {
-	var applyGap func(context.Context, *postgres.Tx) error
-	if s.gapHook != nil {
-		var err error
-		applyGap, err = s.gapHook(ctx, readConnection)
-		if err != nil {
-			return err
-		}
-	}
+func (s *Service) ReconcileEventGap(ctx context.Context, _ transportclient.NodeConnectionReader) error {
 	return postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) error {
 		if err := tx.TransportEventStore().InvalidateCursor(ctx); err != nil {
 			return fmt.Errorf("invalidate transport cursor after event gap: %w", err)
-		}
-		if applyGap != nil {
-			return applyGap(ctx, tx)
 		}
 		return nil
 	})

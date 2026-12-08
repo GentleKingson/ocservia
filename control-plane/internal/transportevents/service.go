@@ -2,7 +2,6 @@ package transportevents
 
 import (
 	"bytes"
-	"context"
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
@@ -19,7 +18,6 @@ import (
 	"github.com/GentleKingson/ocservia/control-plane/internal/operations"
 	"github.com/GentleKingson/ocservia/control-plane/internal/ownersession"
 	"github.com/GentleKingson/ocservia/control-plane/internal/telemetry"
-	"github.com/GentleKingson/ocservia/control-plane/internal/transportclient"
 	eventstore "github.com/GentleKingson/ocservia/control-plane/internal/transportevents/store"
 	"github.com/google/uuid"
 	"google.golang.org/protobuf/proto"
@@ -27,17 +25,12 @@ import (
 
 type Event = eventstore.Event
 
-type IngressHook func(ctx context.Context, tx *postgres.Tx, nodeID uuid.UUID, eventType, traceparent string, occurredAt time.Time) error
-type GapHook func(ctx context.Context, readConnection transportclient.NodeConnectionReader) (func(context.Context, *postgres.Tx) error, error)
-
 type Service struct {
 	backend           postgres.Database
 	now               func() time.Time
 	signer            *commandauth.Signer
 	commandRecovery   *operations.Service
 	recoveryAuthority *ownersession.Manager
-	ingressHook       IngressHook
-	gapHook           GapHook
 }
 
 const (
@@ -67,12 +60,6 @@ func NewWithCommandRecovery(backend postgres.Database, signer *commandauth.Signe
 	service := New(backend, signer)
 	service.commandRecovery, service.recoveryAuthority = recovery, authority
 	return service
-}
-
-// SetHooks attaches optional development hooks for ingress projection and
-// retention-gap reconciliation. Production leaves both nil.
-func (s *Service) SetHooks(onIngress IngressHook, onGap GapHook) {
-	s.ingressHook, s.gapHook = onIngress, onGap
 }
 
 func invalidCommandResult(detail string) error {
@@ -221,7 +208,7 @@ func commandAuditAction(envelope *agentv1.CommandEnvelope) string {
 	case *agentv1.CommandEnvelope_AgentUpgrade:
 		return "agent.upgrade"
 	default:
-		return "synthetic.command"
+		return "command.result"
 	}
 }
 
@@ -233,8 +220,6 @@ func eventName(value transportv1.TransportEventType) (string, error) {
 		return "disconnected", nil
 	case transportv1.TransportEventType_TRANSPORT_EVENT_TYPE_COMMAND_RESULT:
 		return "command_result", nil
-	case transportv1.TransportEventType_TRANSPORT_EVENT_TYPE_SIMULATION_RESULT:
-		return "simulation_result", nil
 	case transportv1.TransportEventType_TRANSPORT_EVENT_TYPE_HEARTBEAT:
 		return "heartbeat", nil
 	case transportv1.TransportEventType_TRANSPORT_EVENT_TYPE_ERROR:

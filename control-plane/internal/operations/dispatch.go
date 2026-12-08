@@ -219,19 +219,10 @@ func validateResultDispatchState(state string) error {
 	}
 }
 
-// Metrics reports controller-wide queue totals for unscoped callers.
-func (s *Service) Metrics(ctx context.Context) (QueueMetrics, error) {
-	return s.queueMetrics(ctx, uuid.Nil, true)
-}
-
-// WorkspaceMetrics reports the same totals restricted to one workspace.
-func (s *Service) WorkspaceMetrics(ctx context.Context, workspaceID uuid.UUID) (QueueMetrics, error) {
-	return s.queueMetrics(ctx, workspaceID, false)
-}
-
-func (s *Service) queueMetrics(ctx context.Context, workspaceID uuid.UUID, all bool) (m QueueMetrics, err error) {
+// WorkspaceMetrics reports queue totals for one workspace.
+func (s *Service) WorkspaceMetrics(ctx context.Context, workspaceID uuid.UUID) (m QueueMetrics, err error) {
 	err = postgres.Within(ctx, s.backend, database.ReadCommitted, func(tx *postgres.Tx) error {
-		m, err = tx.OperationStore().QueueMetrics(ctx, workspaceID, all)
+		m, err = tx.OperationStore().QueueMetrics(ctx, workspaceID)
 		return err
 	})
 	return

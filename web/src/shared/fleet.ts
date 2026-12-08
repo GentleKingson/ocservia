@@ -373,9 +373,8 @@ export const useFleetStore = defineStore("fleet", () => {
         if (!request.current() || !isPageActive()) return;
         eventCursor = page?.items[0]?.id;
       }
-      const path = await eventStreamPath(eventCursor);
       if (!request.current() || !isPageActive()) return;
-      const stream = new EventSource(path);
+      const stream = new EventSource(eventStreamPath(eventCursor));
       source = stream;
       stream.onopen = () => {
         if (source !== stream) return;
@@ -410,8 +409,7 @@ export const useFleetStore = defineStore("fleet", () => {
           event.type === "connected" ||
           event.type === "disconnected" ||
           event.type === "path_changed";
-        const commandFinished =
-          event.type === "command_result" || event.type === "simulation_result";
+        const commandFinished = event.type === "command_result";
         const selectedEvent = event.node_id === selectionTarget;
         if (
           mode === "detail"

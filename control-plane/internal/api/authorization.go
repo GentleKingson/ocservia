@@ -2,14 +2,12 @@ package api
 
 import (
 	"context"
-	"crypto/subtle"
 	"errors"
 	"net/http"
 	"strings"
 
 	"github.com/GentleKingson/ocservia/control-plane/internal/auth"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database"
-	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	platformconfig "github.com/GentleKingson/ocservia/control-plane/internal/platform/config"
 	"github.com/google/uuid"
 )
@@ -22,9 +20,6 @@ type routeAuthorization struct {
 }
 
 func (s *Server) authenticate(r *http.Request) (auth.Principal, error) {
-	if s.hasOperationPrincipal(r) {
-		return auth.Principal{Subject: "developer", Issuer: "development"}, nil
-	}
 	if s.auth == nil {
 		return auth.Principal{}, auth.ErrUnauthenticated
 	}
@@ -44,22 +39,6 @@ func (s *Server) authorizeRoute(r *http.Request, principal auth.Principal) (rout
 		}
 		return scope, nil
 	case "/api/v1/auth/logout", "/api/v1/auth/session":
-		return scope, nil
-	}
-	if principal.Issuer == "development" {
-		if r.URL.Path != "/api/v1/events/stream" {
-			return scope, nil
-		}
-		workspaceID, parseErr := uuid.Parse(strings.TrimSpace(r.URL.Query().Get("workspace_id")))
-		if parseErr != nil || workspaceID.Version() != 7 || s.backend == nil {
-			return scope, auth.ErrForbidden
-		}
-		if err := postgres.Within(r.Context(), s.backend, database.ReadCommitted, func(tx *postgres.Tx) error {
-			return tx.AuthenticationStore().WorkspaceExists(r.Context(), workspaceID)
-		}); err != nil {
-			return scope, err
-		}
-		scope.workspace = workspaceID
 		return scope, nil
 	}
 	// Keep ownership lookups for domains that cannot yet preserve the same
@@ -163,7 +142,7 @@ func (s *Server) requireOperationAuth(next http.HandlerFunc) http.HandlerFunc {
 			writeProblem(w, r, http.StatusUnauthorized, "https://ocservia.dev/problems/unauthenticated", "Authentication required", "operation state requires an authenticated principal")
 			return
 		}
-		if err := s.validateBrowserMutation(r, principal); err != nil {
+		if err := s.validateBrowserMutation(r); err != nil {
 			writeProblem(w, r, http.StatusForbidden, "https://ocservia.dev/problems/cross-origin-request", "Cross-origin request", err.Error())
 			return
 		}
@@ -182,17 +161,13 @@ var errCrossOrigin = errors.New("the request Origin does not match the trusted b
 // changing requests: a local session cookie
 // may only be spent by the exact public browser origin, so a sibling origin
 // on the same site, an unknown site, or a missing Origin cannot drive a
-// mutation. Development bearer principals are non-browser credentials and
-// safe methods never mutate state, so neither requires an Origin. A
+// mutation. Safe methods never mutate state and do not require an Origin. A
 // cross-site Fetch Metadata signal is rejected even before the Origin
 // comparison, while same-site and same-origin signals never replace it.
-func (s *Server) validateBrowserMutation(r *http.Request, principal auth.Principal) error {
+func (s *Server) validateBrowserMutation(r *http.Request) error {
 	switch r.Method {
 	case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
 	default:
-		return nil
-	}
-	if principal.Issuer == "development" {
 		return nil
 	}
 	if r.Header.Get("Sec-Fetch-Site") == "cross-site" {
@@ -206,23 +181,4 @@ func (s *Server) validateBrowserMutation(r *http.Request, principal auth.Princip
 		return errCrossOrigin
 	}
 	return nil
-}
-
-// hasOperationPrincipal admits the development principal only through a
-// development Host, so a DNS-rebound browser page cannot spend the public
-// development token or the unauthenticated DevAuth mode on any API route.
-func (s *Server) hasOperationPrincipal(r *http.Request) bool {
-	return s.hasOperationCredential(r) && developmentHost(r.Host)
-}
-
-func (s *Server) hasOperationCredential(r *http.Request) bool {
-	if s.devAuth {
-		return true
-	}
-	const prefix = "Bearer "
-	authorization := r.Header.Get("Authorization")
-	if s.devAuthToken == "" || !strings.HasPrefix(authorization, prefix) {
-		return false
-	}
-	return subtle.ConstantTimeCompare([]byte(strings.TrimSpace(strings.TrimPrefix(authorization, prefix))), []byte(s.devAuthToken)) == 1
 }

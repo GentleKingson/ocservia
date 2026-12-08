@@ -12,14 +12,6 @@ import (
 	"github.com/google/uuid"
 )
 
-type syntheticCommandRequest struct {
-	Kind             operations.Kind `json:"kind"`
-	Message          string          `json:"message,omitempty"`
-	ExpectedVersion  *int64          `json:"expected_version,omitempty"`
-	TTLSeconds       *int64          `json:"ttl_seconds,omitempty"`
-	SupersedePending bool            `json:"supersede_pending,omitempty"`
-}
-
 type controlledCommandRequest struct {
 	BootID          string `json:"boot_id,omitempty"`
 	ExpectedVersion *int64 `json:"expected_version,omitempty"`
@@ -209,70 +201,7 @@ func (s *Server) createControlledCommand(w http.ResponseWriter, r *http.Request,
 }
 
 func actorID(r *http.Request) string {
-	actor := principal(r)
-	if actor.IdentityID != uuid.Nil {
-		return actor.IdentityID.String()
-	}
-	return "developer"
-}
-
-func (s *Server) createSyntheticCommand(w http.ResponseWriter, r *http.Request) {
-	if s.operations == nil {
-		writeProblem(w, r, http.StatusServiceUnavailable, "https://ocservia.dev/problems/service-unavailable", "Service is unavailable", "operation service is unavailable")
-		return
-	}
-	nodeID, idempotencyKey, body := readNodeCommandRequest[syntheticCommandRequest](w, r, "synthetic command")
-	if body == nil {
-		return
-	}
-	expectedVersion, ok := expectedRevision(r.Header.Get("If-Match"), body.ExpectedVersion)
-	if !ok {
-		writeProblem(w, r, http.StatusBadRequest, "https://ocservia.dev/problems/expected-version-required", "Expected version is invalid", "provide If-Match revision-N or expected_version")
-		return
-	}
-	ttl := int64(60)
-	if body.TTLSeconds != nil {
-		ttl = *body.TTLSeconds
-	}
-	if ttl < 1 || ttl > 86400 {
-		writeProblem(w, r, http.StatusBadRequest, "https://ocservia.dev/problems/invalid-request", "Request is invalid", "ttl_seconds must be between 1 and 86400")
-		return
-	}
-	actor := principal(r)
-	var payload operations.Payload
-	switch body.Kind {
-	case operations.SyntheticNoop:
-		if body.Message != "" {
-			s.writeOperationError(w, r, operations.ErrInvalidRequest)
-			return
-		}
-		payload = operations.SyntheticNoopPayload{}
-	case operations.SyntheticEcho:
-		payload = operations.SyntheticEchoPayload{Message: body.Message}
-	default:
-		s.writeOperationError(w, r, operations.ErrInvalidRequest)
-		return
-	}
-	operation, replayed, err := s.operations.Create(r.Context(), operations.CreateRequest{
-		NodeID:           nodeID,
-		IdempotencyKey:   idempotencyKey,
-		ExpectedVersion:  expectedVersion,
-		Payload:          payload,
-		SupersedePending: body.SupersedePending,
-		TTL:              time.Duration(ttl) * time.Second,
-		RequestID:        requestID(r),
-		Traceparent:      requestTraceparent(r),
-		ActorID:          actorID(r),
-		ActorIdentityID:  actor.IdentityID,
-		ActorSessionID:   actor.SessionID,
-		Action:           "operation.create",
-		Reason:           "operator synthetic command",
-	})
-	if err != nil {
-		s.writeOperationError(w, r, err)
-		return
-	}
-	writeAcceptedOperation(w, operation, replayed, true)
+	return principal(r).IdentityID.String()
 }
 
 func (s *Server) streamOperationEvents(w http.ResponseWriter, r *http.Request) {
@@ -302,15 +231,7 @@ func (s *Server) queueMetrics(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, http.StatusServiceUnavailable, "https://ocservia.dev/problems/service-unavailable", "Service is unavailable", "operation service is unavailable")
 		return
 	}
-	// The unscoped development principal keeps controller-wide totals; every
-	// other principal only sees the workspace it was authorized for.
-	var metrics operations.QueueMetrics
-	var err error
-	if principal(r).Issuer == "development" {
-		metrics, err = s.operations.Metrics(r.Context())
-	} else {
-		metrics, err = s.operations.WorkspaceMetrics(r.Context(), workspace(r))
-	}
+	metrics, err := s.operations.WorkspaceMetrics(r.Context(), workspace(r))
 	if err != nil {
 		s.writeOperationError(w, r, err)
 		return

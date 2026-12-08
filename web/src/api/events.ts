@@ -3,13 +3,8 @@ import type { AuditVerification, Schemas } from "./models";
 import { client, read } from "./transport";
 import { getWorkspace } from "./workspace";
 
-export async function eventStreamPath(after?: string): Promise<string> {
-  const query = new URLSearchParams();
-  if (after) query.set("after", after);
-  // Both loopback and bearer development principals require explicit scope.
-  if (import.meta.env.DEV) query.set("workspace_id", (await getWorkspace()).id);
-  const encoded = query.toString();
-  return `/api/v1/events/stream${encoded ? `?${encoded}` : ""}`;
+export function eventStreamPath(after?: string): string {
+  return `/api/v1/events/stream${after ? `?${new URLSearchParams({ after })}` : ""}`;
 }
 
 export function listEvents(

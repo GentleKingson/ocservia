@@ -83,6 +83,10 @@ func IngestCommandResult(ctx context.Context, tx *postgres.Tx, eventID, nodeID u
 	if err := proto.Unmarshal(envelopeBytes, &envelope); err != nil {
 		return invalidCommandResult("stored command envelope is invalid")
 	}
+	switch envelope.GetPayload().(type) {
+	case *agentv1.CommandEnvelope_SimulationProbe, *agentv1.CommandEnvelope_SyntheticNoop, *agentv1.CommandEnvelope_SyntheticEcho:
+		return invalidCommandResult("command payload is retired")
+	}
 	if err := validateDispatchedResult(&envelope, &result, stored, state, completedTime); err != nil {
 		return err
 	}

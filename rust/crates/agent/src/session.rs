@@ -92,8 +92,6 @@ pub(super) fn supported_capabilities() -> Vec<String> {
         "ocserv.sessions.read",
         "ocserv.status.read",
         "ocserv.version.read",
-        "synthetic.noop",
-        "synthetic.echo",
         "command.strict-wire.v1",
         "privd_result_attestation_v1",
         "ocserv.session.disconnect",

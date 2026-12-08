@@ -156,7 +156,7 @@ fn overlapping_agent_floor_and_handshake_activation_enforce_monotonic_epoch() {
     let kr = keyring(&signing);
     let node = Uuid::now_v7();
     let ep = test_endpoint();
-    let caps = vec!["synthetic.noop".to_owned()];
+    let caps = vec!["ocserv.service.reload".to_owned()];
 
     let dir = PrivateTempDir::new("floor-overlap");
     let jpath = dir.join("journal.db");

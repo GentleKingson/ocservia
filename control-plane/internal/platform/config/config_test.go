@@ -64,11 +64,8 @@ func TestConfigValidationGuards(t *testing.T) {
 	}{
 		{"trusted proxy valid", nil, baseEnv(map[string]string{"OCSERV_AUTH_TRUSTED_PROXY_CIDRS": "10.0.0.2/32, 2001:db8::/64"}), true},
 		{"trusted proxy wildcard v4", nil, baseEnv(map[string]string{"OCSERV_AUTH_TRUSTED_PROXY_CIDRS": "0.0.0.0/0"}), false},
-		{"dev auth non-loopback", nil, baseEnv(map[string]string{"OCSERV_DEV_AUTH": "true", "OCSERV_HTTP_ADDRESS": "0.0.0.0:8080"}), false},
-		{"dev auth production", nil, baseEnv(map[string]string{"OCSERV_DEV_AUTH": "true", "OCSERV_ENVIRONMENT": "production"}), false},
 		{"implicit env wildcard rejected", nil, baseEnv(map[string]string{"OCSERV_HTTP_ADDRESS": "0.0.0.0:8080"}), false},
 		{"explicit dev wildcard ok", nil, baseEnv(map[string]string{"OCSERV_ENVIRONMENT": "development", "OCSERV_HTTP_ADDRESS": "0.0.0.0:8080"}), true},
-		{"dev auth token short rejected", nil, baseEnv(map[string]string{"OCSERV_DEV_AUTH_TOKEN": "short"}), false},
 		{"audit event and checkpoint distinct", nil, baseEnv(map[string]string{"OCSERV_ENVIRONMENT": "test", "OCSERV_AUDIT_EVENT_KEY_ID": "k", "OCSERV_TEST_AUDIT_EVENT_KEY_HEX": strings.Repeat("11", 32), "OCSERV_AUDIT_CHECKPOINT_KEY": strings.Repeat("11", 32)}), false},
 		{"legacy role rejected", []string{"--role=all"}, baseEnv(nil), false},
 		{"mismatched dsn rejected", nil, baseEnv(map[string]string{"OCSERV_DATABASE_URL": "mysql://db/test"}), false},
@@ -111,7 +108,6 @@ func TestProductionConfigurationAndFailClosedGates(t *testing.T) {
 		{"relative command key", "OCSERV_COMMAND_SIGNING_KEY_FILE", "relative/controller.pem"},
 		{"remote plaintext postgres", "OCSERV_DATABASE_URL", "postgres://app:secret@database.example.test:5432/ocservia?sslmode=disable"},
 		{"http public origin", "OCSERV_PUBLIC_ORIGIN", "http://app.example.test"},
-		{"local simulator enabled", "OCSERV_LOCAL_SIMULATOR", "true"},
 	} {
 		env := make(map[string]string, len(base))
 		for k, v := range base {

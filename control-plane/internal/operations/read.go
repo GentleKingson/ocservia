@@ -51,7 +51,7 @@ func (s *Service) ListInWorkspace(ctx context.Context, workspaceID, after uuid.U
 	return values, hasMore, nil
 }
 
-// A nil workspace retains the development-auth aggregate view. Unknown
+// Unknown
 // recovery is counted separately; terminal states do not count as active.
 func (s *Service) SummaryInWorkspace(ctx context.Context, workspaceID uuid.UUID) (OperationSummary, error) {
 	// Keep one dashboard aggregate across requests. Start the TTL before the

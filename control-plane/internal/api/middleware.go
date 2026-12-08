@@ -56,9 +56,6 @@ func (s *Server) requestContext(next http.Handler) http.Handler {
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			w.Header().Set("Cache-Control", "no-store")
 		}
-		if s.hasOperationPrincipal(r) {
-			w.Header().Set("X-Ocservia-Dev-Subject", "developer")
-		}
 		r = r.WithContext(context.WithValue(r.Context(), requestIDKey{}, requestID))
 		if !authResultRoute(r) {
 			s.accessLogger.InfoContext(r.Context(), "http request", "request_id", requestID, "trace_id", trace.SpanContextFromContext(r.Context()).TraceID().String(), "method", r.Method, "path", r.URL.Path)

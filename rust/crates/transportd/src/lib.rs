@@ -389,6 +389,11 @@ impl TransportService for IrohTransportService {
                     "command envelope protobuf is invalid or contains unknown fields",
                 )
             })?;
+        if command.privileged_command_kind().is_none() {
+            return Err(Status::invalid_argument(
+                "command payload is missing or retired",
+            ));
+        }
         if command.node_id != node_id {
             return Err(Status::invalid_argument(
                 "command node_id does not match request",

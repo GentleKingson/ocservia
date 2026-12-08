@@ -10,7 +10,6 @@ import (
 	"math"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	agentv1 "github.com/GentleKingson/ocservia/control-plane/gen/proto/ocserv/platform/agent/v1"
@@ -61,29 +60,6 @@ func (v UpgradeResultVerification) Verified() bool { return v.Status == "verifie
 type attestationKeyRecord = postgres.AttestationVerificationKey
 
 type keyLookup func(context.Context, uuid.UUID, string) (attestationKeyRecord, error)
-
-type VerificationMetric struct {
-	Outcome string `json:"outcome"`
-	Reason  string `json:"reason"`
-	Total   uint64 `json:"total"`
-}
-
-var verificationMetricDefinitions = [...]struct {
-	status, reason string
-	counter        atomic.Uint64
-}{
-	{status: "not_required", reason: "not_required"},
-	{status: "verified", reason: "verified"},
-	{status: "missing", reason: "receipt_missing"},
-	{status: "invalid", reason: "receipt_malformed"},
-	{status: "invalid", reason: "receipt_version_unsupported"},
-	{status: "invalid", reason: "receipt_claim_mismatch"},
-	{status: "invalid", reason: "receipt_key_lookup_failed"},
-	{status: "invalid", reason: "receipt_key_outside_validity"},
-	{status: "invalid", reason: "receipt_signature_invalid"},
-	{status: "unknown_key", reason: "receipt_key_unknown"},
-	{status: "revoked_key", reason: "receipt_key_revoked"},
-}
 
 type cborCertificateBinding struct {
 	CertificateID   []byte `cbor:"certificate_id"`
@@ -277,29 +253,6 @@ func ResultPayloadCBORHash(kind agentv1.PrivilegedResultKind, raw []byte) ([sha2
 	})
 }
 
-func VerificationMetrics() []VerificationMetric {
-	metrics := make([]VerificationMetric, 0, len(verificationMetricDefinitions))
-	for index := range verificationMetricDefinitions {
-		definition := &verificationMetricDefinitions[index]
-		metrics = append(metrics, VerificationMetric{Outcome: definition.status, Reason: definition.reason, Total: definition.counter.Load()})
-	}
-	return metrics
-}
-
-func recordVerificationMetric(verification Verification) {
-	reason := verification.FailureReason
-	if reason == "" {
-		reason = verification.Status
-	}
-	for index := range verificationMetricDefinitions {
-		definition := &verificationMetricDefinitions[index]
-		if definition.status == verification.Status && definition.reason == reason {
-			definition.counter.Add(1)
-			return
-		}
-	}
-}
-
 // VerifyResultTransaction reads the key inside the caller-owned result transaction.
 func VerifyResultTransaction(ctx context.Context, tx *postgres.Tx, nodeID uuid.UUID, envelope *agentv1.CommandEnvelope, result *agentv1.CommandResult) Verification {
 	return verifyResult(ctx, transactionKeyLookup(tx), nodeID, envelope, result)
@@ -315,7 +268,6 @@ func transactionKeyLookup(tx *postgres.Tx) keyLookup {
 }
 
 func verifyResult(ctx context.Context, lookup keyLookup, nodeID uuid.UUID, envelope *agentv1.CommandEnvelope, result *agentv1.CommandResult) (verification Verification) {
-	defer func() { recordVerificationMetric(verification) }()
 	if CommandKind(envelope) == agentv1.PrivilegedCommandKind_PRIVILEGED_COMMAND_KIND_UNSPECIFIED {
 		return Verification{Status: "not_required"}
 	}

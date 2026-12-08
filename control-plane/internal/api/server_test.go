@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/GentleKingson/ocservia/control-plane/internal/auth"
 	"github.com/GentleKingson/ocservia/control-plane/internal/configplan"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
@@ -22,7 +21,6 @@ import (
 	"github.com/GentleKingson/ocservia/control-plane/internal/testutil"
 	"github.com/GentleKingson/ocservia/control-plane/internal/useroperations"
 	"github.com/GentleKingson/ocservia/control-plane/internal/userstate"
-	"github.com/google/uuid"
 )
 
 const authTestOrigin = "https://admin.example.test"
@@ -31,10 +29,10 @@ func quietLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
 }
 
-func testHTTPConfig(devAuth bool) HTTPConfig {
+func testHTTPConfig() HTTPConfig {
 	return HTTPConfig{
 		Address: "127.0.0.1:0", BodyLimit: 1 << 20, RequestTimeout: 15 * time.Second,
-		DevAuth: devAuth, BrowserOrigin: authTestOrigin, EventStreams: eventstream.DefaultConfig(),
+		BrowserOrigin: authTestOrigin, EventStreams: eventstream.DefaultConfig(),
 	}
 }
 
@@ -55,21 +53,9 @@ func TestHTTPConstructionTypedNil(t *testing.T) {
 	var nodes *telemetry.Service
 	var plans *configplan.Service
 	var ops *useroperations.Service
-	s := newTestServer(t, testHTTPConfig(true), nil, Modules{Nodes: nodes, ConfigPlans: plans, UserOperations: ops}, Authorization{})
+	s := newTestServer(t, testHTTPConfig(), nil, Modules{Nodes: nodes, ConfigPlans: plans, UserOperations: ops}, Authorization{})
 	if s.nodes != nil || s.configPlans != nil || s.userOperations != nil {
 		t.Fatal("typed nil retained")
-	}
-	for _, route := range []struct{ method, path string }{
-		{"GET", "/api/v1/nodes"},
-		{"GET", "/api/v1/config-plans/" + baselineID},
-		{"POST", "/api/v1/nodes/" + baselineID + "/config-plans"},
-		{"GET", "/api/v1/nodes/" + baselineID + "/users/alice/policy"},
-	} {
-		w := httptest.NewRecorder()
-		s.http.Handler.ServeHTTP(w, baselineRequest(route.method, route.path, nil))
-		if w.Code != http.StatusServiceUnavailable {
-			t.Fatalf("%s: %d %s", route.path, w.Code, w.Body)
-		}
 	}
 }
 
@@ -102,9 +88,9 @@ func TestProblemErrorClassification(t *testing.T) {
 	}
 }
 
-func TestProtectedRoutesAndReboundHostProtection(t *testing.T) {
+func TestProtectedRoutesRequireSession(t *testing.T) {
 	t.Parallel()
-	server := newTestServer(t, testHTTPConfig(false), nil, Modules{}, Authorization{})
+	server := newTestServer(t, testHTTPConfig(), nil, Modules{}, Authorization{})
 	const node = "019fc0a4-6d92-765c-a8a1-4af556614cc3"
 	for _, r := range []struct{ method, path string }{
 		{http.MethodGet, "/api/v1/operations"},
@@ -121,46 +107,31 @@ func TestProtectedRoutesAndReboundHostProtection(t *testing.T) {
 		}
 	}
 
-	const token = "local-development-token-32-characters"
-	cfg := testHTTPConfig(false)
-	cfg.DevAuthToken = token
-	bearer := newTestServer(t, cfg, nil, Modules{}, Authorization{})
-	for _, tc := range []struct {
-		host, auth string
-		wantUnauth bool
-	}{
-		{"127.0.0.1:8080", "wrong", true},
-		{"attacker.example:8080", token, true},
-		{"127.0.0.1:8080", token, false},
-		{"localhost:8080", token, false},
-	} {
+	for _, path := range []string{"/api/v1/auth/session", "/api/v1/operations"} {
+		req := httptest.NewRequest(http.MethodGet, "http://localhost:8080"+path, nil)
+		req.Header.Set("Authorization", "Bearer local-development-token-32-characters")
 		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/operations", nil)
-		req.Host = tc.host
-		req.Header.Set("Authorization", "Bearer "+tc.auth)
-		bearer.http.Handler.ServeHTTP(rec, req)
-		if (rec.Code == http.StatusUnauthorized) != tc.wantUnauth {
-			t.Fatalf("bearer host=%s status=%d", tc.host, rec.Code)
+		server.http.Handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("%s accepted retired development authentication: %d", path, rec.Code)
 		}
 	}
 }
 
 func TestBrowserMutationOriginBoundary(t *testing.T) {
 	t.Parallel()
-	cookiePrincipal := auth.Principal{IdentityID: uuid.Must(uuid.NewV7()), SessionID: uuid.Must(uuid.NewV7()), Issuer: "https://id.example.test"}
 	for _, tc := range []struct {
 		name, method, origin, fetchSite string
-		principal                       auth.Principal
 		allowed                         bool
 	}{
-		{"same origin", http.MethodPost, "https://admin.example.com", "", cookiePrincipal, true},
-		{"sibling origin rejected", http.MethodPost, "https://app.example.com", "", cookiePrincipal, false},
-		{"missing origin fails closed", http.MethodPost, "", "", cookiePrincipal, false},
-		{"port mismatch rejected", http.MethodPost, "https://admin.example.com:8443", "", cookiePrincipal, false},
-		{"cross-site fetch rejected", http.MethodPost, "https://admin.example.com", "cross-site", cookiePrincipal, false},
-		{"safe method skips origin", http.MethodGet, "", "", cookiePrincipal, true},
+		{"same origin", http.MethodPost, "https://admin.example.com", "", true},
+		{"sibling origin rejected", http.MethodPost, "https://app.example.com", "", false},
+		{"missing origin fails closed", http.MethodPost, "", "", false},
+		{"port mismatch rejected", http.MethodPost, "https://admin.example.com:8443", "", false},
+		{"cross-site fetch rejected", http.MethodPost, "https://admin.example.com", "cross-site", false},
+		{"safe method skips origin", http.MethodGet, "", "", true},
 	} {
-		cfg := testHTTPConfig(false)
+		cfg := testHTTPConfig()
 		cfg.BrowserOrigin = "https://admin.example.com"
 		server := newTestServer(t, cfg, nil, Modules{}, Authorization{})
 		req := httptest.NewRequest(tc.method, "/api/v1/node-bootstrap-tokens", nil)
@@ -170,7 +141,7 @@ func TestBrowserMutationOriginBoundary(t *testing.T) {
 		if tc.fetchSite != "" {
 			req.Header.Set("Sec-Fetch-Site", tc.fetchSite)
 		}
-		err := server.validateBrowserMutation(req, tc.principal)
+		err := server.validateBrowserMutation(req)
 		if tc.allowed != (err == nil) {
 			t.Fatalf("%s: allowed=%v err=%v", tc.name, tc.allowed, err)
 		}
@@ -179,7 +150,7 @@ func TestBrowserMutationOriginBoundary(t *testing.T) {
 
 func TestJSONMediaTypeGateAndForeignPayloadFields(t *testing.T) {
 	t.Parallel()
-	server := &Server{logger: quietLogger(), devAuth: true, enrollment: &enrollment.Service{}, operations: operations.New(nil, 1, nil)}
+	server := &Server{logger: quietLogger(), enrollment: &enrollment.Service{}, operations: operations.New(nil, 1, nil)}
 	for _, tc := range []struct {
 		ct, body string
 		status   int

@@ -98,16 +98,6 @@ func (s *Server) listAgentRollouts(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) rolloutPathID(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
-	if principal(r).Issuer == "development" {
-		if s.operations == nil {
-			writeProblem(w, r, http.StatusServiceUnavailable, "https://ocservia.dev/problems/service-unavailable", "Service is unavailable", "operation service is unavailable")
-			return uuid.Nil, false
-		}
-		if _, ok := requirePathUUIDv7(w, r, "rollout_id", ""); ok {
-			s.writeAuthorizationError(w, r, database.ErrNotFound)
-		}
-		return uuid.Nil, false
-	}
 	id, err := parseUUIDv7(r.PathValue("rollout_id"))
 	if err != nil || s.operations == nil {
 		s.writeAuthorizationError(w, r, database.ErrNotFound)

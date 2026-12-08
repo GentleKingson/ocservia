@@ -44,15 +44,6 @@ func (s AuthenticationStore) DeleteIdentityAttempts(ctx context.Context, id uuid
 	return err
 }
 
-// DevelopmentWorkspace preserves the simulator's unbound workspace without
-// letting the development principal choose one when the database is ambiguous.
-func (s AuthenticationStore) DevelopmentWorkspace(ctx context.Context) (w authstore.Workspace, err error) {
-	err = s.tx.QueryRow(ctx, `SELECT id,name,slug,version FROM workspaces WHERE id=(SELECT id FROM workspaces LIMIT 2)`).Scan(&w.ID, &w.Name, &w.Slug, &w.Version)
-	return
-}
-func (s AuthenticationStore) WorkspaceExists(ctx context.Context, id uuid.UUID) error {
-	return s.tx.QueryRow(ctx, `SELECT id FROM workspaces WHERE id=$1`, id).Scan(&id)
-}
 func (s AuthenticationStore) ActiveLocalUsername(ctx context.Context, id uuid.UUID) (string, error) {
 	var username string
 	err := s.tx.QueryRow(ctx, `SELECT c.username`+bootstrapCredential+`WHERE i.id=$1 AND i.disabled_at IS NULL`, id).Scan(&username)

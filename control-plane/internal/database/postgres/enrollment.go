@@ -162,23 +162,6 @@ type PrivdAttestationStore struct{ tx *Tx }
 
 func (t *Tx) PrivdAttestationStore() PrivdAttestationStore { return PrivdAttestationStore{t} }
 
-func (s PrivdAttestationStore) KeyStateCounts(ctx context.Context) (map[string]int64, error) {
-	counts := make(map[string]int64)
-	err := walkRows(ctx, s.tx.store, `SELECT state,count(*) FROM node_privd_attestation_keys GROUP BY state`, func(r Rows) error {
-		var state string
-		var total int64
-		if err := r.Scan(&state, &total); err != nil {
-			return err
-		}
-		counts[state] = total
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	return counts, nil
-}
-
 func (s PrivdAttestationStore) VerificationKey(ctx context.Context, node uuid.UUID, id string) (AttestationVerificationKey, error) {
 	var k AttestationVerificationKey
 	err := s.tx.QueryRow(ctx, `SELECT public_key,state,activated_at,valid_until FROM node_privd_attestation_keys WHERE node_id=$1 AND key_id=$2`, node, id).Scan(&k.PublicKey, &k.State, &k.ActivatedAt, &k.ValidUntil)

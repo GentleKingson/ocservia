@@ -2534,13 +2534,10 @@ dependencies = [
  "ocservia-contracts",
  "ocservia-observability",
  "ocservia-test-support",
- "prost",
- "prost-types",
  "tokio",
  "tokio-stream",
  "tonic",
  "tonic-health",
- "uuid",
 ]
 
 [[package]]

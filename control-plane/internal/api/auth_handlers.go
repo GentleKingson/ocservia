@@ -6,8 +6,6 @@ import (
 
 	"github.com/GentleKingson/ocservia/control-plane/internal/auth"
 	"github.com/GentleKingson/ocservia/control-plane/internal/authstore"
-	"github.com/GentleKingson/ocservia/control-plane/internal/database"
-	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
 	"github.com/google/uuid"
 )
 
@@ -23,7 +21,7 @@ func (s *Server) localLogin(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, http.StatusNotFound, "https://ocservia.dev/problems/not-found", "Resource not found", "Local authentication is not configured")
 		return
 	}
-	if err := s.validateBrowserMutation(r, auth.Principal{Issuer: auth.LocalIssuer}); err != nil {
+	if err := s.validateBrowserMutation(r); err != nil {
 		s.logAuth(r, localOriginRejected, uuid.Nil, "")
 		writeProblem(w, r, http.StatusForbidden, "https://ocservia.dev/problems/cross-origin-request", "Cross-origin request", err.Error())
 		return
@@ -111,23 +109,8 @@ func (s *Server) changeLocalPassword(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) getSession(w http.ResponseWriter, r *http.Request) {
 	actor := principal(r)
-	workspace := actor.Workspace
-	if actor.Issuer == "development" {
-		if s.backend == nil {
-			writeProblem(w, r, http.StatusServiceUnavailable, "https://ocservia.dev/problems/database-unavailable", "Session unavailable", "development workspace could not be read")
-			return
-		}
-		err := postgres.Within(r.Context(), s.backend, database.ReadCommitted, func(tx *postgres.Tx) (err error) {
-			workspace, err = tx.AuthenticationStore().DevelopmentWorkspace(r.Context())
-			return err
-		})
-		if err != nil {
-			s.writeAuthorizationError(w, r, err)
-			return
-		}
-	}
 	writeJSON(w, http.StatusOK, struct {
 		Username  string              `json:"username"`
 		Workspace authstore.Workspace `json:"workspace"`
-	}{actor.Subject, workspace})
+	}{actor.Subject, actor.Workspace})
 }

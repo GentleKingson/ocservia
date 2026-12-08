@@ -47,9 +47,7 @@ func TestValidateCreateAndActorSessionGuards(t *testing.T) {
 		req  CreateRequest
 		ok   bool
 	}{
-		{"echo", baseCreateRequest(SyntheticEchoPayload{Message: "hello"}, "operation.create"), true},
 		{"missing payload", baseCreateRequest(nil, "operation.create"), false},
-		{"oversized echo", baseCreateRequest(SyntheticEchoPayload{Message: string(make([]byte, 4097))}, "operation.create"), false},
 		{"disconnect", baseCreateRequest(SessionDisconnectPayload{SessionID: "42", BootID: bootID}, "session.disconnect"), true},
 		{"bad session id", baseCreateRequest(SessionDisconnectPayload{SessionID: "042", BootID: bootID}, "session.disconnect"), false},
 		{"unban", baseCreateRequest(IPBanRemovePayload{IP: "192.0.2.9"}, "ip_ban.remove"), true},

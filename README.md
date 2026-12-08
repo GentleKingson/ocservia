@@ -93,7 +93,7 @@ make verify
 
 `make verify` is a broad local baseline; for most edits, pick a narrower check from [Validation and release](docs/development/release-checks.md#choose-the-validation-scope), which also covers host prerequisites and CI workflows. Running `make generate` overwrites all generated code, so do not edit `control-plane/gen/proto`, `rust/crates/contracts/src/generated`, or `web/src/api/generated` by hand.
 
-The [local transport simulator](docs/architecture.md#local-transport-simulation) is opt-in. Use it to exercise Controller transport-event ingestion without installing a managed node.
+The [local development stack](docs/architecture.md#local-development) uses the normal local administrator login and offers an opt-in transport stub.
 
 ## Releases and compatibility
 

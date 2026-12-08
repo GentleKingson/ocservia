@@ -174,46 +174,6 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
-  "/development/simulations": {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    get?: never;
-    put?: never;
-    /**
-     * Start a side-effect-free local agent simulation
-     * @description Available only when the local simulator is explicitly enabled outside production; requires the development principal and a loopback Host header.
-     */
-    post: operations["createLocalSimulation"];
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
-  "/development/runtime": {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    /**
-     * Read bounded runtime counters for local resilience tests
-     * @description Available only when the local simulator is explicitly enabled outside production; requires the development principal and a loopback Host header.
-     */
-    get: operations["getDevelopmentRuntime"];
-    put?: never;
-    post?: never;
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
   "/node-bootstrap-tokens": {
     parameters: {
       query?: never;
@@ -918,23 +878,6 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
-  "/nodes/{node_id}/synthetic-commands": {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    get?: never;
-    put?: never;
-    /** Queue a side-effect-free typed synthetic command */
-    post: operations["createSyntheticCommand"];
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
   "/auth/login": {
     parameters: {
       query?: never;
@@ -1166,21 +1109,6 @@ export interface components {
       updated_at: string;
       /** Format: date-time */
       expires_at?: string;
-    };
-    /** @description expected_version is required unless If-Match supplies the same revision. */
-    SyntheticCommandRequest: {
-      /** @enum {string} */
-      kind: "noop" | "echo";
-      message?: string;
-      /** Format: int64 */
-      expected_version?: number;
-      /**
-       * Format: int64
-       * @default 60
-       */
-      ttl_seconds?: number;
-      /** @default false */
-      supersede_pending?: boolean;
     };
     /** @description expected_version is required unless If-Match supplies the same revision. */
     ControlledOperationRequest: {
@@ -1610,82 +1538,6 @@ export interface components {
        * @description Operations in the unknown recovery state.
        */
       unknown: number;
-    };
-    SimulationScenario: {
-      /**
-       * Format: int32
-       * @default 3
-       */
-      heartbeat_count?: number;
-      /**
-       * Format: int32
-       * @default 100
-       */
-      delay_millis?: number;
-      /** @default false */
-      duplicate_event?: boolean;
-      /** @default false */
-      return_error?: boolean;
-      /** @default false */
-      disconnect_after?: boolean;
-    };
-    DevelopmentRuntime: {
-      /** Format: int32 */
-      goroutines: number;
-      /** Format: int32 */
-      db_acquired: number;
-      /** Format: int32 */
-      db_idle: number;
-      /** Format: int32 */
-      db_total: number;
-      /** Format: int32 */
-      sse_active_streams: number;
-      /** Format: int64 */
-      sse_rejected_streams: number;
-      /** Format: int32 */
-      sse_watchers: number;
-      /** Format: int32 */
-      sse_unhealthy_watchers: number;
-      /** Format: int64 */
-      sse_sql_queries: number;
-      /** Format: int64 */
-      sse_slow_consumer_disconnects: number;
-      /** Format: double */
-      sse_database_backoff_seconds: number;
-      privd_receipt_verifications: components["schemas"]["PrivdReceiptVerificationMetric"][];
-      privd_attestation_key_states: components["schemas"]["PrivdAttestationKeyStateMetric"][];
-      privd_attestation_key_states_available?: boolean;
-    };
-    PrivdReceiptVerificationMetric: {
-      /** @enum {string} */
-      outcome:
-        | "not_required"
-        | "verified"
-        | "missing"
-        | "invalid"
-        | "unknown_key"
-        | "revoked_key";
-      /** @enum {string} */
-      reason:
-        | "not_required"
-        | "verified"
-        | "receipt_missing"
-        | "receipt_malformed"
-        | "receipt_version_unsupported"
-        | "receipt_claim_mismatch"
-        | "receipt_key_lookup_failed"
-        | "receipt_key_outside_validity"
-        | "receipt_signature_invalid"
-        | "receipt_key_unknown"
-        | "receipt_key_revoked";
-      /** Format: int64 */
-      total: number;
-    };
-    PrivdAttestationKeyStateMetric: {
-      /** @enum {string} */
-      state: "pending" | "active" | "revoked";
-      /** Format: int64 */
-      total: number;
     };
     NodeInstallationTokenRequest: {
       token: string;
@@ -2365,7 +2217,7 @@ export interface operations {
   watchEvents: {
     parameters: {
       query?: {
-        /** @description Legacy management workspace assertion; required for the development principal. */
+        /** @description Optional management workspace assertion; cannot select a different workspace. */
         workspace_id?: components["schemas"]["UuidV7"];
         /** @description Exclusive event cursor alternative to Last-Event-ID. */
         after?: components["schemas"]["UuidV7"];
@@ -2391,61 +2243,6 @@ export interface operations {
       };
       400: components["responses"]["Problem"];
       401: components["responses"]["Problem"];
-      default: components["responses"]["Problem"];
-    };
-  };
-  createLocalSimulation: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    requestBody: {
-      content: {
-        "application/json": components["schemas"]["SimulationScenario"];
-      };
-    };
-    responses: {
-      /** @description The simulation was durably queued. */
-      202: {
-        headers: {
-          Location?: string;
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["Operation"];
-        };
-      };
-      400: components["responses"]["Problem"];
-      401: components["responses"]["Problem"];
-      403: components["responses"]["Problem"];
-      404: components["responses"]["Problem"];
-      415: components["responses"]["UnsupportedMediaType"];
-      default: components["responses"]["Problem"];
-    };
-  };
-  getDevelopmentRuntime: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      /** @description Current process and database pool counters. */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["DevelopmentRuntime"];
-        };
-      };
-      401: components["responses"]["Problem"];
-      403: components["responses"]["Problem"];
-      404: components["responses"]["Problem"];
       default: components["responses"]["Problem"];
     };
   };
@@ -3690,43 +3487,6 @@ export interface operations {
     };
     responses: {
       202: components["responses"]["OperationAccepted"];
-      400: components["responses"]["Problem"];
-      404: components["responses"]["Problem"];
-      409: components["responses"]["Problem"];
-      415: components["responses"]["UnsupportedMediaType"];
-      default: components["responses"]["Problem"];
-    };
-  };
-  createSyntheticCommand: {
-    parameters: {
-      query?: never;
-      header: {
-        "Idempotency-Key": components["parameters"]["IdempotencyKey"];
-        "If-Match"?: string;
-      };
-      path: {
-        node_id: components["parameters"]["NodeId"];
-      };
-      cookie?: never;
-    };
-    requestBody: {
-      content: {
-        "application/json": components["schemas"]["SyntheticCommandRequest"];
-      };
-    };
-    responses: {
-      /** @description The operation intent, command, outbox event, and audit intent were committed atomically. */
-      202: {
-        headers: {
-          Location: string;
-          ETag: string;
-          "Idempotency-Replayed"?: "true";
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["Operation"];
-        };
-      };
       400: components["responses"]["Problem"];
       404: components["responses"]["Problem"];
       409: components["responses"]["Problem"];

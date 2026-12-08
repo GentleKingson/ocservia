@@ -84,14 +84,6 @@ pub enum AcceptOutcome {
     IdentityConflict(CommandRecord),
 }
 
-/// Durable synthetic effect used to prove crash-safe reconciliation before real writes exist.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct SyntheticEffect {
-    pub payload_sha256: [u8; 32],
-    pub result: Vec<u8>,
-    pub executed_at: i64,
-}
-
 /// One successfully applied desired-state resource revision.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct AppliedResourceRevision<'a> {
@@ -108,7 +100,7 @@ impl Journal {
     /// Returns an error when the database cannot be opened, configured, or migrated.
     pub fn open(path: &Path) -> Result<Self, rusqlite::Error> {
         let existed = path.exists();
-        let connection = Connection::open_with_flags(
+        let mut connection = Connection::open_with_flags(
             path,
             OpenFlags::SQLITE_OPEN_READ_WRITE
                 | OpenFlags::SQLITE_OPEN_CREATE
@@ -156,20 +148,6 @@ impl Journal {
                 ON command_journal(updated_at);
              CREATE UNIQUE INDEX IF NOT EXISTS command_journal_command_id_unique
                 ON command_journal(command_id);
-             CREATE TABLE IF NOT EXISTS synthetic_effects (
-                idempotency_key BLOB PRIMARY KEY NOT NULL,
-                payload_sha256 BLOB NOT NULL,
-                result BLOB NOT NULL,
-                executed_at INTEGER NOT NULL,
-                CHECK (length(idempotency_key) = 16),
-                CHECK (length(payload_sha256) = 32),
-                CHECK (length(result) <= 1048576)
-             ) STRICT;
-             CREATE TABLE IF NOT EXISTS synthetic_effect_counter (
-                singleton INTEGER PRIMARY KEY NOT NULL CHECK (singleton = 1),
-                executions INTEGER NOT NULL CHECK (executions >= 0)
-             ) STRICT;
-             INSERT OR IGNORE INTO synthetic_effect_counter(singleton,executions) VALUES (1,0);
              CREATE TABLE IF NOT EXISTS telemetry_buffer (
                 batch_id BLOB PRIMARY KEY NOT NULL,
                 priority INTEGER NOT NULL CHECK (priority BETWEEN 1 AND 4),
@@ -203,6 +181,7 @@ impl Journal {
         if integrity != "ok" {
             return Err(rusqlite::Error::InvalidQuery);
         }
+        retire_synthetic_effects(&mut connection)?;
         Ok(Self { connection })
     }
 
@@ -522,97 +501,6 @@ impl Journal {
         .collect()
     }
 
-    /// Commits the synthetic effect and terminal journal result atomically.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error without committing either the effect or terminal result.
-    pub fn execute_and_complete_synthetic(
-        &mut self,
-        idempotency_key: &[u8; 16],
-        command_id: &[u8; 16],
-        payload_sha256: &[u8; 32],
-        result: &[u8],
-        now: i64,
-    ) -> Result<CommandRecord, rusqlite::Error> {
-        if result.len() > 1024 * 1024 {
-            return Err(rusqlite::Error::InvalidQuery);
-        }
-        let transaction = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let record = query_command(&transaction, idempotency_key)?
-            .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
-        if record.command_id != *command_id
-            || record.payload_sha256 != *payload_sha256
-            || record.state != CommandState::Running
-        {
-            return Err(rusqlite::Error::InvalidQuery);
-        }
-        if let Some(existing) = query_effect(&transaction, idempotency_key)? {
-            if existing.payload_sha256 != *payload_sha256 || existing.result != result {
-                return Err(rusqlite::Error::InvalidQuery);
-            }
-        } else {
-            transaction
-                .prepare_cached(
-                    "INSERT INTO synthetic_effects(idempotency_key,payload_sha256,result,executed_at) VALUES (?1,?2,?3,?4)",
-                )?
-                .execute(rusqlite::params![
-                    idempotency_key.as_slice(),
-                    payload_sha256.as_slice(),
-                    result,
-                    now
-                ])?;
-            transaction
-                .prepare_cached(
-                    "UPDATE synthetic_effect_counter SET executions=executions+1 WHERE singleton=1",
-                )?
-                .execute([])?;
-        }
-        let updated = transaction
-            .prepare_cached(
-                "UPDATE command_journal SET state='succeeded',result=?4,error_code=NULL,updated_at=?5 WHERE idempotency_key=?1 AND command_id=?2 AND payload_sha256=?3 AND state='running'",
-            )?
-            .execute(rusqlite::params![
-                idempotency_key.as_slice(),
-                command_id.as_slice(),
-                payload_sha256.as_slice(),
-                result,
-                now
-            ])?;
-        if updated != 1 {
-            return Err(rusqlite::Error::InvalidQuery);
-        }
-        let completed = query_command(&transaction, idempotency_key)?
-            .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
-        transaction.commit()?;
-        Ok(completed)
-    }
-
-    /// Observes a durable synthetic effect during Unknown reconciliation.
-    ///
-    /// # Errors
-    ///
-    /// Returns a query error.
-    pub fn synthetic_effect(
-        &self,
-        idempotency_key: &[u8; 16],
-    ) -> Result<Option<SyntheticEffect>, rusqlite::Error> {
-        query_effect(&self.connection, idempotency_key)
-    }
-
-    /// Returns the number of committed synthetic side effects.
-    ///
-    /// # Errors
-    ///
-    /// Returns a query error.
-    pub fn synthetic_execution_count(&self) -> Result<u64, rusqlite::Error> {
-        self.connection
-            .prepare_cached("SELECT executions FROM synthetic_effect_counter WHERE singleton=1")?
-            .query_row([], |row| row.get(0))
-    }
-
     /// Runs `SQLite`'s complete consistency check on the active journal connection.
     ///
     /// # Errors
@@ -724,22 +612,42 @@ fn query_command_by_id(
     decode_command_row(row).map(Some)
 }
 
-fn query_effect(
-    connection: &Connection,
-    idempotency_key: &[u8; 16],
-) -> Result<Option<SyntheticEffect>, rusqlite::Error> {
-    let mut statement = connection.prepare_cached(
-        "SELECT payload_sha256,result,executed_at FROM synthetic_effects WHERE idempotency_key=?1",
+fn retire_synthetic_effects(connection: &mut Connection) -> Result<(), rusqlite::Error> {
+    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let (objects, tables): (u8, u8) = tx.query_row(
+        "SELECT count(*), count(*) FILTER (WHERE type='table') FROM sqlite_schema
+         WHERE name COLLATE NOCASE IN ('synthetic_effects','synthetic_effect_counter')",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
-    let mut rows = statement.query([idempotency_key.as_slice()])?;
-    let Some(row) = rows.next()? else {
-        return Ok(None);
-    };
-    Ok(Some(SyntheticEffect {
-        payload_sha256: fixed_blob::<32>(row.get(0)?)?,
-        result: row.get(1)?,
-        executed_at: row.get(2)?,
-    }))
+    if objects == 0 {
+        return Ok(());
+    }
+    // The old executor committed the effect and terminal record atomically.
+    // Drop only duplicate evidence; never infer a terminal result or overwrite one.
+    if (objects, tables) != (2, 2)
+        || !tx.query_row(
+            "SELECT (SELECT count(*) FROM synthetic_effect_counter)=1
+             AND (SELECT executions FROM synthetic_effect_counter WHERE singleton=1)
+               IS (SELECT count(*) FROM synthetic_effects)
+             AND NOT EXISTS (
+                 SELECT 1 FROM synthetic_effects e
+                 LEFT JOIN command_journal j ON j.idempotency_key=e.idempotency_key
+                 WHERE j.idempotency_key IS NULL OR j.state<>'succeeded'
+                    OR j.payload_sha256 IS NOT e.payload_sha256 OR j.result IS NOT e.result
+                    OR j.updated_at IS NOT e.executed_at OR j.error_code IS NOT NULL
+                    OR j.privileged_result_proof IS NOT NULL)",
+            [],
+            |row| row.get::<_, bool>(0),
+        )?
+    {
+        return Err(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT),
+            Some("ambiguous legacy synthetic effect evidence; preserve the journal for reconciliation".into()),
+        ));
+    }
+    tx.execute_batch("DROP TABLE synthetic_effects; DROP TABLE synthetic_effect_counter;")?;
+    tx.commit()
 }
 
 fn fixed_blob<const N: usize>(value: Vec<u8>) -> Result<[u8; N], rusqlite::Error> {

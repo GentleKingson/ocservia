@@ -32,7 +32,7 @@ func TestAuthenticationBackendHTTPIntegration(t *testing.T) {
 	id, err := service.BootstrapLocalAdmin(ctx, name, password, workspace)
 	testutil.NoError(t, err)
 
-	server := newTestServer(t, testHTTPConfig(false), backend, Modules{}, Authorization{Authentication: service})
+	server := newTestServer(t, testHTTPConfig(), backend, Modules{}, Authorization{Authentication: service})
 	login := func(pw string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"username":"`+name+`","password":"`+pw+`"}`))
 		r.Header.Set("Origin", authTestOrigin)

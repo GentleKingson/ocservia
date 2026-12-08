@@ -47,8 +47,6 @@ type Config struct {
 	DatabaseTLSCAFile          string
 	DatabaseBundledPostgres    bool
 	OTLPEndpoint               string
-	DevAuth                    bool
-	DevAuthToken               string
 	PublicOrigin               string
 	SessionKey                 []byte
 	SessionTTL                 time.Duration
@@ -69,7 +67,6 @@ type Config struct {
 	TransportTimeout           time.Duration
 	TransportQueue             int
 	UserOperationConcurrency   int
-	LocalSimulator             bool
 	PprofAddress               string
 
 	CertificateSignerURL     string
@@ -133,7 +130,6 @@ func loadEnvSettings(lookup LookupEnv, cfg *Config) error {
 		"OCSERV_TRANSPORT_SOCKET":           &cfg.TransportSocket,
 		"OCSERV_TRUST_SOCKET":               &cfg.TrustSocket,
 		"OCSERV_CONTROLLER_ENDPOINT_ID":     &cfg.ControllerEndpointID,
-		"OCSERV_DEV_AUTH_TOKEN":             &cfg.DevAuthToken,
 		"OCSERV_PUBLIC_ORIGIN":              &cfg.PublicOrigin,
 		"OCSERV_CERTIFICATE_SIGNER_URL":     &cfg.CertificateSignerURL,
 		"OCSERV_CERTIFICATE_SIGNER_CA_FILE": &cfg.CertificateSignerCAFile,
@@ -244,8 +240,6 @@ func loadEnvSettings(lookup LookupEnv, cfg *Config) error {
 	}
 	for name, target := range map[string]*bool{
 		"OCSERV_DATABASE_BUNDLED_POSTGRES": &cfg.DatabaseBundledPostgres,
-		"OCSERV_DEV_AUTH":                  &cfg.DevAuth,
-		"OCSERV_LOCAL_SIMULATOR":           &cfg.LocalSimulator,
 	} {
 		if err := setBool(lookup, name, target); err != nil {
 			return err
@@ -330,17 +324,6 @@ func (c Config) Validate() error {
 		if err := requireLoopbackHTTPAddress(c.HTTPAddress, "OCSERV_ENVIRONMENT must be set explicitly when the HTTP address is not loopback"); err != nil {
 			return err
 		}
-	}
-	if c.DevAuth {
-		if err := requireLoopbackHTTPAddress(c.HTTPAddress, "development auth requires environment=development and a loopback HTTP address"); err != nil {
-			return err
-		}
-		if c.Environment != "development" {
-			return errors.New("development auth requires environment=development and a loopback HTTP address")
-		}
-	}
-	if c.DevAuthToken != "" && (c.Environment != "development" || len(c.DevAuthToken) < 32) {
-		return errors.New("development auth token requires environment=development and at least 32 characters")
 	}
 	publicOrigin := c.BrowserOrigin()
 	if c.PublicOrigin != "" && publicOrigin == "" {
@@ -433,9 +416,6 @@ func (c Config) Validate() error {
 		if c.Environment == "production" || ip == nil || !ip.IsLoopback() {
 			return errors.New("pprof requires environment=development or test and a loopback address")
 		}
-	}
-	if c.LocalSimulator && c.Environment == "production" {
-		return errors.New("local simulator is forbidden in production")
 	}
 	if _, ok := map[string]bool{"debug": true, "info": true, "warn": true, "error": true}[c.LogLevelName]; !ok {
 		return fmt.Errorf("invalid log level %q", c.LogLevelName)

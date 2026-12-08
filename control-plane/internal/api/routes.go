@@ -3,7 +3,6 @@ package api
 func (s *Server) registerRoutes(routes *methodRegistrar) {
 	s.registerHealthRoutes(routes)
 	s.registerAuthRoutes(routes)
-	s.registerDevelopmentRoutes(routes)
 	s.registerOperationsRoutes(routes)
 	s.registerEnrollmentRoutes(routes)
 	s.registerNodeRoutes(routes)
@@ -29,18 +28,12 @@ func (s *Server) registerAuthRoutes(routes *methodRegistrar) {
 	routes.HandleFunc("GET /api/v1/auth/session", s.requireOperationAuth(s.getSession))
 }
 
-func (s *Server) registerDevelopmentRoutes(routes *methodRegistrar) {
-	routes.HandleFunc("POST /api/v1/development/simulations", s.createSimulation)
-	routes.HandleFunc("GET /api/v1/development/runtime", s.developmentRuntime)
-}
-
 func (s *Server) registerOperationsRoutes(routes *methodRegistrar) {
 	routes.HandleFunc("GET /api/v1/operations", s.requireOperationAuth(s.listOperations))
 	routes.HandleFunc("GET /api/v1/operations/summary", s.requireOperationAuth(s.operationSummary))
 	routes.HandleFunc("GET /api/v1/operations/{operation_id}", s.requireOperationAuth(s.getOperation))
 	routes.HandleFunc("GET /api/v1/operations/{operation_id}/events", s.requireOperationAuth(s.streamOperationEvents))
 	routes.HandleFunc("GET /api/v1/operations/queue-metrics", s.requireOperationAuth(s.queueMetrics))
-	routes.HandleFunc("POST /api/v1/nodes/{node_id}/synthetic-commands", s.requireOperationAuth(s.createSyntheticCommand))
 	routes.action("/api/v1/nodes/{node_id}/sessions/{session_action}", "session_action", nil, s.requireOperationAuth(s.sessionAction), "disconnect", "terminate")
 	routes.action("/api/v1/nodes/{node_id}/ip-bans/{ip_action}", "ip_action", nil, s.requireOperationAuth(s.ipBanAction), "remove")
 	routes.HandleFunc("POST /api/v1/nodes/{node_id}/service:reload", s.requireOperationAuth(s.reloadService))

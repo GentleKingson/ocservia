@@ -172,11 +172,6 @@ func (s *Service) ingestTransportEventTx(ctx context.Context, tx *postgres.Tx, e
 			return workspaceID, false, fmt.Errorf("update node from transport event: %w", err)
 		}
 	}
-	if s.ingressHook != nil {
-		if err := s.ingressHook(ctx, tx, nodeID, eventType, event.GetTraceparent(), occurredTime); err != nil {
-			return workspaceID, false, err
-		}
-	}
 	return workspaceID, true, nil
 }
 

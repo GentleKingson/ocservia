@@ -285,14 +285,7 @@ func eventStreamCursor(r *http.Request) (uuid.UUID, bool) {
 }
 
 func eventAdmissionKey(principal auth.Principal, workspaceID uuid.UUID, resource string) eventstream.AdmissionKey {
-	identity, session := principal.IdentityID.String(), principal.SessionID.String()
-	if principal.IdentityID == uuid.Nil {
-		identity = "development"
-	}
-	if principal.SessionID == uuid.Nil {
-		session = "development"
-	}
-	return eventstream.AdmissionKey{Identity: identity, Session: session, Workspace: workspaceID.String(), Resource: resource}
+	return eventstream.AdmissionKey{Identity: principal.IdentityID.String(), Session: principal.SessionID.String(), Workspace: workspaceID.String(), Resource: resource}
 }
 
 func (s *Server) revalidateEventStream(ctx context.Context, request *http.Request, expected auth.Principal) bool {

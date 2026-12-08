@@ -16,7 +16,6 @@ import (
 	"github.com/GentleKingson/ocservia/control-plane/internal/certificates"
 	"github.com/GentleKingson/ocservia/control-plane/internal/configplan"
 	"github.com/GentleKingson/ocservia/control-plane/internal/database/postgres"
-	"github.com/GentleKingson/ocservia/control-plane/internal/devsim"
 	"github.com/GentleKingson/ocservia/control-plane/internal/enrollment"
 	"github.com/GentleKingson/ocservia/control-plane/internal/eventstream"
 	"github.com/GentleKingson/ocservia/control-plane/internal/operations"
@@ -45,12 +44,8 @@ type Server struct {
 	accessLogger        *slog.Logger
 	bodyLimit           int64
 	requestTimeout      time.Duration
-	devAuth             bool
-	devAuthToken        string
 	browserOrigin       string
 	transportEvents     *transportevents.Service
-	devSim              *devsim.Service
-	localSimulator      bool
 	operations          *operations.Service
 	enrollment          *enrollment.Service
 	transport           *transportclient.Client
@@ -83,9 +78,6 @@ type HTTPConfig struct {
 	Address            string
 	BodyLimit          int64
 	RequestTimeout     time.Duration
-	DevAuth            bool
-	DevAuthToken       string
-	LocalSimulator     bool
 	BrowserOrigin      string
 	AuthTrustedProxies []netip.Prefix
 	EventStreams       eventstream.Config
@@ -104,7 +96,6 @@ type Modules struct {
 	Enrollment      *enrollment.Service
 	Transport       *transportclient.Client
 	TransportEvents *transportevents.Service
-	DevSim          *devsim.Service
 }
 
 type Authorization struct {
@@ -130,14 +121,14 @@ func NewServer(config HTTPConfig, backend postgres.Database, build BuildInfo, lo
 	s := &Server{
 		accessLogger: modules.AccessLogger,
 		backend:      backend, build: build, logger: logger, bodyLimit: config.BodyLimit,
-		requestTimeout: config.RequestTimeout, devAuth: config.DevAuth, devAuthToken: config.DevAuthToken,
-		auth: authorization.Authentication, audit: authorization.Audit,
+		requestTimeout: config.RequestTimeout,
+		auth:           authorization.Authentication, audit: authorization.Audit,
 		nodes: modules.Nodes, configPlans: modules.ConfigPlans,
 		userOperations: modules.UserOperations, certificates: modules.Certificates,
 		operations: modules.Operations, releaseCatalog: modules.ReleaseCatalog, userstate: modules.UserState,
 		enrollment: modules.Enrollment, transport: modules.Transport,
-		transportEvents: modules.TransportEvents, devSim: modules.DevSim, localSimulator: config.LocalSimulator,
-		authProxies: append([]netip.Prefix(nil), config.AuthTrustedProxies...),
+		transportEvents: modules.TransportEvents,
+		authProxies:     append([]netip.Prefix(nil), config.AuthTrustedProxies...),
 	}
 	if config.BrowserOrigin != "" {
 		normalized, ok := platformconfig.NormalizeBrowserOrigin(config.BrowserOrigin)

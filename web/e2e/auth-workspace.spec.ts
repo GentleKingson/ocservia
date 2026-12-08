@@ -75,9 +75,6 @@ test("local login returns to the requested console route and opens the workspace
   await expect(page.getByTestId("workspace")).toContainText("Alpha");
   await expect(page.locator("#workspace-select")).toHaveCount(0);
   const streamQuery = new URLSearchParams({ after: latestEventId });
-  // Compose serves Vite dev; local checks can also target a production build.
-  if (await page.locator('script[src="/@vite/client"]').count())
-    streamQuery.set("workspace_id", alphaId);
   await expect
     .poll(() =>
       page.evaluate(() => {

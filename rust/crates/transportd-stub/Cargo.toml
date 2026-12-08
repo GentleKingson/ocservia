@@ -9,16 +9,13 @@ publish = false
 [dependencies]
 ocservia-contracts = { version = "=0.1.0", path = "../contracts" }
 ocservia-observability = { version = "=0.1.0", path = "../observability" }
-prost-types.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time", "net"] }
-tokio-stream = { workspace = true, features = ["net", "sync"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net"] }
+tokio-stream = { workspace = true, features = ["net"] }
 tonic.workspace = true
 tonic-health.workspace = true
-uuid = { workspace = true, features = ["v7"] }
 
 [dev-dependencies]
 ocservia-test-support = { version = "=0.1.0", path = "../test-support" }
-prost.workspace = true
 
 [lints]
 workspace = true

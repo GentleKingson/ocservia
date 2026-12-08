@@ -2,10 +2,6 @@ import createClient from "openapi-fetch";
 import type { paths } from "./generated/schema";
 import { redirectToLogin } from "../shared/session";
 
-const devAuthToken = import.meta.env.DEV
-  ? import.meta.env.VITE_DEV_AUTH_TOKEN
-  : undefined;
-
 export function formatUuid(bytes: Uint8Array): string {
   const hex = Array.from(bytes, (value) => value.toString(16).padStart(2, "0"));
   return `${hex.slice(0, 4).join("")}-${hex.slice(4, 6).join("")}-${hex.slice(6, 8).join("")}-${hex.slice(8, 10).join("")}-${hex.slice(10).join("")}`;
@@ -37,11 +33,6 @@ export const client = createClient<paths>({
 });
 
 client.use({
-  onRequest({ request, schemaPath }) {
-    if (devAuthToken && schemaPath !== "/auth/login")
-      request.headers.set("Authorization", `Bearer ${devAuthToken}`);
-    return request;
-  },
   async onResponse({ response, schemaPath }) {
     if (schemaPath === "/auth/login") return;
     const passwordChange = schemaPath === "/auth/change-password";

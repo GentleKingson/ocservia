@@ -51,8 +51,6 @@ const (
 type Kind string
 
 const (
-	SyntheticNoop     Kind = "noop"
-	SyntheticEcho     Kind = "echo"
 	SessionDisconnect Kind = "session_disconnect"
 	SessionTerminate  Kind = "session_terminate"
 	IPBanRemove       Kind = "ip_ban_remove"
@@ -233,10 +231,8 @@ func (s *Service) Create(ctx context.Context, request CreateRequest) (Operation,
 	if nodeVersion != request.ExpectedVersion {
 		return Operation{}, false, ErrStaleRevision
 	}
-	if request.Payload.kind() != SyntheticNoop && request.Payload.kind() != SyntheticEcho {
-		if err := RequireAttestation(ctx, intentStore, request.NodeID); err != nil {
-			return Operation{}, false, err
-		}
+	if err := RequireAttestation(ctx, intentStore, request.NodeID); err != nil {
+		return Operation{}, false, err
 	}
 	if err := validateConfigurationIntent(ctx, tx, request, workspaceID, now); err != nil {
 		return Operation{}, false, err
@@ -358,7 +354,7 @@ func requestDigest(r CreateRequest) canonicalcbor.IntentDigest {
 	if p, ok := r.Payload.(CertificateP12Payload); ok {
 		return P12Intent(r, p)
 	}
-	actorID, action, reason := normalizedAuditIntent(r)
+	actorID, action, reason := r.ActorID, r.Action, r.Reason
 	// Request and trace IDs identify an attempt, not the mutation intent. Every
 	// field that selects the target, effect, authorization action, actor, audit
 	// reason, revision, or delivery behavior is deliberately bound here.
@@ -368,7 +364,7 @@ func requestDigest(r CreateRequest) canonicalcbor.IntentDigest {
 		PlanExpiresAt       *timestamppb.Timestamp `json:"plan_expires_at,omitempty"`
 		NodeID              uuid.UUID              `json:"node_id"`
 		Kind                Kind                   `json:"kind"`
-		Message             string                 `json:"message"`
+		Message             string                 `json:"message"` // Kept empty for existing intent digests.
 		SessionID           string                 `json:"session_id"`
 		BootID              string                 `json:"boot_id"`
 		IP                  string                 `json:"ip"`
@@ -406,8 +402,6 @@ func requestDigest(r CreateRequest) canonicalcbor.IntentDigest {
 		ActorIdentityID: r.ActorIdentityID}
 	// Keep this projection stable for persisted CBOR receipts.
 	switch p := r.Payload.(type) {
-	case SyntheticEchoPayload:
-		intent.Message = p.Message
 	case SessionDisconnectPayload:
 		intent.SessionID, intent.BootID = p.SessionID, p.BootID
 	case SessionTerminatePayload:
@@ -455,34 +449,15 @@ func validSealedP12(secret *agentv1.SealedSecretV1) bool {
 	return secret != nil && secret.GetVersion() == 1 && secret.GetPurpose() == agentv1.SealedSecretPurpose_SEALED_SECRET_PURPOSE_CERTIFICATE_P12_PASSWORD && strings.TrimSpace(secret.GetKeyId()) != "" && len(secret.GetKeyId()) <= 128 && len(secret.GetCiphertext()) >= 32 && len(secret.GetCiphertext()) <= 16*1024
 }
 
-func normalizedAuditIntent(r CreateRequest) (actorID, action, reason string) {
-	actorID, action, reason = r.ActorID, r.Action, r.Reason
-	if actorID == "" {
-		actorID = "developer"
-	}
-	if action == "" {
-		action = "operation.create"
-	}
-	if reason == "" {
-		reason = "side-effect-free delivery validation"
-	}
-	return actorID, action, reason
-}
-
 func marshalEnvelope(r CreateRequest, operationID, commandID uuid.UUID, authorizationRevision uint64, now, expires time.Time, signer *commandauth.Signer) ([]byte, string, error) {
-	actorID, action, reason := normalizedAuditIntent(r)
+	actorID, action, reason := r.ActorID, r.Action, r.Reason
 	envelope, err := NewCommandEnvelope(r.NodeID, operationID, commandID, authorizationRevision, now, expires, r.Traceparent, actorID, action, reason)
 	if err != nil {
 		return nil, "", err
 	}
-	payloadType := "synthetic_noop"
+	var payloadType string
 	var candidate configprofile.Normalized
 	switch p := r.Payload.(type) {
-	case SyntheticEchoPayload:
-		payloadType = "synthetic_echo"
-		envelope.Payload = &agentv1.CommandEnvelope_SyntheticEcho{SyntheticEcho: &agentv1.SyntheticEcho{Message: p.Message}}
-	case SyntheticNoopPayload:
-		envelope.Payload = &agentv1.CommandEnvelope_SyntheticNoop{SyntheticNoop: &agentv1.SyntheticNoop{}}
 	case SessionDisconnectPayload:
 		payloadType = "session_disconnect"
 		envelope.Payload = &agentv1.CommandEnvelope_SessionDisconnect{SessionDisconnect: &agentv1.SessionDisconnect{SessionId: p.SessionID, BootId: p.BootID}}
@@ -519,14 +494,6 @@ func marshalEnvelope(r CreateRequest, operationID, commandID uuid.UUID, authoriz
 		return nil, "", ErrInvalidRequest
 	}
 	envelope.RequiredCapability = requestCapability(r)
-	if envelope.RequiredCapability == "" {
-		switch r.Payload.kind() {
-		case SyntheticNoop:
-			envelope.RequiredCapability = "synthetic.noop"
-		case SyntheticEcho:
-			envelope.RequiredCapability = "synthetic.echo"
-		}
-	}
 	data, err := signCommandEnvelope(envelope, signer, candidate)
 	return data, payloadType, err
 }

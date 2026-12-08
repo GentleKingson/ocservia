@@ -67,7 +67,7 @@ fn pragmas_corrupt_readonly_and_full_db_invariants() {
         assert!(res.is_err());
     }
 
-    // Full database rolls back partial synthetic effect.
+    // Full database preserves the in-flight record when receipt persistence fails.
     let full = TempDb::new("full");
     let (key, cmd_id, payload) = ([1_u8; 16], [3_u8; 16], [2_u8; 32]);
     let mut j = full.open();
@@ -93,11 +93,21 @@ fn pragmas_corrupt_readonly_and_full_db_invariants() {
         .pragma_update(None, "max_page_count", pages)
         .expect("lim");
     assert!(
-        j.execute_and_complete_synthetic(&key, &cmd_id, &payload, &vec![7; 900_000], 11)
-            .is_err()
+        j.transition_command_attested(
+            &key,
+            &[CommandState::Running],
+            CommandState::Succeeded,
+            Some(&vec![7; 900_000]),
+            None,
+            b"receipt",
+            11
+        )
+        .is_err()
     );
-    assert!(j.synthetic_effect(&key).expect("q").is_none());
-    assert_eq!(j.synthetic_execution_count().expect("c"), 0);
+    assert_eq!(
+        j.command(&key).expect("read").expect("record").state,
+        CommandState::Running
+    );
 }
 
 #[test]
@@ -300,80 +310,64 @@ fn telemetry_eviction_and_five_minute_offline_recovery() {
 }
 
 #[test]
-fn synthetic_effect_atomicity_rollback_and_restart_idempotency() {
-    let db = TempDb::new("synth");
-    let (k1, c1, p1) = (
-        *uuid::Uuid::now_v7().as_bytes(),
-        *uuid::Uuid::now_v7().as_bytes(),
-        [9_u8; 32],
-    );
-    {
-        let mut j = db.open();
-        j.accept_command(&k1, &c1, &p1, 0, 10).expect("a");
-        j.transition_command(
-            &k1,
-            &[CommandState::Accepted],
-            CommandState::Running,
-            None,
-            None,
-            11,
+fn legacy_effect_retirement_preserves_matching_records_and_refuses_ambiguity() {
+    let db = TempDb::new("legacy-effects");
+    let (key, command, hash) = ([1_u8; 16], [2_u8; 16], [3_u8; 32]);
+    let mut journal = db.open();
+    journal
+        .accept_command(&key, &command, &hash, 2, 10)
+        .expect("accept");
+    journal.connection.execute_batch(
+        "CREATE TABLE synthetic_effects (idempotency_key BLOB PRIMARY KEY, payload_sha256 BLOB, result BLOB, executed_at INTEGER);
+         CREATE TABLE synthetic_effect_counter (singleton INTEGER PRIMARY KEY, executions INTEGER);
+         INSERT INTO synthetic_effect_counter VALUES (1, 1);"
+    ).expect("legacy tables");
+    journal
+        .connection
+        .execute(
+            "INSERT INTO synthetic_effects VALUES (?1,?2,?3,11)",
+            rusqlite::params![key.as_slice(), hash.as_slice(), b"result"],
         )
-        .expect("r");
-        j.connection
-            .execute_batch(
-                "CREATE TEMP TRIGGER fail_terminal_result
-             BEFORE UPDATE OF state ON command_journal WHEN NEW.state = 'succeeded'
-             BEGIN SELECT RAISE(FAIL, 'injected'); END;",
-            )
-            .expect("trig");
-        assert!(
-            j.execute_and_complete_synthetic(&k1, &c1, &p1, b"result", 12)
-                .is_err()
-        );
-        assert!(j.synthetic_effect(&k1).expect("q").is_none());
-        assert_eq!(j.synthetic_execution_count().expect("c"), 0);
-        assert_eq!(
-            j.command(&k1).expect("q").unwrap().state,
-            CommandState::Running
-        );
-    }
-
-    let (k2, c2, p2) = (
-        *uuid::Uuid::now_v7().as_bytes(),
-        *uuid::Uuid::now_v7().as_bytes(),
-        [3_u8; 32],
-    );
-    {
-        let mut j = db.open();
-        j.accept_command(&k2, &c2, &p2, 0, 10).expect("a");
-        j.transition_command(
-            &k2,
-            &[CommandState::Accepted],
-            CommandState::Running,
-            None,
-            None,
-            10,
-        )
-        .expect("r");
-        let rec = j
-            .execute_and_complete_synthetic(&k2, &c2, &p2, b"done", 10)
-            .expect("1st");
-        assert_eq!(rec.state, CommandState::Succeeded);
-    }
-    let mut j = db.open();
-    assert!(matches!(
-        j.accept_command(&k2, &c2, &p2, 0, 11).expect("replay"),
-        AcceptOutcome::Replay(rec) if rec.state == CommandState::Succeeded
-    ));
+        .expect("legacy effect");
+    drop(journal);
     assert!(
-        j.execute_and_complete_synthetic(&k2, &c2, &p2, b"done", 11)
+        Journal::open(&db.0).is_err(),
+        "effect without matching terminal record must fail closed"
+    );
+    let old = Connection::open(&db.0).expect("inspect legacy database");
+    assert_eq!(
+        old.query_row("SELECT count(*) FROM synthetic_effects", [], |row| row
+            .get::<_, u32>(0))
+            .expect("evidence unchanged"),
+        1
+    );
+    old.execute(
+        "UPDATE command_journal SET state='succeeded',result=?1,updated_at=11",
+        [b"result"],
+    )
+    .expect("matching terminal evidence");
+    drop(old);
+    let migrated = db.open();
+    let record = migrated
+        .command(&key)
+        .expect("read")
+        .expect("record retained");
+    assert_eq!(record.command_id, command);
+    assert_eq!(record.state, CommandState::Succeeded);
+    assert_eq!(record.result.as_deref(), Some(b"result".as_slice()));
+    assert!(
+        migrated
+            .connection
+            .prepare("SELECT * FROM synthetic_effects")
             .is_err()
     );
-    assert_eq!(j.synthetic_execution_count().expect("c"), 1);
-    assert_eq!(
-        j.synthetic_effect(&k2).expect("e").expect("p").result,
-        b"done"
+    assert!(
+        migrated
+            .connection
+            .prepare("SELECT * FROM synthetic_effect_counter")
+            .is_err()
     );
+    assert_eq!(db.open().command(&key).expect("reopen"), Some(record));
 }
 
 #[test]

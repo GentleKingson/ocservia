@@ -197,7 +197,7 @@ func GrantRuntimePrivileges(ctx context.Context, pool *pgxpool.Pool, role string
 		"REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON break_glass_uses FROM " + identifier,
 		"GRANT SELECT ON break_glass_uses TO " + identifier,
 		"GRANT SELECT, INSERT, UPDATE ON security_alerts TO " + identifier,
-		"GRANT SELECT, INSERT, UPDATE, DELETE ON local_slice_jobs TO " + identifier,
+		"REVOKE ALL PRIVILEGES ON local_slice_jobs FROM " + identifier,
 		"GRANT SELECT, INSERT, UPDATE, DELETE ON commands, outbox_events, command_attempts, node_command_leases, operation_events TO " + identifier,
 		"GRANT SELECT, INSERT ON agent_command_results TO " + identifier,
 		"GRANT SELECT, INSERT, UPDATE ON node_privd_attestation_keys TO " + identifier,

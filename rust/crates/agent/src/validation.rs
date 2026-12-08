@@ -39,18 +39,6 @@ pub(crate) struct ValidatedCommand {
     pub(crate) command_id: [u8; 16],
     pub(crate) payload_hash: [u8; 32],
     pub(crate) hash_version: SemanticPayloadHashVersion,
-    pub(crate) result: Vec<u8>,
-    pub(crate) external: bool,
-}
-
-/// Computes the canonical CBOR semantic hash (v2) for a command envelope.
-///
-/// # Errors
-///
-/// Rejects malformed or unsupported typed command payloads.
-pub fn semantic_payload_hash_v2(envelope: &CommandEnvelope) -> Result<[u8; 32], CommandError> {
-    ocservia_command_authorization::semantic_payload_hash_v2(envelope)
-        .map_err(|error| CommandError::Rejected(error.code()))
 }
 
 pub(crate) fn validate_command(
@@ -101,7 +89,7 @@ pub(crate) fn validate_command(
     if context.session_expires_at_unix_seconds <= context.now_unix_seconds {
         return Err(CommandError::Rejected("session_grant_expired"));
     }
-    let (capability, result, external) = validate_payload(envelope)?;
+    let capability = validate_payload(envelope)?;
     if !context.capabilities.contains(capability) {
         return Err(CommandError::Rejected("capability_rejected"));
     }
@@ -126,32 +114,19 @@ pub(crate) fn validate_command(
         command_id,
         payload_hash,
         hash_version,
-        result,
-        external,
     })
 }
 
 #[allow(clippy::too_many_lines)]
-pub(crate) fn validate_payload(
-    envelope: &CommandEnvelope,
-) -> Result<(&'static str, Vec<u8>, bool), CommandError> {
+fn validate_payload(envelope: &CommandEnvelope) -> Result<&'static str, CommandError> {
     Ok(match envelope.payload.as_ref() {
-        Some(command_envelope::Payload::SyntheticNoop(_)) => {
-            ("synthetic.noop", b"noop:completed".to_vec(), false)
-        }
-        Some(command_envelope::Payload::SyntheticEcho(payload)) => {
-            if payload.message.len() > 4096 {
-                return Err(CommandError::Rejected("payload_size_invalid"));
-            }
-            ("synthetic.echo", payload.message.as_bytes().to_vec(), false)
-        }
         Some(command_envelope::Payload::SessionDisconnect(payload)) => {
             validate_session_payload(&payload.session_id, &payload.boot_id)?;
-            ("ocserv.session.disconnect", Vec::new(), true)
+            "ocserv.session.disconnect"
         }
         Some(command_envelope::Payload::SessionTerminate(payload)) => {
             validate_session_payload(&payload.session_id, &payload.boot_id)?;
-            ("ocserv.session.terminate", Vec::new(), true)
+            "ocserv.session.terminate"
         }
         Some(command_envelope::Payload::IpBanRemove(payload)) => {
             let canonical = payload
@@ -162,26 +137,20 @@ pub(crate) fn validate_payload(
             if canonical != payload.ip {
                 return Err(CommandError::Rejected("ip_not_canonical"));
             }
-            ("ocserv.ip_ban.remove", Vec::new(), true)
+            "ocserv.ip_ban.remove"
         }
-        Some(command_envelope::Payload::ServiceReload(_)) => {
-            ("ocserv.service.reload", Vec::new(), true)
+        Some(command_envelope::Payload::ServiceReload(_)) => "ocserv.service.reload",
+        Some(command_envelope::Payload::CompleteConfigPlan(_)) => {
+            ocservia_contracts::config_profile::PLAN_CAPABILITY
         }
-        Some(command_envelope::Payload::CompleteConfigPlan(_)) => (
-            ocservia_contracts::config_profile::PLAN_CAPABILITY,
-            Vec::new(),
-            true,
-        ),
-        Some(command_envelope::Payload::CompleteConfigApply(_)) => (
-            ocservia_contracts::config_profile::APPLY_CAPABILITY,
-            Vec::new(),
-            true,
-        ),
+        Some(command_envelope::Payload::CompleteConfigApply(_)) => {
+            ocservia_contracts::config_profile::APPLY_CAPABILITY
+        }
         Some(command_envelope::Payload::CertificateCsr(payload)) => {
             if payload.common_name.len() > 253 {
                 return Err(CommandError::Rejected("certificate_csr_invalid"));
             }
-            ("ocserv.certificate.issue", Vec::new(), true)
+            "ocserv.certificate.issue"
         }
         Some(command_envelope::Payload::CertificateP12(payload)) => {
             if payload.certificate_id.len() != 16
@@ -197,28 +166,26 @@ pub(crate) fn validate_payload(
                 payload.sealed_password_v1.as_ref(),
                 SealedSecretPurpose::CertificateP12Password,
             )?;
-            ("ocserv.certificate.issue", Vec::new(), true)
+            "ocserv.certificate.issue"
         }
-        Some(command_envelope::Payload::CertificateRevoke(_)) => {
-            ("ocserv.certificate.revoke", Vec::new(), true)
-        }
+        Some(command_envelope::Payload::CertificateRevoke(_)) => "ocserv.certificate.revoke",
         Some(command_envelope::Payload::UserCreate(payload)) => {
             validate_name(&payload.username)?;
             validate_sealed_secret(
                 payload.sealed_password_v1.as_ref(),
                 payload.desired_revision,
             )?;
-            ("ocserv.users.write", Vec::new(), true)
+            "ocserv.users.write"
         }
         Some(command_envelope::Payload::UserDisable(payload)) => {
             validate_name(&payload.username)?;
             validate_revision(payload.desired_revision)?;
-            ("ocserv.users.write", Vec::new(), true)
+            "ocserv.users.write"
         }
         Some(command_envelope::Payload::UserEnable(payload)) => {
             validate_name(&payload.username)?;
             validate_revision(payload.desired_revision)?;
-            ("ocserv.users.write", Vec::new(), true)
+            "ocserv.users.write"
         }
         Some(command_envelope::Payload::UserPasswordRotate(payload)) => {
             validate_name(&payload.username)?;
@@ -226,7 +193,7 @@ pub(crate) fn validate_payload(
                 payload.sealed_password_v1.as_ref(),
                 payload.desired_revision,
             )?;
-            ("ocserv.users.write", Vec::new(), true)
+            "ocserv.users.write"
         }
         Some(command_envelope::Payload::GroupApply(payload)) => {
             validate_name(&payload.group_name)?;
@@ -242,19 +209,18 @@ pub(crate) fn validate_payload(
                 }
                 previous = Some(member);
             }
-            ("ocserv.groups.write", Vec::new(), true)
+            "ocserv.groups.write"
         }
         Some(command_envelope::Payload::AgentUpgrade(payload)) => {
             validate_agent_upgrade(payload)?;
-            (
-                ocservia_contracts::agent_upgrade::supported_capability(
-                    &envelope.required_capability,
-                )
-                .ok_or(CommandError::Rejected("capability_rejected"))?,
-                Vec::new(),
-                true,
-            )
+            ocservia_contracts::agent_upgrade::supported_capability(&envelope.required_capability)
+                .ok_or(CommandError::Rejected("capability_rejected"))?
         }
+        Some(
+            command_envelope::Payload::SimulationProbe(_)
+            | command_envelope::Payload::SyntheticNoop(_)
+            | command_envelope::Payload::SyntheticEcho(_),
+        ) => return Err(CommandError::Rejected("payload_retired")),
         _ => return Err(CommandError::Rejected("capability_rejected")),
     })
 }

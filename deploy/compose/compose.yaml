@@ -2,7 +2,7 @@ name: ocservia-dev
 
 services:
   transport-runtime-init:
-    profiles: [simulation]
+    profiles: [transport-stub]
     image: ocservia-transportd-stub:${OCSERV_VERSION:-dev}
     build:
       context: ../..
@@ -50,7 +50,7 @@ services:
       - ./otel-collector.yaml:/etc/otelcol/config.yaml:ro
 
   transportd-stub:
-    profiles: [simulation]
+    profiles: [transport-stub]
     image: ocservia-transportd-stub:${OCSERV_VERSION:-dev}
     build:
       context: ../..
@@ -98,13 +98,14 @@ services:
     environment:
       OCSERV_ENVIRONMENT: development
       OCSERV_HTTP_ADDRESS: 0.0.0.0:8080
+      OCSERV_PUBLIC_ORIGIN: "${OCSERV_PUBLIC_ORIGIN:-http://localhost:${OCSERV_WEB_PORT:-4173}}"
+      OCSERV_SESSION_KEY: "${OCSERV_SESSION_KEY:-}"
+      OCSERV_CONTROLLER_ENDPOINT_ID: "${OCSERV_CONTROLLER_ENDPOINT_ID:-}"
       OCSERV_DATABASE_URL: postgres://ocservia_app:development-runtime-only@postgres:5432/ocservia?sslmode=disable
       OCSERV_AUDIT_EVENT_KEY_ID: development-audit-event-v1
       OCSERV_TEST_AUDIT_EVENT_KEY_HEX: "3333333333333333333333333333333333333333333333333333333333333333"
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
-      OCSERV_LOCAL_SIMULATOR: "${OCSERV_LOCAL_SIMULATOR:-false}"
       OCSERV_RECOMMENDED_AGENT_VERSION: "0.2.0"
-      OCSERV_DEV_AUTH_TOKEN: local-development-token-32-characters
       OCSERV_TRANSPORT_SOCKET: /run/ocserv-platform/transportd.sock
       OCSERV_TRANSPORT_UID: "65533"
       OCSERV_TRANSPORT_GID: "65532"
@@ -140,7 +141,6 @@ services:
       - "127.0.0.1:${OCSERV_WEB_PORT:-4173}:4173"
     environment:
       VITE_API_TARGET: http://control-plane:8080
-      VITE_DEV_AUTH_TOKEN: local-development-token-32-characters
     depends_on:
       control-plane:
         condition: service_healthy

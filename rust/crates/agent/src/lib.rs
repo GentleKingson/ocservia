@@ -10,9 +10,7 @@ use ocservia_command_journal::{
     AcceptOutcome, AppliedResourceRevision, CommandRecord, CommandState, Journal,
 };
 pub use ocservia_contracts::agent_upgrade::AGENT_UPGRADE_CAPABILITY;
-use ocservia_contracts::generated::ocserv::platform::agent::v1::{
-    CommandDeliveryMode, CommandEnvelope,
-};
+use ocservia_contracts::generated::ocserv::platform::agent::v1::CommandEnvelope;
 
 /// Maximum concurrent read-only collection tasks per Agent.
 pub const MAX_READ_CONCURRENCY: usize = 4;
@@ -158,70 +156,6 @@ impl CommandExecutor {
         Self { journal }
     }
 
-    /// Executes or replays one typed synthetic command.
-    ///
-    /// # Errors
-    ///
-    /// Rejects invalid envelopes before persistence, refuses payload conflicts, and fails closed
-    /// when `SQLite` cannot durably record the next state.
-    pub fn execute(
-        &mut self,
-        envelope: &CommandEnvelope,
-        context: &CommandContext,
-    ) -> Result<CommandOutcome, CommandError> {
-        let validated = validate_command(envelope, context)?;
-        let accepted = self.accept(&validated, context.now_unix_seconds)?;
-        if accepted.replayed {
-            return self.reconcile_replay(accepted.record, &validated, context, false);
-        }
-        self.journal
-            .transition_command(
-                &validated.key,
-                &[CommandState::Accepted],
-                CommandState::Running,
-                None,
-                None,
-                context.now_unix_seconds,
-            )
-            .map_err(pre_effect_failure)?;
-        let record = self
-            .journal
-            .execute_and_complete_synthetic(
-                &validated.key,
-                &validated.command_id,
-                &validated.payload_hash,
-                &validated.result,
-                context.now_unix_seconds,
-            )
-            .map_err(pre_effect_failure)?;
-        Ok(CommandOutcome {
-            record,
-            replayed: false,
-        })
-    }
-
-    /// Executes the delivery intent carried by a production command frame.
-    ///
-    /// # Errors
-    ///
-    /// Rejects an unspecified mode and propagates execution or reconciliation failures.
-    pub fn deliver(
-        &mut self,
-        envelope: &CommandEnvelope,
-        context: &CommandContext,
-    ) -> Result<CommandOutcome, CommandError> {
-        match CommandDeliveryMode::try_from(envelope.delivery_mode)
-            .unwrap_or(CommandDeliveryMode::Unspecified)
-        {
-            CommandDeliveryMode::ExecuteOrReplay => self.execute(envelope, context),
-            CommandDeliveryMode::ReconcileOnly => self.reconcile(envelope, context),
-            CommandDeliveryMode::RetryIfEffectAbsent => self.retry_unknown(envelope, context),
-            CommandDeliveryMode::Unspecified => {
-                Err(CommandError::Rejected("delivery_mode_invalid"))
-            }
-        }
-    }
-
     /// Validates and durably records an external command before its privd call.
     ///
     /// # Errors
@@ -233,9 +167,6 @@ impl CommandExecutor {
         context: &CommandContext,
     ) -> Result<ExternalPreparation, CommandError> {
         let validated = validate_command(envelope, context)?;
-        if !validated.external {
-            return Err(CommandError::Rejected("external_command_required"));
-        }
         if self
             .journal
             .command(&validated.key)
@@ -286,9 +217,6 @@ impl CommandExecutor {
         context: &CommandContext,
     ) -> Result<ExternalPreparation, CommandError> {
         let validated = validate_command(envelope, context)?;
-        if !validated.external {
-            return Err(CommandError::Rejected("external_command_required"));
-        }
         let (record, _) = self.recover_record(&validated, context.now_unix_seconds)?;
         if matches!(record.state, CommandState::Succeeded | CommandState::Failed)
             && record.privileged_result_proof.is_some()
@@ -429,9 +357,6 @@ impl CommandExecutor {
         observation: ExternalEffectObservation,
     ) -> Result<CommandOutcome, CommandError> {
         let validated = validate_command(envelope, context)?;
-        if !validated.external {
-            return Err(CommandError::Rejected("external_command_required"));
-        }
         let (record, rebuilt_journal) =
             self.recover_record(&validated, context.now_unix_seconds)?;
         if matches!(record.state, CommandState::Succeeded | CommandState::Failed) {
@@ -493,9 +418,6 @@ impl CommandExecutor {
         context: &CommandContext,
     ) -> Result<ExternalCommand, CommandError> {
         let validated = validate_command(envelope, context)?;
-        if !validated.external {
-            return Err(CommandError::Rejected("external_command_required"));
-        }
         let record = self.matching_record(&validated)?;
         if record.state != CommandState::Unknown
             || record.error_code.as_deref() != Some("effect_absent")
@@ -556,58 +478,6 @@ impl CommandExecutor {
         }
     }
 
-    /// Explicitly retries an Unknown synthetic command only after reconciliation proved absence.
-    ///
-    /// # Errors
-    ///
-    /// Refuses non-Unknown records and any effect already observed.
-    pub fn retry_unknown(
-        &mut self,
-        envelope: &CommandEnvelope,
-        context: &CommandContext,
-    ) -> Result<CommandOutcome, CommandError> {
-        let validated = validate_command(envelope, context)?;
-        let record = self.matching_record(&validated)?;
-        if record.state != CommandState::Unknown {
-            return Err(CommandError::Rejected("command_not_unknown"));
-        }
-        if record.error_code.as_deref() != Some("effect_absent") {
-            return Err(CommandError::Rejected("reconciliation_required"));
-        }
-        if self
-            .journal
-            .synthetic_effect(&validated.key)
-            .map_err(pre_effect_failure)?
-            .is_some()
-        {
-            return self.reconcile_replay(record, &validated, context, false);
-        }
-        self.journal
-            .transition_command(
-                &validated.key,
-                &[CommandState::Unknown],
-                CommandState::Running,
-                None,
-                None,
-                context.now_unix_seconds,
-            )
-            .map_err(pre_effect_failure)?;
-        let record = self
-            .journal
-            .execute_and_complete_synthetic(
-                &validated.key,
-                &validated.command_id,
-                &validated.payload_hash,
-                &validated.result,
-                context.now_unix_seconds,
-            )
-            .map_err(pre_effect_failure)?;
-        Ok(CommandOutcome {
-            record,
-            replayed: true,
-        })
-    }
-
     #[must_use]
     pub fn journal(&self) -> &Journal {
         &self.journal
@@ -616,21 +486,6 @@ impl CommandExecutor {
     #[must_use]
     pub fn journal_mut(&mut self) -> &mut Journal {
         &mut self.journal
-    }
-
-    /// Observes and persists reconciliation state without executing an effect.
-    ///
-    /// # Errors
-    ///
-    /// Rejects an identity mismatch and reports journal failures without executing an effect.
-    pub fn reconcile(
-        &self,
-        envelope: &CommandEnvelope,
-        context: &CommandContext,
-    ) -> Result<CommandOutcome, CommandError> {
-        let validated = validate_command(envelope, context)?;
-        let record = self.matching_record(&validated)?;
-        self.reconcile_replay(record, &validated, context, true)
     }
 
     fn accept(
@@ -704,63 +559,6 @@ impl CommandExecutor {
         }
     }
 
-    fn reconcile_replay(
-        &self,
-        record: CommandRecord,
-        validated: &ValidatedCommand,
-        context: &CommandContext,
-        explicit: bool,
-    ) -> Result<CommandOutcome, CommandError> {
-        if matches!(record.state, CommandState::Succeeded | CommandState::Failed) {
-            return Ok(CommandOutcome {
-                record,
-                replayed: true,
-            });
-        }
-        let effect = self
-            .journal
-            .synthetic_effect(&validated.key)
-            .map_err(pre_effect_failure)?;
-        if let Some(effect) = effect {
-            if effect.payload_sha256 != validated.payload_hash {
-                return Err(CommandError::Rejected("idempotency_payload_conflict"));
-            }
-            let record = self
-                .journal
-                .transition_command(
-                    &validated.key,
-                    &[
-                        CommandState::Accepted,
-                        CommandState::Running,
-                        CommandState::Unknown,
-                    ],
-                    CommandState::Succeeded,
-                    Some(&effect.result),
-                    None,
-                    context.now_unix_seconds,
-                )
-                .map_err(|source| CommandError::OutcomeUnknown {
-                    code: "result_persistence_failed",
-                    record: Box::new(record.clone()),
-                    source: Box::new(source),
-                })?;
-            return Ok(CommandOutcome {
-                record,
-                replayed: true,
-            });
-        }
-        let error_code = if explicit {
-            "effect_absent"
-        } else {
-            "outcome_requires_reconciliation"
-        };
-        let record = self.require_reconciliation(record, error_code, context.now_unix_seconds)?;
-        Ok(CommandOutcome {
-            record,
-            replayed: true,
-        })
-    }
-
     fn require_reconciliation(
         &self,
         record: CommandRecord,
@@ -801,8 +599,8 @@ mod validation;
 pub use crate::privd_client::{
     Backoff, PrivdClient, ensure_unprivileged, read_boot_id, read_os_release,
 };
+pub use crate::validation::desired_resource;
 use crate::validation::{ValidatedCommand, validate_command};
-pub use crate::validation::{desired_resource, semantic_payload_hash_v2};
 
 #[cfg(test)]
 #[path = "lib_tests.rs"]

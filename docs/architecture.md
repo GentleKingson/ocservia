@@ -56,7 +56,7 @@ Ownership, secrets, interfaces, and failure impact by process:
 | privd | Root effect store, attestation key, Controller keyring, and the two sealing private keys | `/run/ocserv-platform/privd.sock`, no TCP listener | Privileged node operations fail or remain indeterminate. |
 | upgrader | One-shot `ocservia-upgrader@<operation>.service` started by privd or the boot resume entry | systemd | The same durable operation resumes after failure or reboot; see [Agent lifecycle](operations/agent-lifecycle.md). |
 
-At runtime, the Go Controller talks to `transportd` over a local Unix domain socket. `transportd` exchanges versioned Protocol Buffer messages with remote `Agent` processes over an Iroh overlay, either directly or through the dedicated Relay. On each managed host, the unprivileged `Agent` calls `privd` over a local Unix domain socket for root-level operations. Both the `transportd` control/trust sockets and the `privd` socket enforce peer UID and filesystem ownership checks. The Relay forwards encrypted packets without holding control-plane signing authority. Local development can substitute `transportd-stub` and `OCSERV_LOCAL_SIMULATOR` (both rejected in production) for the Iroh path. [Transport](#transport) and [Agent, privd and upgrader](#agent-privd-and-upgrader) cover process responsibilities, and [Stable contracts](reference/stable-contracts.md#commands-and-recovery) holds the wire and recovery rules.
+At runtime, the Go Controller talks to `transportd` over a local Unix domain socket. `transportd` exchanges versioned Protocol Buffer messages with remote `Agent` processes over an Iroh overlay, either directly or through the dedicated Relay. On each managed host, the unprivileged `Agent` calls `privd` over a local Unix domain socket for root-level operations. Both the `transportd` control/trust sockets and the `privd` socket enforce peer UID and filesystem ownership checks. The Relay forwards encrypted packets without holding control-plane signing authority. Local development can use the [transport stub](#local-development) in place of the Iroh path. [Transport](#transport) and [Agent, privd and upgrader](#agent-privd-and-upgrader) cover process responsibilities, and [Stable contracts](reference/stable-contracts.md#commands-and-recovery) holds the wire and recovery rules.
 
 ## How a node change is applied
 
@@ -85,7 +85,7 @@ The table below traces `service:reload`. Other controlled operations share the o
 | Hop | Entry point | Owner and boundary |
 | --- | --- | --- |
 | Browser | [`NodeDetailView.vue`](../web/src/views/NodeDetailView.vue) → [`shared/fleet.ts`](../web/src/shared/fleet.ts) `reloadService` → [`api/operations.ts`](../web/src/api/operations.ts) `reloadService` → generated client → [`api/transport.ts`](../web/src/api/transport.ts) | Fleet store delegates command tracking to `features/operations/node-operation.ts`; the adapter attaches `Idempotency-Key`, `If-Match`, and session credentials. UI visibility is not authorization. |
-| HTTP | [`api/routes.go`](../control-plane/internal/api/routes.go) `POST /api/v1/nodes/{node_id}/service:reload` → [`requireOperationAuth`](../control-plane/internal/api/authorization.go) → [`createControlledCommand`](../control-plane/internal/api/operations.go) | Authenticates the caller, runs `validateBrowserMutation` (mutating requests from non-development principals must carry the trusted browser `Origin`), enforces workspace administrator authorization and payload validation, and returns HTTP `202` with the staged operation record. |
+| HTTP | [`api/routes.go`](../control-plane/internal/api/routes.go) `POST /api/v1/nodes/{node_id}/service:reload` → [`requireOperationAuth`](../control-plane/internal/api/authorization.go) → [`createControlledCommand`](../control-plane/internal/api/operations.go) | Authenticates the caller, runs `validateBrowserMutation` (mutating requests must carry the trusted browser `Origin`), enforces workspace administrator authorization and payload validation, and returns HTTP `202` with the staged operation record. |
 | Acceptance | [`operations.Service.Create`](../control-plane/internal/operations/service.go) | A single database transaction verifies the expected node revision, revalidates session and resource permissions, and writes the operation, outbox entry, and audit record. |
 | Dispatch | [`operations.Worker.dispatch`](../control-plane/internal/operations/worker.go) → [`Service.Claim`](../control-plane/internal/operations/dispatch.go) → [`transportclient`](../control-plane/internal/transportclient/) | Claims up to 16 jobs (at most one per node) and dispatches concurrently across nodes (up to 8 goroutines, serial per node). Session ownership is enforced via Controller-signed `SessionGrantV1` monotonic `session_epoch` rather than per-command owner fences. `Service.MarkSent` records transmission only. |
 | Transport | [`transportd`](../rust/crates/transportd/src/lib.rs) `send_command` | Unprivileged process that forwards the envelope over the authorized Iroh session. |
@@ -154,32 +154,54 @@ The [scheduler](../control-plane/internal/platform/app/scheduler.go) continues w
 
 Database ownership is split between two entry points. A separate one-shot `--migrate-only` run uses the owner connection to apply pending Goose migrations, check audit event authentication, and only then grant access to the unprivileged runtime role. The long-running process holds only runtime credentials. Normal startup validates the deployment and audit authenticity, and `/readyz` reads the core tables. Startup also checks the applied Goose version. The rules are in [Database](reference/stable-contracts.md#database).
 
-### Local transport simulation
+### Local development
 
-The development stack in `deploy/compose` can exercise transport-event ingestion and operation updates without Iroh, ocserv, or privileged execution. Default Compose startup skips the transport stub and its socket setup. Enable the `simulation` profile to start both services, and set `OCSERV_LOCAL_SIMULATOR=true` to enable the Controller's simulator:
-
-```bash
-OCSERV_LOCAL_SIMULATOR=true docker compose -f deploy/compose/compose.yaml --profile simulation up --build -d
-```
-
-Use the same `--profile simulation` option with `down` to remove the profiled services.
-
-On a local development machine using the default Controller port, set `DEV_AUTH_TOKEN` to the development bearer token configured in Compose and queue a probe:
+The loopback-only Compose stack uses the same local administrator, session
+cookie and exact `Origin` checks as production. For a new development database:
 
 ```bash
-curl -i http://127.0.0.1:8080/api/v1/development/simulations \
-  -H "Authorization: Bearer ${DEV_AUTH_TOKEN}" \
-  -H 'Content-Type: application/json' \
-  --data '{"heartbeat_count":3,"duplicate_event":true,"disconnect_after":true}'
+# Keep the same key for this development database across restarts.
+export OCSERV_SESSION_KEY="$(openssl rand -hex 32)"
+compose=(docker compose -f deploy/compose/compose.yaml)
+"${compose[@]}" up --build -d web
+"${compose[@]}" run --rm --no-deps migrate --provision-management-workspace
 ```
 
-Use the response's `Location` with the same bearer token to read the operation. The simulator uses a dedicated workspace and queue and emits connection, heartbeat, and simulation outcome events. It does not simulate Agent telemetry, command execution, trust updates, or privd receipts.
+Record the `workspace_id` from the provisioning log. Prepare an absolute path
+`ADMIN_PASSWORD_FILE` with a development-only password, readable by container
+UID 65534 and with mode `0400` or `0600`, as in [administrator bootstrap](operations/authentication.md#bootstrap-the-first-local-admin).
+Then bootstrap the real administrator against that workspace:
 
-`GET /api/v1/development/runtime` reports Controller process, database pool, and event-stream diagnostics when the simulator is enabled. Both development endpoints require the development principal and a local Host. That principal carries no persisted identity and cannot perform identity-bound administrative mutations. Production rejects the simulator and development bearer authentication.
+```bash
+"${compose[@]}" run --rm --no-deps \
+  -e OCSERV_LOCAL_BOOTSTRAP_USERNAME=admin \
+  -e OCSERV_LOCAL_BOOTSTRAP_WORKSPACE_ID='<workspace_id>' \
+  -e OCSERV_LOCAL_BOOTSTRAP_PASSWORD_FILE=/run/secrets/local-bootstrap-password \
+  -v "${ADMIN_PASSWORD_FILE}:/run/secrets/local-bootstrap-password:ro" \
+  control-plane --bootstrap-local-admin
+```
+
+If upgrading a sandbox with a single `local-simulator` workspace, use its
+existing ID for bootstrap instead of provisioning a second workspace. If the
+database has conflicting workspaces or authority records, keep its backup and
+reconcile it with the database owner; do not remove history to make login work.
+
+Sign in at `http://localhost:4173`, the default `OCSERV_PUBLIC_ORIGIN`.
+Use `localhost` so browsers permit the Secure session cookie on local HTTP.
+If changing the browser-facing URL, set `OCSERV_PUBLIC_ORIGIN` to match it exactly.
+These Compose settings and development secrets are not for production.
+
+To exercise the regular Controller transport workers without Iroh, set a local
+placeholder `OCSERV_CONTROLLER_ENDPOINT_ID` (64 lowercase hexadecimal digits,
+not an identity for a managed Agent) and add `--profile transport-stub` to both
+`up` and `down`. The stub authenticates the Controller's Unix socket peer by UID
+and behaves as a transport with no connected Agents. It emits no events,
+accepts no commands, and cannot substitute for managed transport or recovery.
+Use real `transportd`, Agent and privd to verify node-side effects.
 
 ### Domain services and transactions
 
-Names follow the responsibility being described: domain services own behavior; PostgreSQL stores expose transaction-bound persistence. Production transport events and development simulation are separate concepts even where they share a service. Node IDs name managed nodes, while Endpoint IDs name transport identities. An Operation describes business intent; a Command is the signed execution request. A privd receipt proves an execution effect, while a Web workflow reference only locates server state.
+Names follow the responsibility being described: domain services own behavior; PostgreSQL stores expose transaction-bound persistence. Node IDs name managed nodes, while Endpoint IDs name transport identities. An Operation describes business intent; a Command is the signed execution request. A privd receipt proves an execution effect, while a Web workflow reference only locates server state.
 
 Each domain service owns its business invariants and opens its own transaction. Consumers depend on narrow method sets defined where they are used. These interfaces mark Go package boundaries and are not runtime authorization boundaries.
 
@@ -199,7 +221,7 @@ Each domain service owns its business invariants and opens its own transaction. 
 
 [`internal/api`](../control-plane/internal/api/) owns HTTP server assembly, middleware, request/response helpers, handlers, and resource authorization against narrow consumer interfaces. Internal file and package layout under `internal/api` is not a public contract and may be refactored freely while preserving the HTTP wire and authorization boundaries.
 
-- Assembly: `api.NewServer` builds the server from validated inputs. `newHTTPServer` in `platform/app` configures the shared domain services and passes all capabilities and final HTTP settings to `NewServer` in one call. Transport events do not enable development simulation; the simulator has its own explicit setting. A concrete typed nil is treated as a disabled capability, never replaced by a fallback service.
+- Assembly: `api.NewServer` builds the server from validated inputs. `newHTTPServer` in `platform/app` configures the shared domain services and passes all capabilities and final HTTP settings to `NewServer` in one call. A concrete typed nil is treated as a disabled capability, never replaced by a fallback service.
 - Middleware order is fixed: `otelhttp -> requestContext -> limitBody -> timeout -> trackRequests -> routePaths -> ServeMux -> route wrapper -> handler`. Event streams bypass the request timeout and stay tracked for shutdown.
 - Routing: method metadata comes from the ordinary `HandleFunc` registrations, and a conflicting or unsupported pattern panics at startup. [`routes_baseline_test.go`](../control-plane/internal/api/routes_baseline_test.go) verifies live route conformance, allowed methods, and authentication fail-closed behavior directly against [`openapi/openapi.yaml`](../openapi/openapi.yaml).
 
@@ -209,7 +231,7 @@ Authorization, event-stream ownership, shutdown, status codes, and error precede
 
 The Vue Web console lives in `web/src`. [`main.ts`](../web/src/main.ts) registers Pinia, the router, and i18n and mounts after `router.isReady()`, so `/login` never flashes the shell. [`shared/routes.ts`](../web/src/shared/routes.ts) defines the route table, and views other than Overview load lazily. A failed lazy chunk keeps the current view and unsaved input on screen and asks for a manual reload. [`App.vue`](../web/src/App.vue) coordinates initial workspace discovery, periodic readiness refreshes, and the one-time post-login redirect.
 
-In development, `npm run dev` proxies `/api` to `VITE_API_TARGET` and adds `VITE_DEV_AUTH_TOKEN` as a bearer header when set. [`vite.config.ts`](../web/vite.config.ts) aborts `vite build` if that variable is present. In production, Gateway serves the static bundle with `Cache-Control: no-cache` on HTML, and its [Caddyfile](../deploy/production/Caddyfile) proxies `/api/*`. The supported browser floor (Chrome 111, Safari 16.4, Firefox 128, and matching Chromium browsers) is the `build.target` in `vite.config.ts`.
+In development, `npm run dev` proxies `/api` to `VITE_API_TARGET`. In production, Gateway serves the static bundle with `Cache-Control: no-cache` on HTML, and its [Caddyfile](../deploy/production/Caddyfile) proxies `/api/*`. The supported browser floor (Chrome 111, Safari 16.4, Firefox 128, and matching Chromium browsers) is the `build.target` in `vite.config.ts`.
 
 API ownership:
 
@@ -263,7 +285,7 @@ On each VPN node, ocserv connection and disconnection hooks and an optional Linu
 - `--trust-socket` and one to eight `--controller-verification-key-file` paths are always required. Only a Controller-signed `SessionGrantV1` enables management, and `transportd` cannot mint one.
 - `SendCommand` returns once the frame is written to the Agent stream. Pre-send rejections (`FailedPrecondition` when the node is not connected or its grant/revision is invalid, `PermissionDenied`, `ResourceExhausted`, `InvalidArgument`) fail the dispatch attempt cleanly before sending. Ambiguous transport or stream failures (such as `Unavailable`, `DeadlineExceeded`, or `Canceled`) leave the `sending` lease intact so `Reap` moves the command to `unknown` and triggers `RECONCILE_ONLY`. The outcome arrives later as a `command_result` event; a stream that closes early, times out, or yields a malformed frame before a terminal event also produces an `unknown` result for the Controller to reconcile, never a clean failure and never a blind resend.
 - `transportd` verifies `SessionGrantV1` (including monotonic `session_epoch`) against its pinned Controller verification keys on every Agent session. A revoked `EndpointID` keeps its tombstone and node binding permanently.
-- The product launchers accept one dedicated Relay URL. `ocservia-transportd-stub` is only for the opt-in development simulator; it cannot replace a managed transport.
+- The product launchers accept one dedicated Relay URL.
 
 Wire rules are in [Enrollment and transport](reference/stable-contracts.md#enrollment-and-transport) and [Commands and recovery](reference/stable-contracts.md#commands-and-recovery).
 

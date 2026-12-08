@@ -3,7 +3,7 @@ use std::time::SystemTime;
 use iroh::endpoint::Connection;
 use ocservia_contracts::generated::ocserv::platform::agent::v1::{
     AgentEvent, AgentEventType, CommandDeliveryMode, CommandEnvelope, CommandResult,
-    CommandResultState, command_envelope,
+    CommandResultState,
 };
 use ocservia_contracts::generated::ocserv::platform::transport::v1::{
     TransportEvent, TransportEventType,
@@ -189,15 +189,7 @@ pub(crate) fn privileged_result_proof_error(
             | CommandResultState::Failed
             | CommandResultState::Rejected)
     );
-    let privileged = !matches!(
-        command.payload,
-        Some(
-            command_envelope::Payload::SimulationProbe(_)
-                | command_envelope::Payload::SyntheticNoop(_)
-                | command_envelope::Payload::SyntheticEcho(_)
-        ) | None
-    );
-    if !terminal || !privileged {
+    if !terminal || command.privileged_command_kind().is_none() {
         return None;
     }
     let Some(proof) = result.privileged_result_proof.as_ref() else {

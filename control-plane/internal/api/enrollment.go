@@ -44,7 +44,7 @@ func (s *Server) createNodeBootstrapToken(w http.ResponseWriter, r *http.Request
 		writeProblem(w, r, http.StatusBadRequest, "https://ocservia.dev/problems/invalid-request", "Invalid request", "workspace_id must be UUIDv7")
 		return
 	}
-	if principal(r).Issuer != "development" && workspaceID != workspace(r) {
+	if workspaceID != workspace(r) {
 		writeProblem(w, r, http.StatusForbidden, "https://ocservia.dev/problems/forbidden", "Access denied", "workspace_id is outside the authorized scope")
 		return
 	}

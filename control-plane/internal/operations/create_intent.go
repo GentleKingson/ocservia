@@ -209,7 +209,7 @@ func (s *Service) lockRolloutObservation(ctx context.Context, intentStore postgr
 }
 
 func appendIntentAudit(ctx context.Context, tx *postgres.Tx, request CreateRequest, workspaceID, operationID, commandID, auditID uuid.UUID, fromVersion string, now time.Time) error {
-	actorID, action, reason := normalizedAuditIntent(request)
+	actorID, action, reason := request.ActorID, request.Action, request.Reason
 	var auditSummary json.RawMessage
 	switch payload := request.Payload.(type) {
 	case ConfigPlanPayload:

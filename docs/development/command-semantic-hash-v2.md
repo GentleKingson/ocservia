@@ -40,8 +40,8 @@ arrays). Sealed secrets (`sealed_password`) encode as a nested map with keys
 | `101` | `UserCreate` | `username`, `desired_revision`, `sealed_password` |
 | `102` | `UserDisable` | `username`, `desired_revision` |
 | `105` | `ServiceReload` | `{}` (empty map) |
-| `107` | `SyntheticNoop` | `{}` (empty map) |
-| `108` | `SyntheticEcho` | `message` |
+| `107` | `SyntheticNoop` (retired) | `{}` (empty map) |
+| `108` | `SyntheticEcho` (retired) | `message` |
 | `112` | `SessionTerminate` | `session_id`, `boot_id` |
 | `113` | `IpBanRemove` | `ip` (canonical IP string) |
 | `114` | `UserPasswordRotate` | `username`, `desired_revision`, `sealed_password` |

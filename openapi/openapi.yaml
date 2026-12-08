@@ -10,7 +10,6 @@ servers:
   - url: /api/v1
 security:
   - sessionCookie: []
-  - bearerAuth: []
 tags:
   - name: platform
     description: Process health and build metadata.
@@ -18,8 +17,6 @@ tags:
     description: Asynchronous control-plane operation state.
   - name: events
     description: Durable platform event rebuild and live stream.
-  - name: development
-    description: Side-effect-free local development facilities.
   - name: enrollment
     description: One-time node enrollment credentials.
   - name: nodes
@@ -238,7 +235,7 @@ paths:
           required: false
           schema:
             $ref: "#/components/schemas/UuidV7"
-          description: Legacy management workspace assertion; required for the development principal.
+          description: Optional management workspace assertion; cannot select a different workspace.
         - name: Last-Event-ID
           in: header
           required: false
@@ -260,63 +257,6 @@ paths:
         "400":
           $ref: "#/components/responses/Problem"
         "401":
-          $ref: "#/components/responses/Problem"
-        default:
-          $ref: "#/components/responses/Problem"
-  /development/simulations:
-    post:
-      operationId: createLocalSimulation
-      summary: Start a side-effect-free local agent simulation
-      description: Available only when the local simulator is explicitly enabled outside production; requires the development principal and a loopback Host header.
-      tags: [development]
-      security: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/SimulationScenario"
-      responses:
-        "202":
-          description: The simulation was durably queued.
-          headers:
-            Location:
-              schema:
-                type: string
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Operation"
-        "400":
-          $ref: "#/components/responses/Problem"
-        "401":
-          $ref: "#/components/responses/Problem"
-        "403":
-          $ref: "#/components/responses/Problem"
-        "404":
-          $ref: "#/components/responses/Problem"
-        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
-        default:
-          $ref: "#/components/responses/Problem"
-  /development/runtime:
-    get:
-      operationId: getDevelopmentRuntime
-      summary: Read bounded runtime counters for local resilience tests
-      description: Available only when the local simulator is explicitly enabled outside production; requires the development principal and a loopback Host header.
-      tags: [development]
-      security: []
-      responses:
-        "200":
-          description: Current process and database pool counters.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/DevelopmentRuntime"
-        "401":
-          $ref: "#/components/responses/Problem"
-        "403":
-          $ref: "#/components/responses/Problem"
-        "404":
           $ref: "#/components/responses/Problem"
         default:
           $ref: "#/components/responses/Problem"
@@ -1374,56 +1314,6 @@ paths:
         "409": { $ref: "#/components/responses/Problem" }
         "415": { $ref: "#/components/responses/UnsupportedMediaType" }
         default: { $ref: "#/components/responses/Problem" }
-  /nodes/{node_id}/synthetic-commands:
-    post:
-      operationId: createSyntheticCommand
-      summary: Queue a side-effect-free typed synthetic command
-      tags: [operations]
-      parameters:
-        - $ref: "#/components/parameters/NodeId"
-        - $ref: "#/components/parameters/IdempotencyKey"
-        - name: If-Match
-          in: header
-          required: false
-          schema:
-            type: string
-            pattern: '^"revision-[1-9][0-9]*"$'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/SyntheticCommandRequest"
-      responses:
-        "202":
-          description: The operation intent, command, outbox event, and audit intent were committed atomically.
-          headers:
-            Location:
-              required: true
-              schema:
-                type: string
-            ETag:
-              required: true
-              schema:
-                type: string
-            Idempotency-Replayed:
-              required: false
-              schema:
-                type: string
-                enum: ["true"]
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Operation"
-        "400":
-          $ref: "#/components/responses/Problem"
-        "404":
-          $ref: "#/components/responses/Problem"
-        "409":
-          $ref: "#/components/responses/Problem"
-        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
-        default:
-          $ref: "#/components/responses/Problem"
   /auth/login:
     post:
       operationId: loginLocal
@@ -1574,10 +1464,6 @@ components:
       in: cookie
       name: __Host-ocservia_session
       description: Secure, HttpOnly, SameSite server-side session established by local administrator authentication.
-    bearerAuth:
-      type: http
-      scheme: bearer
-      description: Development bearer authentication.
   parameters:
     Cursor:
       name: cursor
@@ -1825,31 +1711,6 @@ components:
         expires_at:
           type: string
           format: date-time
-    SyntheticCommandRequest:
-      type: object
-      additionalProperties: false
-      required: [kind]
-      properties:
-        kind:
-          type: string
-          enum: [noop, echo]
-        message:
-          type: string
-          maxLength: 4096
-        expected_version:
-          type: integer
-          format: int64
-          minimum: 1
-        ttl_seconds:
-          type: integer
-          format: int64
-          minimum: 1
-          maximum: 86400
-          default: 60
-        supersede_pending:
-          type: boolean
-          default: false
-      description: expected_version is required unless If-Match supplies the same revision.
     ControlledOperationRequest:
       type: object
       additionalProperties: false
@@ -2331,84 +2192,6 @@ components:
           format: int64
           minimum: 0
           description: Operations in the unknown recovery state.
-    SimulationScenario:
-      type: object
-      additionalProperties: false
-      properties:
-        heartbeat_count:
-          type: integer
-          format: int32
-          minimum: 1
-          maximum: 32
-          default: 3
-        delay_millis:
-          type: integer
-          format: int32
-          minimum: 0
-          maximum: 30000
-          default: 100
-        duplicate_event:
-          type: boolean
-          default: false
-        return_error:
-          type: boolean
-          default: false
-        disconnect_after:
-          type: boolean
-          default: false
-    DevelopmentRuntime:
-      type: object
-      additionalProperties: false
-      required: [goroutines, db_acquired, db_idle, db_total, sse_active_streams, sse_rejected_streams, sse_watchers, sse_unhealthy_watchers, sse_sql_queries, sse_slow_consumer_disconnects, sse_database_backoff_seconds, privd_receipt_verifications, privd_attestation_key_states]
-      properties:
-        goroutines:
-          type: integer
-          format: int32
-          minimum: 1
-        db_acquired:
-          type: integer
-          format: int32
-          minimum: 0
-        db_idle:
-          type: integer
-          format: int32
-          minimum: 0
-        db_total:
-          type: integer
-          format: int32
-          minimum: 0
-        sse_active_streams: { type: integer, format: int32, minimum: 0 }
-        sse_rejected_streams: { type: integer, format: int64, minimum: 0 }
-        sse_watchers: { type: integer, format: int32, minimum: 0 }
-        sse_unhealthy_watchers: { type: integer, format: int32, minimum: 0 }
-        sse_sql_queries: { type: integer, format: int64, minimum: 0 }
-        sse_slow_consumer_disconnects: { type: integer, format: int64, minimum: 0 }
-        sse_database_backoff_seconds: { type: number, format: double, minimum: 0 }
-        privd_receipt_verifications:
-          type: array
-          maxItems: 11
-          items: { $ref: "#/components/schemas/PrivdReceiptVerificationMetric" }
-        privd_attestation_key_states:
-          type: array
-          maxItems: 3
-          items: { $ref: "#/components/schemas/PrivdAttestationKeyStateMetric" }
-        privd_attestation_key_states_available:
-          type: boolean
-    PrivdReceiptVerificationMetric:
-      type: object
-      additionalProperties: false
-      required: [outcome, reason, total]
-      properties:
-        outcome: { type: string, enum: [not_required, verified, missing, invalid, unknown_key, revoked_key] }
-        reason: { type: string, enum: [not_required, verified, receipt_missing, receipt_malformed, receipt_version_unsupported, receipt_claim_mismatch, receipt_key_lookup_failed, receipt_key_outside_validity, receipt_signature_invalid, receipt_key_unknown, receipt_key_revoked] }
-        total: { type: integer, format: int64, minimum: 0 }
-    PrivdAttestationKeyStateMetric:
-      type: object
-      additionalProperties: false
-      required: [state, total]
-      properties:
-        state: { type: string, enum: [pending, active, revoked] }
-        total: { type: integer, format: int64, minimum: 0 }
     NodeInstallationTokenRequest:
       type: object
       additionalProperties: false

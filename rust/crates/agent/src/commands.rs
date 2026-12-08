@@ -93,7 +93,14 @@ async fn process_command(
         now_unix_seconds,
         cancelled: false,
     };
-    let external = envelope.privileged_command_kind().is_some();
+    if envelope.privileged_command_kind().is_none() {
+        let code = if envelope.payload.is_some() {
+            "payload_retired"
+        } else {
+            "capability_rejected"
+        };
+        return Ok(rejected_result(envelope, code, now_unix_seconds));
+    }
     tracing::info!(
         event_type = "command_delivery_authorized",
         message_id = %hex::encode(&envelope.message_id),
@@ -104,11 +111,8 @@ async fn process_command(
         semantic_payload_hash_version = envelope.semantic_payload_hash_version,
         "command delivery passed session authorization"
     );
-    let execution = if external {
-        execute_external_command(session, authority, envelope, &context, now_unix_seconds).await
-    } else {
-        session.command_executor.deliver(envelope, &context)
-    };
+    let execution =
+        execute_external_command(session, authority, envelope, &context, now_unix_seconds).await;
     let result = delivery_result(execution, envelope, now_unix_seconds);
     tracing::info!(
         event_type = "command_delivery_result",

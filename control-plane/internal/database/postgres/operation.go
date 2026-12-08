@@ -43,17 +43,7 @@ func (s OperationStore) HasIPBan(ctx context.Context, node uuid.UUID, ip string)
 	return
 }
 
-func (s OperationStore) QueueMetrics(ctx context.Context, workspaceID uuid.UUID, all bool) (v operationstore.QueueMetrics, err error) {
-	if all {
-		err = s.QueryRow(ctx, `SELECT count(*),COALESCE(extract(epoch FROM now()-min(o.created_at)),0),
-			(SELECT count(*) FROM commands WHERE state='queued'),
-			(SELECT count(*) FROM commands WHERE state='unknown'),
-			(SELECT count(*) FROM config_apply_operations WHERE state='rolled_back'),
-			(SELECT count(*) FROM config_apply_operations WHERE state='failed_critical')
-			FROM outbox_events o WHERE o.published_at IS NULL`).
-			Scan(&v.Unpublished, &v.OldestAge, &v.Queued, &v.Unknown, &v.ConfigRollbacks, &v.ConfigFailedCritical)
-		return
-	}
+func (s OperationStore) QueueMetrics(ctx context.Context, workspaceID uuid.UUID) (v operationstore.QueueMetrics, err error) {
 	err = s.QueryRow(ctx, `SELECT count(*),COALESCE(extract(epoch FROM now()-min(o.created_at)),0),
 		(SELECT count(*) FROM commands WHERE state='queued' AND workspace_id=$1),
 		(SELECT count(*) FROM commands WHERE state='unknown' AND workspace_id=$1),
@@ -128,15 +118,11 @@ func (s OperationStore) OperationState(ctx context.Context, id uuid.UUID) (state
 }
 
 func (s OperationStore) ListInWorkspace(ctx context.Context, workspace, after uuid.UUID, limit int, active bool) ([]operationstore.Operation, error) {
-	query := `SELECT ` + operationColumns + operationJoins + ` WHERE true`
-	args := []any{limit}
-	if workspace != uuid.Nil {
-		args = append(args, workspace)
-		query += ` AND o.workspace_id=$2`
-	}
+	query := `SELECT ` + operationColumns + operationJoins + ` WHERE o.workspace_id=$2`
+	args := []any{limit, workspace}
 	if after != uuid.Nil {
 		args = append(args, after)
-		query += fmt.Sprintf(` AND o.id<$%d`, len(args))
+		query += ` AND o.id<$3`
 	}
 	if active {
 		query += ` AND o.` + activeOperation
@@ -148,10 +134,6 @@ func (s OperationStore) ListInWorkspace(ctx context.Context, workspace, after uu
 }
 
 func (s OperationStore) SummaryInWorkspace(ctx context.Context, workspace uuid.UUID) (v operationstore.Summary, err error) {
-	if workspace == uuid.Nil {
-		err = s.QueryRow(ctx, `SELECT count(*) FILTER (WHERE `+activeOperation+`),count(*) FILTER (WHERE state='unknown') FROM operations`).Scan(&v.Active, &v.Unknown)
-		return
-	}
 	err = s.QueryRow(ctx, `SELECT count(*) FILTER (WHERE `+activeOperation+`),count(*) FILTER (WHERE state='unknown') FROM operations WHERE workspace_id=$1`, workspace).Scan(&v.Active, &v.Unknown)
 	return
 }

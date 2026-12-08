@@ -10,7 +10,7 @@ Each candidate build is validated against its exact artifacts on the supported a
 
 | Surface | Candidate stable contract and authority | Not a public extension interface |
 | --- | --- | --- |
-| HTTP | [`openapi.yaml`](../../openapi/openapi.yaml): `/api/v1` resources, request and response schemas, strict JSON decoding, authentication, authorization, idempotency, revisions, Problem responses, pagination, and SSE cursor behavior. [HTTP contracts](#http-contracts) govern error and method precedence, and health/version aliases keep their documented behavior. | Go handler, helper, and package layout, Web store internals, Vue component APIs, and generated client internals. `/api/v1/development/*` simulator and runtime routes are restricted to development environments. |
+| HTTP | [`openapi.yaml`](../../openapi/openapi.yaml): `/api/v1` resources, request and response schemas, strict JSON decoding, authentication, authorization, idempotency, revisions, Problem responses, pagination, and SSE cursor behavior. [HTTP contracts](#http-contracts) govern error and method precedence, and health/version aliases keep their documented behavior. | Go handler, helper, and package layout, Web store internals, Vue component APIs, and generated client internals. |
 | CLI and configuration | `--migrate-only`, `--telemetry-retention-only`, `--telemetry-retention-interval`, `--provision-management-workspace`, `--bootstrap-local-admin`, `--reset-local-admin`, `OCSERV_*`, and mutually exclusive `_FILE` variables (the database URL, certificate-signer token, session key, audit checkpoint key, and audit event key all follow the `_FILE` convention); managed-node `agent.env`, `privd.env`, `relays.env`, and one-shot enrollment or attestation subcommands. [Production deployment](../operations/production-deployment.md) and [Agent lifecycle](../operations/agent-lifecycle.md) define variable names, defaults, secret file permissions, and failure modes. | Undocumented flags, debug or probe switches, test-only environment variables, log phrasing, and direct SQLite table access. |
 | Installation and upgrade | The Controller installer prepares a protected deployment and the lifecycle wrapper applies the pinned Compose project. Managed nodes install native DEB or RPM packages. The upgrader verifies the native artifact against the signed command and retains the installed package for rollback. | Temporary staging paths and package build internals. |
 | Package names | DEB packages `ocservia-agent_X.Y.Z-1_{amd64,arm64}.deb`; RPM packages `ocservia-agent-X.Y.Z-1.{x86_64,aarch64}.rpm`; `controller-release-{amd64,arm64}.json` and the `amd64` alias `controller-release.json`. | Workspace crate versions such as `0.1.0`, temporary build directory names, or treating container image config IDs as registry manifest digests. |
@@ -39,19 +39,7 @@ All Controller-issued commands follow the same delivery pipeline. Either
 upgrade services) or the user and group
 service signs and queues a typed command. The outbox worker dispatches it
 through `transportd`, and the Agent journal and privd record the resulting
-effect. With real `transportd` and a connected Agent, the synthetic command
-endpoint exercises signed delivery and the Agent journal without calling privd
-or mutating host state. The development transport stub does not execute these
-commands or acknowledge their delivery.
-
-Callers queue a typed `noop` or `echo` command via
-`POST /api/v1/nodes/{node_id}/synthetic-commands`. Each request requires an
-`Idempotency-Key` header along with either `If-Match: "revision-N"` or the
-matching `expected_version` body field. When accepted, the endpoint returns
-`202 Accepted`, the operation resource, and its `Location` header. Re-submitting
-the same `Idempotency-Key` with identical parameters returns the existing
-operation. Reusing that key with different input produces an RFC 9457 conflict
-response.
+effect.
 
 Backend-owned stores commit the operation intent, typed Protobuf command,
 outbox event, and audit intent together in a single database transaction.
@@ -109,8 +97,7 @@ before an Agent result arrives.
 Clients can inspect operation progress over REST or subscribe to the resumable
 `/api/v1/operations/{operation_id}/events` SSE stream.
 `/api/v1/operations/queue-metrics` reports unpublished event count, oldest age,
-queue depth, and `unknown` count for the authorized workspace (only the
-development principal sees Controller-wide totals). Dispatch and recovery rely
+queue depth, and `unknown` count for the authorized workspace. Dispatch and recovery rely
 only on the worker polling the PostgreSQL outbox every 200 ms and reaping
 expired leases once per second.
 
@@ -120,8 +107,8 @@ v2, or `0` for unspecified on legacy non-reconcilable metadata, independent of
 database migration numbers; version `1` has been removed and is rejected). Every ingested `command_result`
 event must decode cleanly and satisfy all state, identity, hash-version,
 digest, size, and timestamp checks, or the entire ingestion transaction rolls
-back. Development simulation runs use a separate `simulation_result` event
-type, and Agent-reported timestamps are stored only as historical metadata
+back. Historical `simulation_result` events remain readable; new ingress of
+that event type is rejected. Agent-reported timestamps are stored only as historical metadata
 without overwriting Controller-observed authority timestamps.
 
 ### Agent journal
@@ -136,9 +123,7 @@ result. Reusing either identifier for a different command, or resending the
 same command under a different hash version, is rejected before execution.
 
 Every incoming command is validated and durably persisted as accepted before
-its typed effect runs. For synthetic commands, the effect, execution counter,
-and terminal result commit in a single SQLite transaction. For external ocserv
-mutations, the journal transitions the record to `running` before calling privd
+its typed effect runs. The journal transitions the record to `running` before calling privd
 and commits the bounded terminal result before acknowledging completion; if
 persisting that terminal record fails, the Agent reports `unknown` instead of
 fabricating a status.
@@ -886,10 +871,6 @@ servicing the Relay, preserve its URL and TLS material, and after bringing it
 back online verify that Agents establish fresh connections and reconcile pending
 command results.
 
-In local development, `ocservia-transportd-stub` supplies bounded simulation
-probes, not a managed transport, and must never be used for production recovery.
-The stub authenticates the Controller peer with `--control-plane-uid`; it has
-no trust socket and does not take the production-only `--control-plane-gid` flag.
 During incident recovery, preserve bootstrap tokens, endpoint bindings, node
 capabilities, and the Controller identity key (see
 [database recovery](../operations/incident-recovery.md#database-recovery)).
@@ -1125,7 +1106,7 @@ anchored. Explicit audit verification still scans the full chain.
 
 Production API access uses local single-administrator authentication. Every production configuration requires a 32-byte session encryption key, a 32-byte audit checkpoint key, and an independent 32-byte audit event authentication key paired with a stable key ID. Browsers receive only Secure, HttpOnly, SameSite session cookies, and credentials are never written to browser storage.
 
-See [production authentication](../operations/authentication.md#configuration-and-secrets) for deployment examples, secret mounts, the authentication and audit environment variables, first-admin bootstrap, and login workflows. Symmetric keys are encoded as 64 lowercase hexadecimal characters. The audit event key file must be a process-owned, single-link regular file with mode `0400` or `0600` beneath root-owned or process-owned non-writable parent directories. Production startup aborts if any required session or audit key is missing. Raw audit event key environment values are rejected in production and permitted only inside the repository's development and test fixtures. Development authentication is described under [Development authentication](#development-authentication).
+See [production authentication](../operations/authentication.md#configuration-and-secrets) for deployment examples, secret mounts, the authentication and audit environment variables, first-admin bootstrap, and login workflows. Symmetric keys are encoded as 64 lowercase hexadecimal characters. The audit event key file must be a process-owned, single-link regular file with mode `0400` or `0600` beneath root-owned or process-owned non-writable parent directories. Production startup aborts if any required session or audit key is missing. Raw audit event key environment values are rejected in production and permitted only inside the repository's development and test fixtures. The same login flow is used in [local development](../architecture.md#local-development).
 
 The binding in `local_auth_bootstrap` authorizes one administrator within the management workspace. [Route-level authorization](#authorization-and-error-mapping) and transaction-time validation of the active identity, session, and bound workspace are separate boundaries. Configuration revisions, exact command hashes, idempotency, node ownership fences, and root-signed receipts still protect execution.
 
@@ -1281,14 +1262,6 @@ Individual subscribers never run their own database polling tickers. Instead, a 
 
 Runtime metrics track active and unhealthy watcher counts, query volume, and backoff duration across the bounded series `sse_active_streams`, `sse_rejected_streams`, `sse_watchers`, `sse_unhealthy_watchers`, `sse_sql_queries`, `sse_slow_consumer_disconnects`, and `sse_database_backoff_seconds`. High-cardinality identifiers such as identity, session, workspace, and operation IDs are never used as metric keys or labels. Readiness fails while any active watcher is recovering from a durable event-table query error and returns to healthy once cursor catch-up succeeds.
 
-### Development authentication
-
-Development authentication is for local development only and is off by default. Setting `OCSERV_DEV_AUTH` authenticates every request as the development principal and is accepted only when `environment=development` and the HTTP listener is bound to loopback. Non-loopback development stacks must configure an explicit bearer credential in `OCSERV_DEV_AUTH_TOKEN` (at least 32 characters, sent in `Authorization: Bearer`, accepted only when `environment=development`) and pass the same value to the browser development server as `VITE_DEV_AUTH_TOKEN`. Production rejects both modes. `OCSERV_ENVIRONMENT` defaults to `development` only while the HTTP listener is loopback. The Controller refuses to start on a non-loopback listener unless the variable is set explicitly, so a reachable Controller never runs as development by omission.
-
-The development principal has no persisted identity or session, so normal workspace/resource route checks are bypassed for it. `/api/v1/auth/session` reports the development principal and requires exactly one workspace; `/api/v1/events/stream` still requires a valid UUIDv7 `workspace_id`. `/api/v1/auth/change-password` rejects the development principal outright. It cannot execute identity-bound administrative mutations, which require a persisted active identity and session; test those flows with local administrator authentication. The simulation and development runtime routes also require the development principal and a loopback, `localhost`, or `web` Host header, so a rebound browser origin cannot reach them.
-
-The Vite dev console passes its discovered workspace ID on the event-stream URL in both loopback and bearer development modes. It never puts a bearer token in the URL. The production bundle leaves event-stream workspace resolution to the Controller.
-
 ## Database
 
 The Controller is a modular Go binary backed by a single PostgreSQL 18.x relational database (deployment: `bundled` or `external`). `OCSERV_DATABASE_BACKEND` has been removed, non-PostgreSQL DSNs fail startup immediately without fallback, and unverified cross-engine automatic migration is unsupported. For production database admission and deployment-profile protection rules, consult [Database support](../operations/production-deployment.md#database-support).
@@ -1427,11 +1400,22 @@ which still independently checks the grant and root-owned ledger. The Rust
 contracts crate owns the privileged-command classification used both to route
 Agent execution and to bind privd receipts; classification grants no authority.
 
-Internal source renames do not rewrite external representations: `local_slice_jobs`,
-`local-simulator`, historical `i14-` idempotency keys, signed canonical inputs,
-journals and executed SQL receipts retain their bytes. Browser workflow
-references retain the `ocservia.node-workflow.` storage prefix, kind and ID
-fields; they locate server state and are never execution receipts or authority.
+Published `SimulationProbe`, `SyntheticNoop` and `SyntheticEcho` payload tags
+and canonical signing inputs are retained for compatibility and historical
+evidence, but delivery is rejected before execution. The simulator HTTP routes,
+worker, and the synthetic command creation endpoint are retired. PostgreSQL
+migration 0008 preserves operation and command IDs, terminal outcomes, audit
+and transport events, and `local_slice_jobs` as historical evidence. It expires
+proven-undispatched work and rejects ambiguous synthetic command history;
+unfinished simulator runs that may have been dispatched remain `unknown`
+and are never queued again. Agent startup removes the synthetic effect tables
+only if all effect records duplicate matching terminal journal evidence and the
+counters agree; a mismatch stops startup without deleting either table.
+
+Historical `i14-` idempotency keys and executed SQL migration receipts retain
+their bytes. Browser workflow references retain the `ocservia.node-workflow.`
+storage prefix, kind and ID fields; they locate server state and are never
+execution receipts or authority.
 
 Buf lints with `STANDARD` (one documented exception in [`proto/buf.yaml`](../../proto/buf.yaml)) and checks compatibility with the `FILE` policy on external [`proto/ocserv/platform/agent/v1`](../../proto/ocserv/platform/agent/v1). Private single-release IPC [`proto/ocserv/platform/transport/v1`](../../proto/ocserv/platform/transport/v1) is excluded from cross-version `buf breaking` checks so Controller and `transportd` can evolve their paired local RPC cleanly within a release. In `agent/v1`, removed published field numbers and names must be reserved, field numbers must never be reused, and every enum starts with an `UNSPECIFIED` zero value.
 

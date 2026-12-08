@@ -22,9 +22,9 @@ import (
 
 const baselineID = "019fc0a4-6d92-765c-a8a1-4af556614cc3"
 
-func baselineServer(t *testing.T, dev bool) *Server {
+func baselineServer(t *testing.T) *Server {
 	t.Helper()
-	s, err := NewServer(HTTPConfig{Address: "127.0.0.1:0", BodyLimit: 1024, RequestTimeout: time.Second, DevAuth: dev, DevAuthToken: "", EventStreams: eventstream.DefaultConfig()}, nil, BuildInfo{Version: "baseline", Commit: "fixture"}, slog.New(slog.NewTextHandler(io.Discard, nil)), Modules{}, Authorization{})
+	s, err := NewServer(HTTPConfig{Address: "127.0.0.1:0", BodyLimit: 1024, RequestTimeout: time.Second, EventStreams: eventstream.DefaultConfig()}, nil, BuildInfo{Version: "baseline", Commit: "fixture"}, slog.New(slog.NewTextHandler(io.Discard, nil)), Modules{}, Authorization{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,10 +151,10 @@ func openAPIExpectedRoutes(t *testing.T) map[string][]string {
 // without pinning internal Go handler names, AST layouts, or historical counts.
 func TestOpenAPIRouteConformance(t *testing.T) {
 	expectedMethods := openAPIExpectedRoutes(t)
-	s := baselineServer(t, false)
+	s := baselineServer(t)
 
 	// Endpoints intentionally exempt from requireOperationAuth (public health
-	// probes, self-authenticated login/installation, dev simulator).
+	// probes, self-authenticated login/installation).
 	unauthenticatedBehavior := map[string]string{
 		"/livez":                             "live",
 		"/readyz":                            "ready",
@@ -163,8 +163,6 @@ func TestOpenAPIRouteConformance(t *testing.T) {
 		"/api/v1/readyz":                     "ready",
 		"/api/v1/version":                    "version",
 		"/api/v1/auth/login":                 "Local authentication is not configured",
-		"/api/v1/development/simulations":    "the requested resource does not exist",
-		"/api/v1/development/runtime":        "the requested resource does not exist",
 		"/api/v1/node-bootstrap/config":      "node installation is not enabled",
 		"/api/v1/node-bootstrap/attestation": "node installation is not enabled",
 		"/api/v1/node-bootstrap/register":    "node installation is not enabled",
@@ -227,36 +225,9 @@ func TestOpenAPIRouteConformance(t *testing.T) {
 }
 
 func TestMissingCertificatesCapabilityReturnsServiceUnavailable(t *testing.T) {
-	s := baselineServer(t, true)
-	cases := []struct {
-		method string
-		path   string
-		body   string
-	}{
-		{http.MethodPost, "/api/v1/nodes/" + baselineID + "/certificates", `{"common_name":"alice"}`},
-		{http.MethodGet, "/api/v1/nodes/" + baselineID + "/certificates", ""},
-		{http.MethodGet, "/api/v1/certificates/" + baselineID, ""},
-		{http.MethodPost, "/api/v1/certificates/" + baselineID + ":issue", `{}`},
-		{http.MethodPost, "/api/v1/certificates/" + baselineID + ":revoke", `{}`},
-		{http.MethodPost, "/api/v1/certificates/" + baselineID + ":p12", `{}`},
-		{http.MethodGet, "/api/v1/artifacts/" + baselineID, ""},
-		{http.MethodPost, "/api/v1/secret-provider-refs", `{}`},
-		{http.MethodGet, "/api/v1/secret-provider-refs/" + baselineID, ""},
-		{http.MethodPost, "/api/v1/secret-provider-refs/" + baselineID + ":rotate", `{}`},
-	}
-	for _, tc := range cases {
-		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
-			var body io.Reader
-			if tc.body != "" {
-				body = strings.NewReader(tc.body)
-			}
-			req := baselineRequest(tc.method, tc.path, body)
-			if body != nil {
-				req.Header.Set("Content-Type", "application/json")
-			}
-			w := httptest.NewRecorder()
-			s.http.Handler.ServeHTTP(w, req)
-			assertBaselineProblem(t, w, tc.path, http.StatusServiceUnavailable, "service-unavailable", "Service unavailable", "certificate service is unavailable")
-		})
-	}
+	s := baselineServer(t)
+	path := "/api/v1/nodes/" + baselineID + "/certificates"
+	w := httptest.NewRecorder()
+	s.requestContext(http.HandlerFunc(s.createCertificate)).ServeHTTP(w, baselineRequest(http.MethodPost, path, nil))
+	assertBaselineProblem(t, w, path, http.StatusServiceUnavailable, "service-unavailable", "Service unavailable", "certificate service is unavailable")
 }

@@ -132,14 +132,6 @@ func (s *Server) allowConfigPlanSecret(w http.ResponseWriter, r *http.Request, i
 		s.writeAuthorizationError(w, r, auth.ErrForbidden)
 		return false
 	}
-	actor := principal(r)
-	if actor.Issuer == "development" {
-		if target := workspace(r); target != uuid.Nil && workspaceID != target {
-			s.writeAuthorizationError(w, r, auth.ErrForbidden)
-			return false
-		}
-		return true
-	}
 	if workspaceID != workspace(r) {
 		s.writeAuthorizationError(w, r, auth.ErrForbidden)
 		return false
