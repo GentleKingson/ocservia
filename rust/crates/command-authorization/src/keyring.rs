@@ -11,12 +11,11 @@ use ocservia_contracts::generated::ocserv::platform::agent::v1::{
 };
 use rustix::fs::{Mode, OFlags};
 
-use crate::semantic_hash::verify_semantic_payload_hash;
 use crate::{
     ArtifactGrantClaimsV1, AuthorizationError, CommandAuthorizationV1, MAX_FUTURE_SKEW_SECONDS,
     VerifiedSessionGrant, artifact_grant_claims_v1, canonical_artifact_grant_v1,
-    canonical_session_grant_v1, canonical_v1, claims_from_envelope_v1, session_grant_claims_v1,
-    verification_key_id,
+    canonical_session_grant_v1, canonical_v1, claims_from_envelope_v1, semantic_payload_hash_v2,
+    session_grant_claims_v1, verification_key_id,
 };
 
 /// A bounded set of Controller public keys pinned by the Agent.
@@ -86,16 +85,7 @@ impl ControllerCommandKeyring {
             .find_map(|(existing, key)| (existing == key_id).then_some(key))
     }
 
-    /// Verifies key selection, canonical claims, and the strict Ed25519 signature.
-    ///
-    /// # Errors
-    ///
-    /// Rejects missing/unknown proofs, malformed claims, and invalid signatures.
-    pub fn verify(&self, envelope: &CommandEnvelope) -> Result<(), AuthorizationError> {
-        self.verify_claims(envelope).map(|_| ())
-    }
-
-    fn verify_claims(
+    pub(super) fn verify_claims(
         &self,
         envelope: &CommandEnvelope,
     ) -> Result<CommandAuthorizationV1, AuthorizationError> {
@@ -147,7 +137,11 @@ impl ControllerCommandKeyring {
         if claims.issued_at_seconds > now_unix_seconds.saturating_add(MAX_FUTURE_SKEW_SECONDS) {
             return Err(AuthorizationError::ClaimsInvalid("clock_skew"));
         }
-        verify_semantic_payload_hash(envelope)?;
+        if semantic_payload_hash_v2(envelope)? != claims.semantic_payload_sha256 {
+            return Err(AuthorizationError::ClaimsInvalid(
+                "semantic_payload_hash_mismatch",
+            ));
+        }
         Ok(VerifiedCommand { envelope, claims })
     }
 

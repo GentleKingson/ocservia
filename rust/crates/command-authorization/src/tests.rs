@@ -148,7 +148,7 @@ fn rust_verifies_go_command_session_and_artifact_vectors() {
             }),
             ..CommandEnvelope::default()
         };
-        kr.verify(&env).expect("Go sig");
+        kr.verify_claims(&env).expect("Go sig");
         if c.payload_kind == 108 {
             let mut bad = env.clone();
             bad.protocol_version = "1.1".into();

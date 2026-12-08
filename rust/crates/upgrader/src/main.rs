@@ -15,13 +15,19 @@ fn main() -> ExitCode {
         );
         return ExitCode::SUCCESS;
     }
-    if env::args().nth(1).as_deref() == Some("--resume") && env::args().len() == 2 {
-        return match UpgradeScheduler::new(
+    if let Some(mode @ ("--resume" | "--repair-indexes")) = env::args().nth(1).as_deref()
+        && env::args().len() == 2
+    {
+        let scheduler = UpgradeScheduler::new(
             PathBuf::from(DEFAULT_OPERATIONS_DIR),
             UpgradeTrigger::Systemd,
-        )
-        .resume()
-        {
+        );
+        let result = if mode == "--resume" {
+            scheduler.resume()
+        } else {
+            scheduler.repair_indexes()
+        };
+        return match result {
             Ok(()) => ExitCode::SUCCESS,
             Err(failure) => {
                 eprintln!("ocservia-upgrader: recovery failed: {failure}");

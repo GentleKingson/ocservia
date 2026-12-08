@@ -15,6 +15,24 @@ impl TempDb {
 }
 
 #[test]
+fn existing_journal_with_missing_fence_table_is_not_reinitialized() {
+    let db = TempDb::new("missing-fence");
+    let journal = db.open();
+    journal
+        .raise_owner_fence_epoch_floor(7)
+        .expect("record fence");
+    journal
+        .connection
+        .execute_batch("DROP TABLE agent_metadata")
+        .expect("simulate missing critical state");
+    drop(journal);
+    assert!(matches!(
+        Journal::open(&db.0),
+        Err(rusqlite::Error::InvalidQuery)
+    ));
+}
+
+#[test]
 fn pragmas_corrupt_readonly_and_full_db_invariants() {
     let db = TempDb::new("pragmas");
     {

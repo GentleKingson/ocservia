@@ -20,8 +20,12 @@ pub(crate) fn effect_binding(
     command: &CommandEnvelope,
     claims: &CommandAuthorizationV1,
 ) -> Option<CommandEffectBinding> {
-    if let Some(binding) = desired_effect_binding(command) {
-        return Some(binding);
+    if let Some(resource) = command.desired_resource() {
+        return Some(CommandEffectBinding {
+            effect_kind: resource.effect_kind,
+            resource_key: resource.key.to_owned(),
+            effect_revision: resource.revision,
+        });
     }
     let (effect_kind, resource_key, effect_revision) = match command.payload.as_ref()? {
         command_envelope::Payload::SessionDisconnect(payload) => (
@@ -76,47 +80,6 @@ pub(crate) fn effect_binding(
                 hex::encode(&payload.package_sha256)
             ),
             claims.expected_revision,
-        ),
-        _ => return None,
-    };
-    Some(CommandEffectBinding {
-        effect_kind,
-        resource_key,
-        effect_revision,
-    })
-}
-
-pub(crate) fn desired_effect_binding(command: &CommandEnvelope) -> Option<CommandEffectBinding> {
-    let (effect_kind, resource_key, effect_revision) = match command.payload.as_ref()? {
-        command_envelope::Payload::UserCreate(payload) => (
-            "user_create",
-            payload.username.clone(),
-            payload.desired_revision,
-        ),
-        command_envelope::Payload::UserDisable(payload) => (
-            "user_disable",
-            payload.username.clone(),
-            payload.desired_revision,
-        ),
-        command_envelope::Payload::UserEnable(payload) => (
-            "user_enable",
-            payload.username.clone(),
-            payload.desired_revision,
-        ),
-        command_envelope::Payload::UserPasswordRotate(payload) => (
-            "user_password_rotate",
-            payload.username.clone(),
-            payload.desired_revision,
-        ),
-        command_envelope::Payload::GroupApply(payload) => (
-            "group_apply",
-            payload.group_name.clone(),
-            payload.desired_revision,
-        ),
-        command_envelope::Payload::CompleteConfigApply(payload) => (
-            "config_apply",
-            "ocserv.conf".to_owned(),
-            payload.desired_revision,
         ),
         _ => return None,
     };

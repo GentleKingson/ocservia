@@ -1,7 +1,6 @@
 use ocservia_canonical_cbor::{Bytes, hash as cbor_hash};
 use ocservia_contracts::generated::ocserv::platform::agent::v1::{
-    CommandEnvelope, SealedSecretPurpose, SealedSecretV1, SemanticPayloadHashVersion,
-    command_envelope,
+    CommandEnvelope, SealedSecretPurpose, SealedSecretV1, command_envelope,
 };
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
@@ -408,35 +407,6 @@ pub fn semantic_payload_hash_v2(
         }
         _ => Err(AuthorizationError::PayloadUnsupported),
     }
-}
-
-/// Recomputes and compares the semantic payload hash selected by the envelope.
-///
-/// # Errors
-///
-/// Rejects unsupported versions, malformed typed payloads, and mismatches.
-pub fn verify_semantic_payload_hash(
-    envelope: &CommandEnvelope,
-) -> Result<[u8; 32], AuthorizationError> {
-    let version = SemanticPayloadHashVersion::try_from(envelope.semantic_payload_hash_version)
-        .unwrap_or(SemanticPayloadHashVersion::Unspecified);
-    if version != SemanticPayloadHashVersion::V2 {
-        return Err(AuthorizationError::ClaimsInvalid(
-            "semantic_hash_version_unsupported",
-        ));
-    }
-    let recomputed = semantic_payload_hash_v2(envelope)?;
-    let expected: [u8; 32] = envelope
-        .semantic_payload_sha256
-        .as_slice()
-        .try_into()
-        .map_err(|_| AuthorizationError::ClaimsInvalid("semantic_payload_hash_missing"))?;
-    if recomputed != expected {
-        return Err(AuthorizationError::ClaimsInvalid(
-            "semantic_payload_hash_mismatch",
-        ));
-    }
-    Ok(recomputed)
 }
 
 fn validate_sealed_secret(

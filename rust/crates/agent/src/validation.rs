@@ -1,44 +1,16 @@
 use ocservia_contracts::generated::ocserv::platform::agent::v1::{
-    CommandDeliveryMode, CommandEnvelope, SealedSecretPurpose, SealedSecretV1,
-    SemanticPayloadHashVersion, command_envelope,
+    CommandEnvelope, SealedSecretPurpose, SealedSecretV1, command_envelope,
 };
 use prost::Message as _;
 use uuid::Uuid;
 
-use crate::{CommandContext, CommandError, MAX_COMMAND_BYTES, MAX_FUTURE_SKEW_SECONDS};
-
-/// Returns the `(resource_type, resource_key, desired_revision)` tracked in
-/// local desired-state reconciliation for fixed resource mutations.
-#[must_use]
-pub fn desired_resource(envelope: &CommandEnvelope) -> Option<(&'static str, &str, u64)> {
-    match envelope.payload.as_ref()? {
-        command_envelope::Payload::UserCreate(value) => {
-            Some(("user", &value.username, value.desired_revision))
-        }
-        command_envelope::Payload::UserDisable(value) => {
-            Some(("user", &value.username, value.desired_revision))
-        }
-        command_envelope::Payload::UserEnable(value) => {
-            Some(("user", &value.username, value.desired_revision))
-        }
-        command_envelope::Payload::UserPasswordRotate(value) => {
-            Some(("user", &value.username, value.desired_revision))
-        }
-        command_envelope::Payload::GroupApply(value) => {
-            Some(("group", &value.group_name, value.desired_revision))
-        }
-        command_envelope::Payload::CompleteConfigApply(value) => {
-            Some(("config", "ocserv.conf", value.desired_revision))
-        }
-        _ => None,
-    }
-}
+use crate::{CommandContext, CommandError, MAX_COMMAND_BYTES};
 
 pub(crate) struct ValidatedCommand {
     pub(crate) key: [u8; 16],
     pub(crate) command_id: [u8; 16],
     pub(crate) payload_hash: [u8; 32],
-    pub(crate) hash_version: SemanticPayloadHashVersion,
+    pub(crate) hash_version: i32,
 }
 
 pub(crate) fn validate_command(
@@ -49,37 +21,8 @@ pub(crate) fn validate_command(
     if encoded_len == 0 || encoded_len > MAX_COMMAND_BYTES {
         return Err(CommandError::Rejected("command_size_invalid"));
     }
-    if envelope.protocol_version != ocservia_command_authorization::COMMAND_PROTOCOL_VERSION {
-        return Err(CommandError::Rejected("protocol_version_unsupported"));
-    }
-    let node_id = fixed::<16>(&envelope.node_id, "node_id_invalid")?;
-    if node_id != context.node_id {
-        return Err(CommandError::Rejected("node_id_mismatch"));
-    }
     if context.cancelled {
         return Err(CommandError::Rejected("command_cancelled"));
-    }
-    let issued_at = envelope
-        .issued_at
-        .as_ref()
-        .ok_or(CommandError::Rejected("issued_at_missing"))?
-        .seconds;
-    let expires_at = envelope
-        .expires_at
-        .as_ref()
-        .ok_or(CommandError::Rejected("expires_at_missing"))?
-        .seconds;
-    if expires_at <= context.now_unix_seconds
-        && envelope.delivery_mode != i32::from(CommandDeliveryMode::ReconcileOnly)
-    {
-        return Err(CommandError::Rejected("command_expired"));
-    }
-    if issued_at
-        > context
-            .now_unix_seconds
-            .saturating_add(MAX_FUTURE_SKEW_SECONDS)
-    {
-        return Err(CommandError::Rejected("clock_skew"));
     }
     if context.authorization_revision == 0
         || envelope.expected_revision != context.authorization_revision
@@ -89,44 +32,36 @@ pub(crate) fn validate_command(
     if context.session_expires_at_unix_seconds <= context.now_unix_seconds {
         return Err(CommandError::Rejected("session_grant_expired"));
     }
-    let capability = validate_payload(envelope)?;
-    if !context.capabilities.contains(capability) {
+    validate_payload(envelope)?;
+    let verified = context
+        .command_keys
+        .verify_command(envelope, &context.node_id, context.now_unix_seconds)
+        .map_err(|error| CommandError::Rejected(error.code()))?;
+    let claims = verified.claims();
+    if !context.capabilities.contains(&claims.required_capability) {
         return Err(CommandError::Rejected("capability_rejected"));
     }
-    let key = fixed::<16>(&envelope.idempotency_key, "idempotency_key_invalid")?;
-    let command_id = fixed::<16>(&envelope.command_id, "command_id_invalid")?;
-    if Uuid::from_bytes(key).get_version_num() != 7 {
+    if Uuid::from_bytes(claims.idempotency_key).get_version_num() != 7 {
         return Err(CommandError::Rejected("idempotency_key_invalid"));
     }
-    if Uuid::from_bytes(command_id).get_version_num() != 7 {
+    if Uuid::from_bytes(claims.command_id).get_version_num() != 7 {
         return Err(CommandError::Rejected("command_id_invalid"));
     }
-    let hash_version = SemanticPayloadHashVersion::try_from(envelope.semantic_payload_hash_version)
-        .map_err(|_| CommandError::Rejected("semantic_hash_version_unsupported"))?;
-    let payload_hash = ocservia_command_authorization::verify_semantic_payload_hash(envelope)
-        .map_err(|error| CommandError::Rejected(error.code()))?;
-    context
-        .command_keys
-        .verify(envelope)
-        .map_err(|error| CommandError::Rejected(error.code()))?;
     Ok(ValidatedCommand {
-        key,
-        command_id,
-        payload_hash,
-        hash_version,
+        key: claims.idempotency_key,
+        command_id: claims.command_id,
+        payload_hash: claims.semantic_payload_sha256,
+        hash_version: envelope.semantic_payload_hash_version,
     })
 }
 
-#[allow(clippy::too_many_lines)]
-fn validate_payload(envelope: &CommandEnvelope) -> Result<&'static str, CommandError> {
-    Ok(match envelope.payload.as_ref() {
+fn validate_payload(envelope: &CommandEnvelope) -> Result<(), CommandError> {
+    match envelope.payload.as_ref() {
         Some(command_envelope::Payload::SessionDisconnect(payload)) => {
             validate_session_payload(&payload.session_id, &payload.boot_id)?;
-            "ocserv.session.disconnect"
         }
         Some(command_envelope::Payload::SessionTerminate(payload)) => {
             validate_session_payload(&payload.session_id, &payload.boot_id)?;
-            "ocserv.session.terminate"
         }
         Some(command_envelope::Payload::IpBanRemove(payload)) => {
             let canonical = payload
@@ -137,20 +72,17 @@ fn validate_payload(envelope: &CommandEnvelope) -> Result<&'static str, CommandE
             if canonical != payload.ip {
                 return Err(CommandError::Rejected("ip_not_canonical"));
             }
-            "ocserv.ip_ban.remove"
         }
-        Some(command_envelope::Payload::ServiceReload(_)) => "ocserv.service.reload",
-        Some(command_envelope::Payload::CompleteConfigPlan(_)) => {
-            ocservia_contracts::config_profile::PLAN_CAPABILITY
-        }
-        Some(command_envelope::Payload::CompleteConfigApply(_)) => {
-            ocservia_contracts::config_profile::APPLY_CAPABILITY
-        }
+        Some(
+            command_envelope::Payload::ServiceReload(_)
+            | command_envelope::Payload::CompleteConfigPlan(_)
+            | command_envelope::Payload::CompleteConfigApply(_)
+            | command_envelope::Payload::CertificateRevoke(_),
+        ) => {}
         Some(command_envelope::Payload::CertificateCsr(payload)) => {
             if payload.common_name.len() > 253 {
                 return Err(CommandError::Rejected("certificate_csr_invalid"));
             }
-            "ocserv.certificate.issue"
         }
         Some(command_envelope::Payload::CertificateP12(payload)) => {
             if payload.certificate_id.len() != 16
@@ -166,26 +98,21 @@ fn validate_payload(envelope: &CommandEnvelope) -> Result<&'static str, CommandE
                 payload.sealed_password_v1.as_ref(),
                 SealedSecretPurpose::CertificateP12Password,
             )?;
-            "ocserv.certificate.issue"
         }
-        Some(command_envelope::Payload::CertificateRevoke(_)) => "ocserv.certificate.revoke",
         Some(command_envelope::Payload::UserCreate(payload)) => {
             validate_name(&payload.username)?;
             validate_sealed_secret(
                 payload.sealed_password_v1.as_ref(),
                 payload.desired_revision,
             )?;
-            "ocserv.users.write"
         }
         Some(command_envelope::Payload::UserDisable(payload)) => {
             validate_name(&payload.username)?;
             validate_revision(payload.desired_revision)?;
-            "ocserv.users.write"
         }
         Some(command_envelope::Payload::UserEnable(payload)) => {
             validate_name(&payload.username)?;
             validate_revision(payload.desired_revision)?;
-            "ocserv.users.write"
         }
         Some(command_envelope::Payload::UserPasswordRotate(payload)) => {
             validate_name(&payload.username)?;
@@ -193,7 +120,6 @@ fn validate_payload(envelope: &CommandEnvelope) -> Result<&'static str, CommandE
                 payload.sealed_password_v1.as_ref(),
                 payload.desired_revision,
             )?;
-            "ocserv.users.write"
         }
         Some(command_envelope::Payload::GroupApply(payload)) => {
             validate_name(&payload.group_name)?;
@@ -209,12 +135,9 @@ fn validate_payload(envelope: &CommandEnvelope) -> Result<&'static str, CommandE
                 }
                 previous = Some(member);
             }
-            "ocserv.groups.write"
         }
         Some(command_envelope::Payload::AgentUpgrade(payload)) => {
             validate_agent_upgrade(payload)?;
-            ocservia_contracts::agent_upgrade::supported_capability(&envelope.required_capability)
-                .ok_or(CommandError::Rejected("capability_rejected"))?
         }
         Some(
             command_envelope::Payload::SimulationProbe(_)
@@ -222,7 +145,8 @@ fn validate_payload(envelope: &CommandEnvelope) -> Result<&'static str, CommandE
             | command_envelope::Payload::SyntheticEcho(_),
         ) => return Err(CommandError::Rejected("payload_retired")),
         _ => return Err(CommandError::Rejected("capability_rejected")),
-    })
+    }
+    Ok(())
 }
 
 /// Validates the typed upgrade release identity before any external effect.
@@ -299,8 +223,4 @@ fn validate_typed_secret(
         return Err(CommandError::Rejected("sealed_secret_invalid"));
     }
     Ok(())
-}
-
-fn fixed<const N: usize>(value: &[u8], code: &'static str) -> Result<[u8; N], CommandError> {
-    value.try_into().map_err(|_| CommandError::Rejected(code))
 }

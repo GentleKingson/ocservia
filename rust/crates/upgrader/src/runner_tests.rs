@@ -114,8 +114,7 @@ fn native_upgrade_and_health_failure_use_the_same_confirmed_result_path() {
         let host = NativeHost::new(manager);
         assert_eq!(host.run().expect("upgrade"), OperationState::Succeeded);
         assert_eq!(host.installed(), "1.2.3~rc.2-1\n");
-        let (results, skipped) =
-            read_recent_results_resilient(&host.root.ops(), 8).expect("feedback");
+        let (results, skipped) = host.root.scheduler().read_results().expect("feedback");
         assert_eq!(skipped, 0);
         assert_eq!(results[0].state, OperationState::Succeeded);
         assert_eq!(results[0].target_version, "1.2.3-rc.2");
@@ -124,8 +123,7 @@ fn native_upgrade_and_health_failure_use_the_same_confirmed_result_path() {
         fs::write(host.root.path().join("unhealthy"), "").expect("health failure");
         assert_eq!(host.run().expect("rollback"), OperationState::RolledBack);
         assert_eq!(host.installed(), "1.1.0-1\n");
-        let (results, skipped) =
-            read_recent_results_resilient(&host.root.ops(), 8).expect("feedback");
+        let (results, skipped) = host.root.scheduler().read_results().expect("feedback");
         assert_eq!(skipped, 0);
         assert_eq!(results[0].state, OperationState::RolledBack);
     }
@@ -209,7 +207,7 @@ fn rollback_failure_reports_failed_not_rolled_back() {
     fs::write(host.root.path().join("unhealthy"), "").expect("health failure");
     fs::write(host.root.path().join("rollback-fails"), "").expect("rollback failure");
     assert!(matches!(host.run(), Err(UpgradeStoreError::Lifecycle(_))));
-    let (results, skipped) = read_recent_results_resilient(&host.root.ops(), 8).expect("feedback");
+    let (results, skipped) = host.root.scheduler().read_results().expect("feedback");
     assert_eq!(skipped, 0);
     assert_eq!(results[0].state, OperationState::Failed);
     assert!(results[0].detail.contains("rollback failed"));

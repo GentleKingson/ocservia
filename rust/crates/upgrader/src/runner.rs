@@ -11,11 +11,13 @@ use crate::fs::{
     open_operations_root, open_spool_file, parse_canonical_operation, sha256_reader,
     sync_directory, validate_directory_strict, write_atomic,
 };
-use crate::scheduler::{load_intent, load_state, optional_text_record, read_operation_result};
+use crate::scheduler::{
+    active_operation, load_intent, load_state, optional_text_record, read_operation_result,
+};
 use crate::{
     DEFAULT_PRIVD_SOCKET_PATH, DEFAULT_SPOOL_DIR, DEFAULT_UPGRADE_BASE_URL, MAX_DETAIL_BYTES,
     MAX_DOWNLOAD_ATTEMPTS, MAX_SPOOL_PACKAGE_BYTES, OperationState, RECORD_SCHEMA_VERSION,
-    UpgradeIntent, UpgradeStoreError,
+    UpgradeIntent, UpgradeScheduler, UpgradeStoreError, UpgradeTrigger,
 };
 
 enum NativeApplyError {
@@ -109,16 +111,21 @@ impl UpgradeRunner {
         // repair the state marker, never reinstall or replace terminal evidence.
         if let Some(result) = read_operation_result(&operation_dir, operation_id)? {
             if state != result.state {
-                write_atomic(
-                    &operation_dir.join("state"),
-                    format!("{}\n", result.state.as_str()).as_bytes(),
-                    TempOwner::Run,
+                UpgradeScheduler::new(operations_root, UpgradeTrigger::Disabled).finalize_result(
+                    &operation_dir,
+                    operation_id,
+                    result.state,
                 )?;
             }
             return Ok(result.state);
         }
         if state.is_terminal() {
             return Err(UpgradeStoreError::Unsafe("terminal upgrade has no result"));
+        }
+        if active_operation(&operations_root)? != Some(operation_id) {
+            return Err(UpgradeStoreError::Unsafe(
+                "upgrade is not the indexed active operation",
+            ));
         }
         cleanup_stale_downloads(&self.spool_dir())?;
         self.execute(&operation_dir, &intent)
@@ -566,12 +573,14 @@ pub(crate) fn write_terminal(
         record.as_bytes(),
         TempOwner::Run,
     )?;
-    write_atomic(
-        &operation_dir.join("state"),
-        format!("{}\n", state.as_str()).as_bytes(),
-        TempOwner::Run,
-    )?;
-    Ok(())
+    let root = operation_dir
+        .parent()
+        .ok_or(UpgradeStoreError::Unsafe("operation store missing"))?;
+    UpgradeScheduler::new(root.to_path_buf(), UpgradeTrigger::Disabled).finalize_result(
+        operation_dir,
+        intent.operation_id,
+        state,
+    )
 }
 
 /// Persists the durable failure evidence first, then surfaces the same

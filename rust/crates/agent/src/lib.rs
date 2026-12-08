@@ -18,7 +18,6 @@ pub const MAX_READ_CONCURRENCY: usize = 4;
 pub const MAX_WRITE_QUEUE: usize = 8;
 /// Maximum accepted command frame.
 pub const MAX_COMMAND_BYTES: usize = 1024 * 1024;
-pub(crate) const MAX_FUTURE_SKEW_SECONDS: i64 = 300;
 
 /// Validation inputs owned by the local Agent session.
 #[derive(Clone, Debug)]
@@ -446,16 +445,16 @@ impl CommandExecutor {
         &self,
         envelope: &CommandEnvelope,
     ) -> Result<DesiredRevisionFence, CommandError> {
-        let Some((resource_type, resource_key, desired_revision)) = desired_resource(envelope)
-        else {
+        let Some(resource) = envelope.desired_resource() else {
             return Ok(DesiredRevisionFence::Current);
         };
-        let expected_previous = desired_revision
+        let expected_previous = resource
+            .revision
             .checked_sub(1)
             .ok_or(CommandError::Rejected("desired_revision_invalid"))?;
         let local_revision = self
             .journal
-            .applied_revision(resource_type, resource_key)
+            .applied_revision(resource.resource_type, resource.key)
             .map_err(pre_effect_failure)?
             .unwrap_or(0);
         Ok(match local_revision.cmp(&expected_previous) {
@@ -499,7 +498,7 @@ impl CommandExecutor {
                 &validated.key,
                 &validated.command_id,
                 &validated.payload_hash,
-                validated.hash_version as i32,
+                validated.hash_version,
                 now,
             )
             .map_err(pre_effect_failure)?
@@ -545,7 +544,7 @@ impl CommandExecutor {
                 if by_key.idempotency_key == by_command.idempotency_key
                     && by_key.command_id == validated.command_id =>
             {
-                if by_key.payload_hash_version != validated.hash_version as i32 {
+                if by_key.payload_hash_version != validated.hash_version {
                     return Err(CommandError::Rejected("semantic_hash_version_conflict"));
                 }
                 if by_key.payload_sha256 == validated.payload_hash {
@@ -599,7 +598,6 @@ mod validation;
 pub use crate::privd_client::{
     Backoff, PrivdClient, ensure_unprivileged, read_boot_id, read_os_release,
 };
-pub use crate::validation::desired_resource;
 use crate::validation::{ValidatedCommand, validate_command};
 
 #[cfg(test)]

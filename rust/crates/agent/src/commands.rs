@@ -1,14 +1,14 @@
 use crate::artifacts::{handle_artifact_consume, handle_artifact_stream};
-use crate::session::{SessionContext, SessionGrantAuthority, refresh_fence_epoch_floor};
+use crate::session::{
+    SessionContext, SessionGrantAuthority, journal_corruption, refresh_fence_epoch_floor,
+};
 use crate::startup::invalid;
 use crate::{ARTIFACT_FRAME_MASK, HANDSHAKE_TIMEOUT};
 use ocservia_agent::{
     CommandContext, CommandError, CommandExecutor, CommandOutcome, ExternalCommand,
-    ExternalEffectObservation, ExternalPreparation, MAX_COMMAND_BYTES, PrivdClient,
+    ExternalEffectObservation, ExternalPreparation, MAX_COMMAND_BYTES,
 };
-use ocservia_agent_protocol::{
-    DesiredEffectState, ErrorKind, PrivdResponse, privd_request, privd_response,
-};
+use ocservia_agent_protocol::{DesiredEffectState, ErrorKind, PrivdResponse, privd_response};
 use ocservia_command_journal::{CommandRecord, CommandState};
 use ocservia_contracts::decode_strict_command_envelope;
 use ocservia_contracts::generated::ocserv::platform::agent::v1::{
@@ -17,7 +17,6 @@ use ocservia_contracts::generated::ocserv::platform::agent::v1::{
 };
 use ocservia_contracts::session::{ARTIFACT_CONSUME_FRAME, ARTIFACT_FETCH_FRAME};
 use prost::Message;
-use std::io;
 use std::time::SystemTime;
 #[cfg(test)]
 use uuid::Uuid;
@@ -113,7 +112,13 @@ async fn process_command(
     );
     let execution =
         execute_external_command(session, authority, envelope, &context, now_unix_seconds).await;
-    let result = delivery_result(execution, envelope, now_unix_seconds);
+    let result = match execution {
+        Err(
+            CommandError::PreEffectJournalFailure(source)
+            | CommandError::OutcomeUnknown { source, .. },
+        ) if journal_corruption(&source) => return Err(source),
+        other => delivery_result(other, envelope, now_unix_seconds),
+    };
     tracing::info!(
         event_type = "command_delivery_result",
         message_id = %hex::encode(&envelope.message_id),
@@ -207,9 +212,10 @@ async fn execute_external_command(
                     ExternalPreparation::Replay(outcome) => return Ok(outcome),
                 }
             } else {
-                let observed =
-                    observe_external_effect_with_reconcile(session.privd, envelope, Some(response))
-                        .await;
+                let observed = map_external_effect(
+                    envelope,
+                    response.ok().and_then(|response| response.result),
+                );
                 return session
                     .command_executor
                     .reconcile_external(envelope, context, observed);
@@ -262,16 +268,15 @@ pub(super) fn settle_privd_response(
     let mut applied_revision = None;
     let terminal = match response.result {
         Some(privd_response::Result::Mutation(result)) if result.applied => {
-            applied_revision = ocservia_agent::desired_resource(envelope)
-                .map(|(kind, key, revision)| (kind, key.to_owned(), revision));
+            applied_revision = envelope.desired_resource();
             Ok(Vec::new())
         }
         Some(privd_response::Result::ConfigPlan(result)) => Ok(result.encode_to_vec()),
         Some(privd_response::Result::ConfigApply(result)) => {
             if !result.rolled_back && !result.failed_critical && result.applied_revision != 0 {
                 applied_revision = Some(
-                    ocservia_agent::desired_resource(envelope)
-                        .map(|(kind, key, revision)| (kind, key.to_owned(), revision))
+                    envelope
+                        .desired_resource()
                         .ok_or(CommandError::Rejected("config_apply_invalid"))?,
                 );
             }
@@ -291,14 +296,12 @@ pub(super) fn settle_privd_response(
             return executor.mark_external_unknown(command, "privd_outcome_unknown", now);
         }
     };
-    if let (Some((resource_type, resource_key, revision)), Ok(bytes)) =
-        (applied_revision, &terminal)
-    {
+    if let (Some(resource), Ok(bytes)) = (applied_revision, &terminal) {
         return executor.complete_external_applied_attested(
             command,
-            resource_type,
-            &resource_key,
-            revision,
+            resource.resource_type,
+            resource.key,
+            resource.revision,
             bytes,
             &proof,
             completed_at,
@@ -331,148 +334,36 @@ pub(super) fn terminal_privd_error_code(kind: i32) -> Option<&'static str> {
         .and_then(ErrorKind::terminal_code)
 }
 
-pub(super) async fn observe_external_effect_with_reconcile(
-    privd: &PrivdClient,
+pub(super) fn map_external_effect(
     envelope: &CommandEnvelope,
-    prefetched_reconcile: Option<Result<PrivdResponse, io::Error>>,
+    result: Option<privd_response::Result>,
 ) -> ExternalEffectObservation {
     if matches!(
         envelope.payload,
-        Some(command_envelope::Payload::CompleteConfigPlan(_))
-    ) {
-        return ExternalEffectObservation::Absent;
-    }
-    if matches!(
-        envelope.payload,
         Some(
-            command_envelope::Payload::CertificateCsr(_)
+            command_envelope::Payload::CompleteConfigPlan(_)
+                | command_envelope::Payload::CertificateCsr(_)
                 | command_envelope::Payload::CertificateRevoke(_)
                 | command_envelope::Payload::CertificateP12(_)
         )
     ) {
         return ExternalEffectObservation::Absent;
     }
-    let target_boot = match envelope.payload.as_ref() {
-        Some(command_envelope::Payload::SessionDisconnect(target)) => Some(&target.boot_id),
-        Some(command_envelope::Payload::SessionTerminate(target)) => Some(&target.boot_id),
-        _ => None,
-    };
-    if let Some(target_boot) = target_boot {
-        let Ok(current_boot) = tokio::fs::read_to_string("/proc/sys/kernel/random/boot_id").await
-        else {
-            return ExternalEffectObservation::Unknown;
-        };
-        if current_boot.trim() != target_boot {
-            return ExternalEffectObservation::Unknown;
-        }
-    }
-    let Some(payload) = envelope.payload.as_ref() else {
+    // Fixed host mutations can be recovered only with the original receipt.
+    // Only versioned desired effects have a root-backed absence observation.
+    let Some(privd_response::Result::DesiredEffectObservation(observation)) =
+        result.filter(|_| envelope.desired_resource().is_some())
+    else {
         return ExternalEffectObservation::Unknown;
     };
-    let response = match payload {
-        command_envelope::Payload::SessionDisconnect(_)
-        | command_envelope::Payload::SessionTerminate(_) => {
-            privd
-                .call(privd_request::Operation::SessionList(
-                    ocservia_agent_protocol::ReadRequest {},
-                ))
-                .await
+    match DesiredEffectState::try_from(observation.state) {
+        Ok(DesiredEffectState::AppliedExact) => ExternalEffectObservation::AppliedExact,
+        Ok(DesiredEffectState::SupersededByNewerRevision) => {
+            ExternalEffectObservation::SupersededByNewerRevision
         }
-        command_envelope::Payload::IpBanRemove(_) => {
-            privd
-                .call(privd_request::Operation::IpBanList(
-                    ocservia_agent_protocol::ReadRequest {},
-                ))
-                .await
-        }
-        payload if has_desired_effect(payload) => match prefetched_reconcile {
-            Some(response) => response,
-            None => privd.call_reconcile(envelope).await,
-        },
-        _ => return ExternalEffectObservation::Unknown,
-    };
-    let Ok(response) = response else {
-        return ExternalEffectObservation::Unknown;
-    };
-    let Some(result) = response.result else {
-        return ExternalEffectObservation::Unknown;
-    };
-    map_external_effect(payload, result)
-}
-
-pub(super) fn map_external_effect(
-    payload: &command_envelope::Payload,
-    result: privd_response::Result,
-) -> ExternalEffectObservation {
-    match (payload, result) {
-        (
-            command_envelope::Payload::SessionDisconnect(target),
-            privd_response::Result::SessionList(current),
-        ) => {
-            if current
-                .sessions
-                .iter()
-                .any(|session| session.id == target.session_id)
-            {
-                ExternalEffectObservation::Absent
-            } else {
-                ExternalEffectObservation::AppliedExact
-            }
-        }
-        (
-            command_envelope::Payload::SessionTerminate(target),
-            privd_response::Result::SessionList(current),
-        ) => {
-            if current
-                .sessions
-                .iter()
-                .any(|session| session.id == target.session_id)
-            {
-                ExternalEffectObservation::Absent
-            } else {
-                ExternalEffectObservation::AppliedExact
-            }
-        }
-        (
-            command_envelope::Payload::IpBanRemove(target),
-            privd_response::Result::IpBanList(current),
-        ) => {
-            if current.bans.iter().any(|ban| ban.ip == target.ip) {
-                ExternalEffectObservation::Absent
-            } else {
-                ExternalEffectObservation::AppliedExact
-            }
-        }
-        (payload, privd_response::Result::DesiredEffectObservation(observation))
-            if has_desired_effect(payload) =>
-        {
-            match DesiredEffectState::try_from(observation.state)
-                .unwrap_or(DesiredEffectState::Unspecified)
-            {
-                DesiredEffectState::AppliedExact => ExternalEffectObservation::AppliedExact,
-                DesiredEffectState::SupersededByNewerRevision => {
-                    ExternalEffectObservation::SupersededByNewerRevision
-                }
-                DesiredEffectState::Absent => ExternalEffectObservation::Absent,
-                DesiredEffectState::Unknown | DesiredEffectState::Unspecified => {
-                    ExternalEffectObservation::Unknown
-                }
-            }
-        }
+        Ok(DesiredEffectState::Absent) => ExternalEffectObservation::Absent,
         _ => ExternalEffectObservation::Unknown,
     }
-}
-
-fn has_desired_effect(payload: &command_envelope::Payload) -> bool {
-    matches!(
-        payload,
-        command_envelope::Payload::UserCreate(_)
-            | command_envelope::Payload::UserDisable(_)
-            | command_envelope::Payload::UserEnable(_)
-            | command_envelope::Payload::UserPasswordRotate(_)
-            | command_envelope::Payload::GroupApply(_)
-            | command_envelope::Payload::CompleteConfigApply(_)
-    )
 }
 
 fn unknown_result(record: &CommandRecord, code: &str) -> CommandResult {
@@ -543,6 +434,7 @@ fn rejected_result(envelope: &CommandEnvelope, code: &str, now: i64) -> CommandR
 #[cfg(test)]
 mod tests {
     use ed25519_dalek::SigningKey;
+    use ocservia_agent::PrivdClient;
     use ocservia_agent_protocol::{
         DesiredEffectObservation, MutationResult, PrivdRequest, PrivilegedRequestMode, read_frame,
         write_frame,

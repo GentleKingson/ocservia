@@ -332,6 +332,18 @@ type EndpointFactory = Box<
         + Send,
 >;
 
+pub(super) fn journal_corruption(error: &rusqlite::Error) -> bool {
+    matches!(
+        error,
+        rusqlite::Error::InvalidQuery
+            | rusqlite::Error::InvalidColumnType(..)
+            | rusqlite::Error::FromSqlConversionFailure(..)
+    ) || matches!(
+        error.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase)
+    )
+}
+
 /// Supervises controller sessions for one Agent process.
 pub(super) async fn supervise_controller_sessions(
     mut bind_endpoint: EndpointFactory,
@@ -359,6 +371,18 @@ pub(super) async fn supervise_controller_sessions(
         let target = controller_dial_target(controller, relay_mode);
         match connect_once(endpoint, target, session).await {
             Ok(()) => attempt = 0,
+            Err(error)
+                if error
+                    .downcast_ref::<rusqlite::Error>()
+                    .is_some_and(journal_corruption) =>
+            {
+                tracing::error!(error = %error, "Agent journal invalid; command execution disabled until operator recovery");
+                endpoint.close().await;
+                // A reconnect or automatic process restart must not bypass a
+                // corruption error discovered in a record outside startup checks.
+                std::future::pending::<()>().await;
+                return;
+            }
             Err(error) => {
                 tracing::warn!(error = %error, attempt, "controller connection ended");
                 attempt = attempt.saturating_add(1);

@@ -271,7 +271,13 @@ fn privd_error_receipt_and_unexpected_result_classification() {
     let mutation =
         privd_response::Result::Mutation(ocservia_agent_protocol::MutationResult { applied: true });
     assert_eq!(
-        map_external_effect(&payload, mutation.clone()),
+        map_external_effect(
+            &CommandEnvelope {
+                payload: Some(payload),
+                ..CommandEnvelope::default()
+            },
+            Some(mutation.clone()),
+        ),
         ocservia_agent::ExternalEffectObservation::Unknown
     );
     let response = PrivdResponse {

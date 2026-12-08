@@ -2,6 +2,8 @@ use std::fs::{self, File};
 use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use rustix::fs::{Mode, OFlags};
 use rustix::io::Errno;
@@ -15,9 +17,15 @@ use crate::fs::{
     validate_record_metadata, write_atomic,
 };
 use crate::{
-    OperationState, RECORD_SCHEMA_VERSION, ScheduleOutcome, UPGRADE_UNIT_TEMPLATE, UpgradeIntent,
-    UpgradeStoreError, UpgradeTrigger,
+    OperationState, RECORD_SCHEMA_VERSION, SCHEDULE_LOCK_FILE, ScheduleOutcome,
+    UPGRADE_UNIT_TEMPLATE, UpgradeIntent, UpgradeStoreError, UpgradeTrigger,
 };
+
+const ACTIVE: &str = ".active-operation";
+const INDEX: &str = ".result-count";
+const REPAIR_REQUIRED: UpgradeStoreError = UpgradeStoreError::Unsafe(
+    "upgrade indexes unavailable; run ocservia-upgrader --repair-indexes",
+);
 
 /// privd-facing durable scheduling boundary: commit-first, then a fixed
 /// best-effort unit start. Never executes any package lifecycle itself.
@@ -25,6 +33,7 @@ use crate::{
 pub struct UpgradeScheduler {
     operations_dir: PathBuf,
     trigger: UpgradeTrigger,
+    history_cursor: Arc<AtomicU64>,
 }
 
 impl UpgradeScheduler {
@@ -33,6 +42,7 @@ impl UpgradeScheduler {
         Self {
             operations_dir,
             trigger,
+            history_cursor: Arc::default(),
         }
     }
 
@@ -43,42 +53,29 @@ impl UpgradeScheduler {
         Self::new(PathBuf::new(), UpgradeTrigger::Disabled)
     }
 
-    /// The durable operations root backing this scheduler.
-    #[must_use]
-    pub fn operations_root(&self) -> &Path {
-        &self.operations_dir
-    }
-
     /// Resumes the last scheduled non-terminal operation after a host restart.
     /// Only the fixed active-operation pointer is read, never the history.
     ///
     /// # Errors
     /// Refuses unsafe recovery records or a failed systemd handoff.
     pub fn resume(&self) -> Result<(), UpgradeStoreError> {
-        match open_operations_root(&self.operations_dir, false) {
-            Ok(()) => {}
-            Err(UpgradeStoreError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
-                return Ok(());
-            }
-            Err(error) => return Err(error),
+        if !self.open_existing_root()? {
+            return Ok(());
         }
         let operation = {
             let _schedule = UpgradeLock::acquire_schedule(&self.operations_dir)?;
-            let Some(raw) =
-                optional_text_record(&self.operations_dir.join(".active-operation"), 64)?
-            else {
+            let Some(operation) = active_operation(&self.operations_dir)? else {
                 return Ok(());
             };
-            let operation = parse_canonical_operation(raw.trim_end_matches('\n'))?;
             let directory = self.operations_dir.join(operation.to_string());
             let (intent, state) = match read_operation_pieces(&directory)? {
                 OperationPieces::Complete { intent, state } => (intent, Some(state)),
                 OperationPieces::Partial {
                     intent: Some(intent),
                 } => (intent, None),
-                // No immutable intent was committed, so nothing is authorized
-                // to run. The original command can still finish scheduling.
-                OperationPieces::Absent | OperationPieces::Partial { intent: None } => {
+                OperationPieces::Absent => return Err(REPAIR_REQUIRED),
+                // No immutable intent was committed; only the original command may retry.
+                OperationPieces::Partial { intent: None } => {
                     return Ok(());
                 }
             };
@@ -109,11 +106,13 @@ impl UpgradeScheduler {
         &self,
         intent: &UpgradeIntent,
     ) -> Result<ScheduleOutcome, UpgradeStoreError> {
-        ensure_operations_root(&self.operations_dir)?;
+        let fresh = !self.open_existing_root()?;
+        if fresh {
+            ensure_operations_root(&self.operations_dir)?;
+        }
         let operation_dir = self.operations_dir.join(intent.operation_id.to_string());
         let outcome = {
             let _schedule = UpgradeLock::acquire_schedule(&self.operations_dir)?;
-            cleanup_stale_temporaries(&operation_dir, TempOwner::Schedule)?;
             let pieces = read_operation_pieces(&operation_dir)?;
             if let OperationPieces::Partial {
                 intent: Some(existing),
@@ -125,23 +124,65 @@ impl UpgradeScheduler {
             {
                 return Err(UpgradeStoreError::IdentityConflict);
             }
-            match pieces {
-                OperationPieces::Complete { state, .. } => {
-                    if !state.is_terminal() {
-                        self.record_active_operation(intent.operation_id)?;
-                    }
-                    ScheduleOutcome::AlreadyScheduled
+            if matches!(pieces, OperationPieces::Complete { state, .. } if state.is_terminal()) {
+                read_operation_result(&operation_dir, intent.operation_id)?
+                    .ok_or(REPAIR_REQUIRED)?;
+                return Ok(ScheduleOutcome::AlreadyScheduled);
+            }
+            // A newly created store starts empty. If creation raced with another
+            // scheduler, that writer will have published the index under this lock.
+            if fresh
+                && fs::read_dir(&self.operations_dir)?
+                    .take(2)
+                    .collect::<Result<Vec<_>, _>>()?
+                    .iter()
+                    .all(|entry| entry.file_name() == SCHEDULE_LOCK_FILE)
+            {
+                self.record_result_count(0)?;
+                self.record_active_operation(None)?;
+            }
+            let active = active_operation(&self.operations_dir)?;
+            if active != Some(intent.operation_id) {
+                if matches!(
+                    pieces,
+                    OperationPieces::Complete { .. } | OperationPieces::Partial { intent: Some(_) }
+                ) {
+                    return Err(REPAIR_REQUIRED);
                 }
-                OperationPieces::Absent | OperationPieces::Partial { .. } => {
-                    if self.active_sibling(Some(intent.operation_id))?.is_some() {
-                        return Err(UpgradeStoreError::ActiveConflict);
+                let count = self.result_count()?.ok_or(REPAIR_REQUIRED)?;
+                if let Some(operation) = active {
+                    let directory = self.operations_dir.join(operation.to_string());
+                    match read_operation_pieces(&directory)? {
+                        OperationPieces::Complete { intent, state }
+                            if intent.operation_id == operation && state.is_terminal() =>
+                        {
+                            if count == 0
+                                || self.result_slot(count - 1)? != operation
+                                || read_operation_result(&directory, operation)?
+                                    .is_none_or(|result| result.state != state)
+                            {
+                                return Err(REPAIR_REQUIRED);
+                            }
+                        }
+                        OperationPieces::Absent => return Err(REPAIR_REQUIRED),
+                        _ => return Err(UpgradeStoreError::ActiveConflict),
                     }
-                    if matches!(pieces, OperationPieces::Absent) {
-                        create_operation_dir(&operation_dir)?;
-                    }
-                    self.commit_intent(intent)?;
-                    ScheduleOutcome::Scheduled
+                } else if count != 0 {
+                    return Err(REPAIR_REQUIRED);
                 }
+            }
+            if matches!(pieces, OperationPieces::Complete { .. }) {
+                ScheduleOutcome::AlreadyScheduled
+            } else {
+                cleanup_stale_temporaries(&operation_dir, TempOwner::Schedule)?;
+                if matches!(pieces, OperationPieces::Absent) {
+                    if active == Some(intent.operation_id) {
+                        return Err(REPAIR_REQUIRED);
+                    }
+                    create_operation_dir(&operation_dir)?;
+                }
+                self.commit_intent(intent)?;
+                ScheduleOutcome::Scheduled
             }
         };
         self.trigger(intent.operation_id)?;
@@ -151,7 +192,7 @@ impl UpgradeScheduler {
     fn commit_intent(&self, intent: &UpgradeIntent) -> Result<(), UpgradeStoreError> {
         // Publish recovery before authorization so no committed intent can be
         // invisible at boot. An empty slot still authorizes no execution.
-        self.record_active_operation(intent.operation_id)?;
+        self.record_active_operation(Some(intent.operation_id))?;
         let directory = self.operations_dir.join(intent.operation_id.to_string());
         write_atomic(
             &directory.join("intent"),
@@ -161,10 +202,12 @@ impl UpgradeScheduler {
         write_atomic(&directory.join("state"), b"accepted\n", TempOwner::Schedule)
     }
 
-    fn record_active_operation(&self, operation: Uuid) -> Result<(), UpgradeStoreError> {
+    fn record_active_operation(&self, operation: Option<Uuid>) -> Result<(), UpgradeStoreError> {
         write_atomic(
-            &self.operations_dir.join(".active-operation"),
-            format!("{operation}\n").as_bytes(),
+            &self.operations_dir.join(ACTIVE),
+            operation
+                .map_or_else(|| "idle\n".to_owned(), |id| format!("{id}\n"))
+                .as_bytes(),
             TempOwner::Schedule,
         )
     }
@@ -190,33 +233,24 @@ impl UpgradeScheduler {
         }
     }
 
-    fn active_sibling(&self, exclude: Option<Uuid>) -> Result<Option<Uuid>, UpgradeStoreError> {
-        for entry in fs::read_dir(&self.operations_dir)? {
-            let entry = entry.map_err(UpgradeStoreError::Io)?;
-            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-                return Err(UpgradeStoreError::Unsafe(
-                    "durable operations hierarchy has a non-UTF-8 entry",
-                ));
-            };
-            let Ok(candidate) = Uuid::parse_str(&name) else {
-                continue;
-            };
-            if name != candidate.to_string() || candidate.get_version_num() != 7 {
-                continue;
+    fn open_existing_root(&self) -> Result<bool, UpgradeStoreError> {
+        match open_operations_root(&self.operations_dir, false) {
+            Ok(()) => Ok(true),
+            Err(UpgradeStoreError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+                Ok(false)
             }
-            if Some(candidate) == exclude {
-                continue;
-            }
-            if let OperationPieces::Partial { intent: Some(_) }
-            | OperationPieces::Complete {
-                state: OperationState::Accepted | OperationState::Running,
-                ..
-            } = read_operation_pieces(&entry.path())?
-            {
-                return Ok(Some(candidate));
-            }
+            Err(error) => Err(error),
         }
-        Ok(None)
+    }
+}
+
+pub(crate) fn active_operation(root: &Path) -> Result<Option<Uuid>, UpgradeStoreError> {
+    match optional_text_record(&root.join(ACTIVE), 64)?.as_deref() {
+        Some("idle\n") => Ok(None),
+        Some(raw) => parse_canonical_operation(raw.strip_suffix('\n').ok_or(REPAIR_REQUIRED)?)
+            .map(Some)
+            .map_err(|_| REPAIR_REQUIRED),
+        None => Err(REPAIR_REQUIRED),
     }
 }
 
@@ -330,70 +364,188 @@ pub struct DurableUpgradeResult {
     pub result_sha256: [u8; 32],
 }
 
-/// Reads the bounded most-recent terminal upgrade outcomes while isolating
-/// individual corrupt or unsafe operation subdirectories instead of discarding
-/// all historical outcomes. Returns `(results, skipped_corrupt_entries)`.
-///
-/// # Errors
-///
-/// Still fails closed if the top-level operations hierarchy itself cannot be
-/// opened or fails safety validation.
-pub fn read_recent_results_resilient(
-    operations_dir: &Path,
-    limit: usize,
-) -> Result<(Vec<DurableUpgradeResult>, usize), UpgradeStoreError> {
-    let limit = limit.clamp(1, 32);
-    let mut results = Vec::new();
-    let mut skipped = 0usize;
-    match open_operations_root(operations_dir, false) {
-        Ok(()) => {}
-        Err(UpgradeStoreError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
-            return Ok((results, 0));
-        }
-        Err(error) => return Err(error),
+impl UpgradeScheduler {
+    fn result_count(&self) -> Result<Option<u64>, UpgradeStoreError> {
+        optional_text_record(&self.operations_dir.join(INDEX), 24)?
+            .map(|text| {
+                text.strip_suffix('\n')
+                    .and_then(|value| value.parse().ok())
+                    .ok_or(REPAIR_REQUIRED)
+            })
+            .transpose()
     }
-    let entries = match fs::read_dir(operations_dir) {
-        Ok(entries) => entries,
-        // A node that never ran an upgrade has no durable evidence at all.
-        Err(failure) if failure.kind() == io::ErrorKind::NotFound => return Ok((results, 0)),
-        Err(failure) => return Err(UpgradeStoreError::Io(failure)),
-    };
-    for entry in entries {
-        let entry = entry.map_err(UpgradeStoreError::Io)?;
-        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-            skipped = skipped.saturating_add(1);
-            tracing::warn!("skipping non-UTF-8 durable upgrade operation entry");
-            continue;
-        };
-        let Ok(candidate) = Uuid::parse_str(&name) else {
-            continue;
-        };
-        if name != candidate.to_string() || candidate.get_version_num() != 7 {
-            continue;
+
+    fn result_slot(&self, slot: u64) -> Result<Uuid, UpgradeStoreError> {
+        let raw = optional_text_record(&self.operations_dir.join(format!(".result-{slot}")), 37)?
+            .ok_or(REPAIR_REQUIRED)?;
+        parse_canonical_operation(raw.strip_suffix('\n').ok_or(REPAIR_REQUIRED)?)
+    }
+
+    fn write_result_slot(&self, slot: u64, operation: Uuid) -> Result<(), UpgradeStoreError> {
+        write_atomic(
+            &self.operations_dir.join(format!(".result-{slot}")),
+            format!("{operation}\n").as_bytes(),
+            TempOwner::Schedule,
+        )
+    }
+
+    fn record_result_count(&self, count: u64) -> Result<(), UpgradeStoreError> {
+        write_atomic(
+            &self.operations_dir.join(INDEX),
+            format!("{count}\n").as_bytes(),
+            TempOwner::Schedule,
+        )
+    }
+
+    /// Indexes an already durable result, then publishes its terminal state. On
+    /// replay only the active operation can be awaiting either of these writes.
+    pub(crate) fn finalize_result(
+        &self,
+        result_dir: &Path,
+        id: Uuid,
+        state: OperationState,
+    ) -> Result<(), UpgradeStoreError> {
+        let _schedule = UpgradeLock::acquire_schedule(&self.operations_dir)?;
+        if active_operation(&self.operations_dir)? != Some(id) {
+            return Err(REPAIR_REQUIRED);
         }
-        match read_operation_result(&entry.path(), candidate) {
-            Ok(Some(record)) => results.push(record),
-            Ok(None) => {}
-            Err(error) => {
-                skipped = skipped.saturating_add(1);
-                tracing::warn!(
-                    operation = %candidate,
-                    error = %error,
-                    "skipping corrupt historical upgrade operation record"
-                );
+        let count = self.result_count()?.ok_or(REPAIR_REQUIRED)?;
+        if count == 0 || self.result_slot(count - 1)? != id {
+            self.write_result_slot(count, id)?;
+            self.record_result_count(count.checked_add(1).ok_or(REPAIR_REQUIRED)?)?;
+        }
+        write_atomic(
+            &result_dir.join("state"),
+            format!("{}\n", state.as_str()).as_bytes(),
+            TempOwner::Run,
+        )
+    }
+
+    /// Reads at most eight terminal results. The four newest slots are tried
+    /// first (including the active slot); the rest rotate through older evidence. Advancing the cursor
+    /// is only a sampling decision, not an acknowledgement.
+    ///
+    /// # Errors
+    /// Refuses an unsafe store or malformed index header.
+    pub fn read_results(&self) -> Result<(Vec<DurableUpgradeResult>, usize), UpgradeStoreError> {
+        let mut results = Vec::new();
+        let mut skipped = 0;
+        if !self.open_existing_root()? {
+            return Ok((results, skipped));
+        }
+        let _schedule = UpgradeLock::acquire_schedule(&self.operations_dir)?;
+        let count = self.result_count()?.unwrap_or(0);
+        let latest = count.checked_sub(1).map(|slot| self.result_slot(slot));
+        // When a previously installed runner writes its own result during a
+        // native update, it cannot update this index. Read that one exact
+        // operation for feedback; only explicit repair imports the old store.
+        let active = active_operation(&self.operations_dir).ok().flatten();
+        let unindexed =
+            active.filter(|id| latest.as_ref().and_then(|slot| slot.as_ref().ok()) != Some(id));
+        if let Some(id) = unindexed {
+            match read_operation_result(&self.operations_dir.join(id.to_string()), id) {
+                Ok(Some(record)) => results.push(record),
+                Ok(None) => {}
+                Err(error) => {
+                    skipped += 1;
+                    tracing::warn!(%id, error = %error, "skipping corrupt active upgrade result");
+                }
             }
         }
+        let history = count.saturating_sub(4 - u64::from(unindexed.is_some()));
+        let start = self
+            .history_cursor
+            .load(Ordering::Relaxed)
+            .min(history.saturating_sub(1));
+        let end = start.saturating_add(4).min(history);
+        let slots = (history..count.saturating_sub(1)).rev().chain(start..end);
+        for candidate in latest
+            .into_iter()
+            .chain(slots.map(|slot| self.result_slot(slot)))
+        {
+            match candidate.and_then(|id| {
+                read_operation_result(&self.operations_dir.join(id.to_string()), id)?
+                    .ok_or(REPAIR_REQUIRED)
+            }) {
+                Ok(record) => results.push(record),
+                Err(error) => {
+                    skipped += 1;
+                    tracing::warn!(error = %error, "skipping corrupt indexed upgrade result");
+                }
+            }
+        }
+        self.history_cursor
+            .store(if end == history { 0 } else { end }, Ordering::Relaxed);
+        Ok((results, skipped))
     }
-    // UUIDv7 ordering is creation-time ordering, so the newest outcomes win
-    // the bounded report window deterministically.
-    results.sort_by(|left, right| {
-        right
-            .operation_id
-            .as_u128()
-            .cmp(&left.operation_id.as_u128())
-    });
-    results.truncate(limit);
-    Ok((results, skipped))
+
+    /// Explicit offline repair/import of the derived indexes. Original intents
+    /// and results are never changed, including when repair fails.
+    ///
+    /// # Errors
+    /// Rejects ambiguous active operations, corrupt evidence, or concurrent execution.
+    pub fn repair_indexes(&self) -> Result<(), UpgradeStoreError> {
+        if !self.open_existing_root()? {
+            return Ok(());
+        }
+        let _execution = UpgradeLock::acquire_execution(&self.operations_dir)?;
+        let _schedule = UpgradeLock::acquire_schedule(&self.operations_dir)?;
+        let mut finished = Vec::new();
+        let mut active = None;
+        for entry in fs::read_dir(&self.operations_dir)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let name = name.to_str().ok_or(REPAIR_REQUIRED)?;
+            if name.starts_with('.') {
+                continue;
+            }
+            let id = parse_canonical_operation(name)?;
+            let result = read_operation_result(&entry.path(), id)?;
+            let (intent, state) = match read_operation_pieces(&entry.path())? {
+                OperationPieces::Partial { intent: None } => continue,
+                OperationPieces::Partial {
+                    intent: Some(intent),
+                } => (intent, None),
+                OperationPieces::Complete { intent, state } => (intent, Some(state)),
+                OperationPieces::Absent => return Err(REPAIR_REQUIRED),
+            };
+            if intent.operation_id != id {
+                return Err(REPAIR_REQUIRED);
+            }
+            if let Some(result) = result {
+                finished.push((result.completed_unix, id, result.state));
+            } else if state.is_some_and(OperationState::is_terminal) || active.replace(id).is_some()
+            {
+                return Err(REPAIR_REQUIRED);
+            }
+        }
+        finished.sort_unstable_by_key(|(time, id, _)| (*time, *id));
+        // Invalidate both old indexes before overwriting slots so an interrupted
+        // repair cannot admit a new operation or expose a partially rebuilt index.
+        write_atomic(
+            &self.operations_dir.join(ACTIVE),
+            b"repair\n",
+            TempOwner::Schedule,
+        )?;
+        write_atomic(
+            &self.operations_dir.join(INDEX),
+            b"repair\n",
+            TempOwner::Schedule,
+        )?;
+        for (slot, &(_, id, state)) in (0_u64..).zip(&finished) {
+            self.write_result_slot(slot, id)?;
+            let directory = self.operations_dir.join(id.to_string());
+            if load_state(&directory)? != state {
+                write_atomic(
+                    &directory.join("state"),
+                    format!("{}\n", state.as_str()).as_bytes(),
+                    TempOwner::Schedule,
+                )?;
+            }
+        }
+        self.record_result_count(finished.len() as u64)?;
+        self.record_active_operation(active.or_else(|| finished.last().map(|(_, id, _)| *id)))
+    }
 }
 
 pub(crate) fn read_operation_result(
@@ -407,7 +559,11 @@ pub(crate) fn read_operation_result(
         }
         result => result?,
     };
-    let OperationPieces::Complete { intent, .. } = read_operation_pieces(record_dir)? else {
+    let OperationPieces::Complete {
+        intent,
+        state: marker,
+    } = read_operation_pieces(record_dir)?
+    else {
         return Err(UpgradeStoreError::Unsafe(
             "durable result has no committed operation",
         ));
@@ -437,12 +593,12 @@ pub(crate) fn read_operation_result(
         .parse::<u64>()
         .map_err(|_| UpgradeStoreError::Unsafe("durable result completion time malformed"))?;
     let detail = parse_line_value(&lines[6], "detail")?;
-    if !state.is_terminal() {
+    if !state.is_terminal() || (marker.is_terminal() && state != marker) {
         return Err(UpgradeStoreError::Unsafe(
-            "durable result records a non-terminal state",
+            "durable result has an invalid or conflicting terminal state",
         ));
     }
-    if completed_unix == 0 || completed_unix > i64::MAX as u64 {
+    if completed_unix == 0 || completed_unix.checked_mul(1000).is_none() {
         return Err(UpgradeStoreError::Unsafe(
             "durable result completion time malformed",
         ));

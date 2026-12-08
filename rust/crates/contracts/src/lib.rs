@@ -24,7 +24,67 @@ pub use strict_wire::{
     StrictWireError, decode_strict_command_envelope, validate_strict_command_envelope,
 };
 
+/// Local identity of a versioned desired mutation. These strings are persisted
+/// by the Agent and privd; neither extracting them nor classifying a payload authorizes it.
+pub struct DesiredResource<'a> {
+    pub resource_type: &'static str,
+    pub key: &'a str,
+    pub revision: u64,
+    pub effect_kind: &'static str,
+}
+
 impl generated::ocserv::platform::agent::v1::CommandEnvelope {
+    #[must_use]
+    pub fn desired_resource(&self) -> Option<DesiredResource<'_>> {
+        use generated::ocserv::platform::agent::v1::command_envelope::Payload;
+
+        let (resource_type, key, revision, effect_kind) = match self.payload.as_ref()? {
+            Payload::UserCreate(value) => (
+                "user",
+                value.username.as_str(),
+                value.desired_revision,
+                "user_create",
+            ),
+            Payload::UserDisable(value) => (
+                "user",
+                value.username.as_str(),
+                value.desired_revision,
+                "user_disable",
+            ),
+            Payload::UserEnable(value) => (
+                "user",
+                value.username.as_str(),
+                value.desired_revision,
+                "user_enable",
+            ),
+            Payload::UserPasswordRotate(value) => (
+                "user",
+                value.username.as_str(),
+                value.desired_revision,
+                "user_password_rotate",
+            ),
+            Payload::GroupApply(value) => (
+                "group",
+                value.group_name.as_str(),
+                value.desired_revision,
+                "group_apply",
+            ),
+            Payload::CompleteConfigApply(value) => (
+                "config",
+                "ocserv.conf",
+                value.desired_revision,
+                "config_apply",
+            ),
+            _ => return None,
+        };
+        Some(DesiredResource {
+            resource_type,
+            key,
+            revision,
+            effect_kind,
+        })
+    }
+
     /// Classifies payloads executed by privd and bound into root-signed receipts.
     /// This mapping does not authorize execution; each process verifies its own claims.
     #[must_use]

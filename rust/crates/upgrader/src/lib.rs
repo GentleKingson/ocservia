@@ -30,7 +30,7 @@ use crate::fs::{
     require_uuid_v7,
 };
 pub use crate::runner::UpgradeRunner;
-pub use crate::scheduler::{DurableUpgradeResult, UpgradeScheduler, read_recent_results_resilient};
+pub use crate::scheduler::{DurableUpgradeResult, UpgradeScheduler};
 use std::io;
 use uuid::Uuid;
 
@@ -262,7 +262,7 @@ pub enum UpgradeTrigger {
 pub enum ScheduleOutcome {
     /// The intent was committed durably and the fixed unit was started.
     Scheduled,
-    /// An identical durable intent already existed and the fixed unit was
-    /// started again; the runner replays idempotently.
+    /// An identical durable intent already existed. Nonterminal work is
+    /// handed off again; terminal work needs no unit start.
     AlreadyScheduled,
 }

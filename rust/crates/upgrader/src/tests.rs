@@ -98,13 +98,33 @@ fn scheduling_idempotency_conflict_and_active_slot() {
         Err(UpgradeStoreError::ActiveConflict)
     ));
 
-    root.force_state(&intent.operation_id, OperationState::Succeeded);
+    write_terminal(
+        &root.ops().join(intent.operation_id.to_string()),
+        &intent,
+        OperationState::Succeeded,
+        "installed",
+    )
+    .expect("terminal evidence");
     assert_eq!(
         root.scheduler()
             .schedule_and_trigger(&intent)
             .expect("terminal"),
         ScheduleOutcome::AlreadyScheduled
     );
+    fs::remove_file(root.ops().join(".result-count")).expect("simulate pre-index runner");
+    let (reports, _) = root
+        .scheduler()
+        .read_results()
+        .expect("legacy result remains reportable");
+    assert_eq!(reports[0].operation_id, intent.operation_id);
+    assert!(
+        root.scheduler()
+            .schedule_and_trigger(&new_intent([0x44; 32]))
+            .is_err()
+    );
+    root.scheduler()
+        .repair_indexes()
+        .expect("import existing evidence");
     assert_eq!(
         root.scheduler()
             .schedule_and_trigger(&new_intent([0x44; 32]))
@@ -169,6 +189,12 @@ fn runner_input_validation_terminal_replay_and_spool_failure_recovery() {
     let terminal = root.ops().join(t_intent.operation_id.to_string());
     write_terminal(&terminal, &t_intent, OperationState::Succeeded, "installed").expect("result");
     let evidence = fs::read(terminal.join("result")).expect("evidence");
+    write_atomic(
+        &root.ops().join(".result-count"),
+        b"0\n",
+        TempOwner::Schedule,
+    )
+    .expect("simulate interruption before the result index commit");
     root.force_state(&t_intent.operation_id, OperationState::Running);
     assert_eq!(
         root.runner()
@@ -224,6 +250,17 @@ fn boot_resume_completes_only_committed_intents() {
     fs::remove_file(directory.join("intent")).expect("no authorization committed");
     root.scheduler().resume().expect("empty slot");
     assert!(!directory.join("state").exists());
+    fs::remove_file(root.ops().join(".active-operation")).expect("lost index");
+    assert!(matches!(
+        root.scheduler().schedule_and_trigger(&intent),
+        Err(UpgradeStoreError::Unsafe(_))
+    ));
+    root.scheduler()
+        .repair_indexes()
+        .expect("prove the store has no active intent");
+    root.scheduler()
+        .schedule_and_trigger(&intent)
+        .expect("retry original intent");
     write_atomic(
         &root.ops().join(".active-operation"),
         b"../outside\n",
@@ -254,7 +291,7 @@ fn read_recent_results_ordering_drift_and_permissions() {
     )
     .expect("tb");
 
-    let (res, skipped) = read_recent_results_resilient(&root.ops(), 8).expect("res");
+    let (res, skipped) = root.scheduler().read_results().expect("res");
     assert_eq!(skipped, 0);
     assert_eq!(
         (res.len(), res[0].operation_id, res[1].operation_id),
@@ -263,25 +300,51 @@ fn read_recent_results_ordering_drift_and_permissions() {
 
     let a_res = root.ops().join(a.operation_id.to_string()).join("result");
     fs::set_permissions(&a_res, fs::Permissions::from_mode(0o644)).expect("644");
-    let (res, skipped) = read_recent_results_resilient(&root.ops(), 8).expect("isolate unsafe");
+    let (res, skipped) = root.scheduler().read_results().expect("isolate unsafe");
     assert_eq!(
         (skipped, res.len(), res[0].operation_id),
         (1, 1, b.operation_id)
     );
     fs::set_permissions(&a_res, fs::Permissions::from_mode(0o600)).expect("600");
 
-    let mut drifted = a.clone();
-    drifted.operation_id = Uuid::now_v7();
-    write_terminal(
-        &root.ops().join(a.operation_id.to_string()),
-        &drifted,
-        OperationState::Succeeded,
-        "drift",
-    )
-    .expect("td");
-    let (resilient, skipped) = read_recent_results_resilient(&root.ops(), 8).expect("resilient");
+    let drifted = fs::read_to_string(&a_res)
+        .expect("record")
+        .replace(&a.operation_id.to_string(), &Uuid::now_v7().to_string());
+    write_atomic(&a_res, drifted.as_bytes(), TempOwner::Run).expect("drift fixture");
+    let (resilient, skipped) = root.scheduler().read_results().expect("resilient");
     assert_eq!(
         (skipped, resilient.len(), resilient[0].operation_id),
         (1, 1, b.operation_id)
     );
+}
+
+#[test]
+fn indexed_history_rotates_without_consuming_evidence() {
+    let root = TempRoot::new("result-rotation");
+    let scheduler = root.scheduler();
+    let mut ids = Vec::new();
+    for _ in 0..10 {
+        let intent = new_intent([0x43; 32]);
+        scheduler.schedule_and_trigger(&intent).expect("schedule");
+        write_terminal(
+            &root.ops().join(intent.operation_id.to_string()),
+            &intent,
+            OperationState::Succeeded,
+            "installed",
+        )
+        .expect("settle");
+        ids.push(intent.operation_id);
+    }
+    let newest = ids[6..].iter().copied().rev().collect::<Vec<_>>();
+    for history in [&ids[..4], &ids[4..6], &ids[..4]] {
+        let (results, skipped) = scheduler.read_results().expect("feedback");
+        assert_eq!(skipped, 0);
+        assert_eq!(
+            results
+                .into_iter()
+                .map(|item| item.operation_id)
+                .collect::<Vec<_>>(),
+            [&newest[..], history].concat()
+        );
+    }
 }

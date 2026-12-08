@@ -306,8 +306,14 @@ fn command_validation_authorization_tampering_and_semantic_hash_vector() {
         ("node_id_mismatch", |c| {
             c.node_id = Uuid::now_v7().as_bytes().to_vec()
         }),
-        ("command_expired", |c| c.expires_at = Some(ts(100, 0))),
-        ("clock_skew", |c| c.issued_at = Some(ts(401, 0))),
+        ("command_expired", |c| {
+            c.issued_at = Some(ts(99, 0));
+            c.expires_at = Some(ts(100, 0));
+        }),
+        ("clock_skew", |c| {
+            c.issued_at = Some(ts(401, 0));
+            c.expires_at = Some(ts(402, 0));
+        }),
         ("command_authorization_action_mismatch", |c| {
             c.action = "operation.delete".into()
         }),
@@ -321,6 +327,15 @@ fn command_validation_authorization_tampering_and_semantic_hash_vector() {
     for (expected, mutate) in cases {
         let mut env = base.clone();
         mutate(&mut env);
+        if matches!(
+            *expected,
+            "node_id_mismatch"
+                | "command_expired"
+                | "clock_skew"
+                | "semantic_payload_hash_mismatch"
+        ) {
+            authorize_test_command(&mut env);
+        }
         assert_exec_rejected(&mut ex, &env, &ctx, expected);
     }
 

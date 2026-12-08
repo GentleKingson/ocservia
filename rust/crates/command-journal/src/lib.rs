@@ -121,14 +121,16 @@ impl Journal {
         connection.pragma_update(None, "journal_mode", "WAL")?;
         connection.pragma_update(None, "synchronous", "FULL")?;
         connection.pragma_update(None, "foreign_keys", true)?;
-        connection.execute_batch(
-            "CREATE TABLE IF NOT EXISTS agent_metadata (
+        if !existed {
+            connection.execute_batch(
+            "BEGIN IMMEDIATE;
+             CREATE TABLE agent_metadata (
                 key TEXT PRIMARY KEY NOT NULL,
                 value BLOB NOT NULL,
                 CHECK (length(key) BETWEEN 1 AND 64),
                 CHECK (length(value) <= 1048576)
              ) STRICT;
-             CREATE TABLE IF NOT EXISTS command_journal (
+             CREATE TABLE command_journal (
                 idempotency_key BLOB PRIMARY KEY NOT NULL,
                 command_id BLOB NOT NULL,
                 payload_sha256 BLOB NOT NULL,
@@ -144,11 +146,11 @@ impl Journal {
                 CHECK (length(payload_sha256) = 32),
                 CHECK (result IS NULL OR length(result) <= 1048576)
              ) STRICT;
-             CREATE INDEX IF NOT EXISTS command_journal_updated_at
+             CREATE INDEX command_journal_updated_at
                 ON command_journal(updated_at);
-             CREATE UNIQUE INDEX IF NOT EXISTS command_journal_command_id_unique
+             CREATE UNIQUE INDEX command_journal_command_id_unique
                 ON command_journal(command_id);
-             CREATE TABLE IF NOT EXISTS telemetry_buffer (
+             CREATE TABLE telemetry_buffer (
                 batch_id BLOB PRIMARY KEY NOT NULL,
                 priority INTEGER NOT NULL CHECK (priority BETWEEN 1 AND 4),
                 observed_at INTEGER NOT NULL,
@@ -158,27 +160,33 @@ impl Journal {
                 CHECK (length(payload) BETWEEN 1 AND 524288),
                 CHECK (expires_at > observed_at)
              ) STRICT;
-             CREATE INDEX IF NOT EXISTS telemetry_buffer_eviction
+             CREATE INDEX telemetry_buffer_eviction
                 ON telemetry_buffer(priority DESC, observed_at ASC);
-             CREATE INDEX IF NOT EXISTS telemetry_buffer_expires_idx
+             CREATE INDEX telemetry_buffer_expires_idx
                 ON telemetry_buffer(expires_at);
-             CREATE INDEX IF NOT EXISTS telemetry_buffer_observed_idx
+             CREATE INDEX telemetry_buffer_observed_idx
                 ON telemetry_buffer(observed_at);
-             CREATE TABLE IF NOT EXISTS telemetry_drop_counters (
+             CREATE TABLE telemetry_drop_counters (
                 priority INTEGER PRIMARY KEY NOT NULL CHECK (priority BETWEEN 1 AND 4),
                 dropped INTEGER NOT NULL DEFAULT 0 CHECK (dropped >= 0)
              ) STRICT;
-             CREATE TABLE IF NOT EXISTS applied_resource_revisions (
+             CREATE TABLE applied_resource_revisions (
                 resource_type TEXT NOT NULL CHECK (resource_type IN ('user','group','config')),
                 resource_key TEXT NOT NULL CHECK (length(resource_key) BETWEEN 1 AND 64),
                 revision INTEGER NOT NULL CHECK (revision > 0),
                 updated_at INTEGER NOT NULL,
                 PRIMARY KEY(resource_type,resource_key)
-             ) STRICT;",
-        )?;
-        let integrity: String =
-            connection.pragma_query_value(None, "quick_check", |row| row.get(0))?;
-        if integrity != "ok" {
+             ) STRICT;
+             COMMIT;",
+            )?;
+        } else if !connection.query_row(
+            "SELECT count(*)=6 FROM sqlite_schema WHERE
+             (type='table' AND name IN ('agent_metadata','command_journal',
+              'applied_resource_revisions','telemetry_buffer','telemetry_drop_counters'))
+             OR (type='index' AND name='command_journal_command_id_unique' AND tbl_name='command_journal')",
+            [], |row| row.get::<_, bool>(0),
+        )? {
+            // Never recreate missing replay, revision or fence state in an existing DB.
             return Err(rusqlite::Error::InvalidQuery);
         }
         retire_synthetic_effects(&mut connection)?;
@@ -501,22 +509,6 @@ impl Journal {
         .collect()
     }
 
-    /// Runs `SQLite`'s complete consistency check on the active journal connection.
-    ///
-    /// # Errors
-    ///
-    /// Returns a query error or `InvalidQuery` when `SQLite` reports corruption.
-    pub fn integrity_check(&self) -> Result<(), rusqlite::Error> {
-        let result: String =
-            self.connection
-                .pragma_query_value(None, "integrity_check", |row| row.get(0))?;
-        if result == "ok" {
-            Ok(())
-        } else {
-            Err(rusqlite::Error::InvalidQuery)
-        }
-    }
-
     /// Reads the durable connection-owner fencing epoch floor, or zero when
     /// no fence has been accepted yet.
     ///
@@ -622,6 +614,12 @@ fn retire_synthetic_effects(connection: &mut Connection) -> Result<(), rusqlite:
     )?;
     if objects == 0 {
         return Ok(());
+    }
+    // This one-time recovery path already inspects legacy history. Verify
+    // the full database before dropping any duplicate evidence.
+    let integrity: String = tx.pragma_query_value(None, "integrity_check", |row| row.get(0))?;
+    if integrity != "ok" {
+        return Err(rusqlite::Error::InvalidQuery);
     }
     // The old executor committed the effect and terminal record atomically.
     // Drop only duplicate evidence; never infer a terminal result or overwrite one.

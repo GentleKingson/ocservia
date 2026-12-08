@@ -35,8 +35,8 @@ use uuid::Uuid;
 
 use self::effect_binding::{
     adapter_effect, artifact_identity, authorized_effect, deadline_error, decode_cached_response,
-    desired_effect_binding, effect_binding, error, finish_operation, fixed_host_effect,
-    owner_fence, replay_only_response, response_error,
+    effect_binding, error, finish_operation, fixed_host_effect, owner_fence, replay_only_response,
+    response_error,
 };
 use self::receipts::{build_result_proof, terminal_result_error_code};
 use self::validation::{ValidatedRequest, validate_request};
@@ -379,12 +379,12 @@ async fn execute_read(
                 .map(privd_response::Result::UserGroupList),
         ),
         privd_request::Operation::UpgradeResultList(_) => {
-            let root = ctx.upgrades.operations_root().to_path_buf();
+            let upgrades = ctx.upgrades.clone();
             let node_id = ctx.node_id;
             let key = Arc::clone(&ctx.attestation_key);
             let key_id_str = Arc::clone(&ctx.attestation_key_id);
             let blocking_result = tokio::task::spawn_blocking(move || {
-                read_attested_upgrade_results(&root, &node_id, &key, &key_id_str)
+                read_attested_upgrade_results(&upgrades, &node_id, &key, &key_id_str)
             })
             .await
             .map_err(|join_err| {
@@ -408,12 +408,12 @@ async fn execute_read(
 }
 
 fn read_attested_upgrade_results(
-    operations_root: &Path,
+    upgrades: &UpgradeScheduler,
     node_id: &[u8; 16],
     attestation_key: &SigningKey,
     attestation_key_id: &str,
 ) -> Result<privd_response::Result, UpgradeStoreError> {
-    let (results, skipped) = ocservia_upgrader::read_recent_results_resilient(operations_root, 8)?;
+    let (results, skipped) = upgrades.read_results()?;
     if skipped > 0 {
         tracing::warn!(
             skipped,
@@ -862,17 +862,17 @@ async fn reconcile_command(verified: &VerifiedCommand<'_>, adapter: &Adapter) ->
         Ok(None) => {}
         Err(error) => return adapter_error_response(error),
     }
-    let Some(binding) = desired_effect_binding(command) else {
+    let Some(resource) = command.desired_resource() else {
         return response_error(
-            ErrorKind::InvalidRequest,
-            "desired effect binding unavailable",
+            ErrorKind::Unavailable,
+            "authorized effect receipt unavailable",
         );
     };
     let result = adapter
         .desired_effect_observe(
-            binding.effect_kind,
-            &binding.resource_key,
-            binding.effect_revision,
+            resource.effect_kind,
+            resource.key,
+            resource.revision,
             adapter_effect(claims),
         )
         .await

@@ -24,7 +24,7 @@ pub use crate::enrollment::{
     authorize_enrollment_with, enrollment_canonical_v1,
 };
 pub use crate::keyring::{ControllerCommandKeyring, VerifiedCommand, load_verification_key};
-pub use crate::semantic_hash::{semantic_payload_hash_v2, verify_semantic_payload_hash};
+pub use crate::semantic_hash::semantic_payload_hash_v2;
 
 #[cfg(test)]
 use std::os::unix::fs::PermissionsExt as _;

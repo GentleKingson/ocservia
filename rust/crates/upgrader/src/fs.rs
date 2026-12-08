@@ -40,10 +40,7 @@ impl UpgradeLock {
         Ok(file)
     }
 
-    /// The scheduling critical section covers only the durable read, active
-    /// scan, and intent commit - never the unit trigger - so a concurrent
-    /// scheduler for the same command waits briefly here and then observes
-    /// the committed intent as an exact replay instead of being rejected.
+    /// Serializes index access and intent commits, never the unit trigger.
     pub(crate) fn acquire_schedule(operations_dir: &Path) -> Result<Self, UpgradeStoreError> {
         let file = Self::open(operations_dir, SCHEDULE_LOCK_FILE)?;
         rustix::fs::flock(&file, FlockOperation::LockExclusive)

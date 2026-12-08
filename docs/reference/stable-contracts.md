@@ -123,6 +123,15 @@ constraints, so only an exact match across all bound fields replays a stored
 result. Reusing either identifier for a different command, or resending the
 same command under a different hash version, is rejected before execution.
 
+Normal startup checks the journal schema and owner-fence state without scanning
+historical rows. Missing critical tables in an existing journal are not recreated.
+If the Agent detects corruption while running, it stops serving commands rather
+than reconnecting. Before restarting it, stop the Agent, preserve the database
+and any WAL sidecar, and inspect the protected copy with
+`sqlite3 -readonly /path/to/agent.db 'PRAGMA integrity_check;'`. Use the
+[database and recovery matrix](#database-and-recovery-matrix) if the result is
+not `ok`; do not delete or initialize the journal to clear the fault.
+
 Every incoming command is validated and durably persisted as accepted before
 its typed effect runs. The journal transitions the record to `running` before calling privd
 and commits the bounded terminal result before acknowledging completion; if

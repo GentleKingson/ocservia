@@ -225,7 +225,7 @@ impl PrivdClient {
         Ok(response)
     }
 
-    /// Reads the bounded most-recent durable agent upgrade outcomes through
+    /// Reads a bounded sample of recent and historical durable upgrade outcomes through
     /// the fixed read-only privd query. Telemetry treats this as best-effort
     /// evidence: a privd build without the read reports an error the caller
     /// maps to an empty list instead of failing the heartbeat.
