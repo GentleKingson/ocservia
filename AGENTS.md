@@ -12,7 +12,7 @@
 - 同一信任边界的等价规则只实现一次；跨事务状态复验、跨进程鉴权及独立安全校验分别保留。接口须承载消费方隔离或独立测试替身，Package/Crate 须有独立职责；禁止纯透传接口、镜像模型及退化抽象，移除时同步清理直接相关引用。不以搬运代码、压缩格式、删除注释或扩大生成范围制造源码减量。
 - 按[职责与调用方向](docs/architecture.md#ownership-and-task-navigation)定位模块，保持领域、装配及进程边界。节点二进制、hook 与 systemd 单元由原生 DEB/RPM 管理。
 - 代码为实时真相源，`proto/`、`openapi/openapi.yaml` 为协议权威源。禁手改 `control-plane/gen/proto`、`rust/crates/contracts/src/generated`、`web/src/api/generated`；生成前确认其无未提交改动，再 `make generate` 并审阅差异。干净提交上的生成一致性及外部兼容检查见[契约与生成](docs/reference/stable-contracts.md#schema-sources-and-generation)。
-- 协议、CLI/环境变量、部署配置或硬契约变化须同步文档并执行 `make docs-check`；每条规则或流程只维护一个完整描述位置，其余链接引用。
+- 文档以当前源码及协议为准；每条规则或流程只维护一个完整描述位置，其余保留必要摘要及链接。删除过时说明和重复论证，保留冻结契约及代码仍消费的历史证据。协议、CLI/环境变量、部署配置或硬契约变化须同步文档并执行 `make docs-check`。
 
 ## 项目硬契约
 
@@ -39,7 +39,7 @@
 
 ## 交付
 
-- 常规改动完成最小本地检查后可直接 Commit `main`，经明确授权 Push `main`；不强制 PR。CI 失败以修复提交或 `git revert` 恢复，禁止 force push，见[交付流程](docs/development/release-checks.md#development-and-delivery)。
+- 常规改动完成最小本地检查后可直接 Commit `main`，经明确授权 Push `main`；PR、CI 失败恢复及禁止 force push 规则见[交付流程](docs/development/release-checks.md#development-and-delivery)。
 - `Basic CI Result` 与 `Release Check` 均以候选 SHA 为准；正式发布须同一 SHA 的 Release Check 通过并经人工确认打标，见[发布策略](docs/development/release-checks.md#release-policy)。
 - 节制共享宿主机构建与测试负载；收尾仅停止本次启动的进程、删除本次临时文件，测试临时目录不得放源码树。交付列出关键改动、实际检查结果及未验证项。
 

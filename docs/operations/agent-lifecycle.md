@@ -2,7 +2,8 @@
 
 A managed node is an existing ocserv server running the ocservia node daemons alongside it. The local ocserv instance terminates VPN tunnels and forwards traffic, while the ocservia services handle enrollment, health telemetry, and signed administrative commands from the Controller.
 
-The v1.1.0 policy removed software-version admission checks, which means older and newer combinations are not gated or converted automatically. Provision target versions explicitly or redeploy without overwriting retained identity and persistent state. Never reset an existing node's identity to force an installation through. See the [version policy](production-deployment.md#version-policy).
+Use explicitly pinned releases and preserve existing identity and persistent state.
+See the [version policy](production-deployment.md#version-policy).
 
 ## Node states
 
@@ -149,36 +150,13 @@ with `--resume-install` to continue from the protected state.
 
 ### Package verification and staging
 
-For candidate packages delivered over SSH, transfer the exact architecture
-and build to a temporary path on the target. On connection reset or broken
-pipe, remove the partial file before retrying. Retry the transfer at most
-twice, waiting 2 seconds and then 5 seconds. Stop after the final failure or
-any error other than a connection reset or broken pipe. After a successful
-transfer, verify the staged package against the original candidate's artifact
-verification data before handing it to the package manager.
-
-Once its external endpoint is deployed and verified, the operator-hosted thin first-install chain separates each stage (see [Bootstrap launcher hosting](production-deployment.md#bootstrap-launcher-hosting)):
-
-```text
-bootstrap launcher -> exact vX.Y.Z versioned installer -> HTTPS native package
-        -> identity/sealing -> bootstrap enrollment (oit1_ -> obt2_)
-        -> active node + privd attestation -> service activation
-```
-
-The installer downloads the pinned native package over HTTPS. To verify it against a separately obtained digest, pass `--package-sha256 HEX`. It stages the file under root ownership and keeps the package in `/var/lib/ocservia-upgrade/package-spool/` for rollback. A one-token installation then provisions identity, exchanges the installation token, registers privd attestation, and activates the services.
-
-### Build a package locally
-
-Build the release binaries on their target architecture, then package them with nFPM:
-
-```bash
-source scripts/env.sh
-export VERSION=2.0.0 PACKAGE_ARCH=amd64 SOURCE_DATE_EPOCH=1786147200
-export OUTPUT_DIR="$PWD/dist"
-(cd rust && OCSERV_AGENT_RELEASE_VERSION="$VERSION" cargo build --locked --release \
-  -p ocservia-agent -p ocservia-privd -p ocservia-upgrader)
-bash scripts/package-native-agent.sh
-```
+The installer downloads the pinned native package over HTTPS. To verify it
+against a separately obtained digest, pass `--package-sha256 HEX`. It stages
+the file under root ownership and keeps it in
+`/var/lib/ocservia-upgrade/package-spool/` for rollback. Verify manually
+transferred packages against their release artifact verification data before
+installation. Local builds are covered in
+[Build an Agent package](../development/release-checks.md#build-an-agent-package).
 
 ### Native installer packages
 
@@ -204,19 +182,12 @@ sudo install -o root -g root -m 0600 p12-password-seal-private.pem \
 
 ## Enroll the node
 
-The Nodes wizard and unattended `install.sh` workflow use the [one-token installation](#one-token-installation) flow.
+The Nodes wizard and unattended installer use [one-token installation](#one-token-installation).
 Its `oit1_` token expires within 15 minutes, binds the chosen workspace, environment,
 and optional node name or EndpointID, and creates and activates a single node alongside
 its root `privd` attestation key. The browser keeps the token only in the open
 dialog's memory and clears it on expiry, close, or workspace change. If an issuance
 response is lost, check audit records or wait for expiry before issuing another token.
-
-### Use the Nodes page wizard
-
-Open Install node, enter the name, environment, and release, create the token, and run
-the displayed command. The installer prompts once for the token (or reads `--join-token-file`)
-and finishes enrollment, activation, root attestation registration, and startup without
-a second human confirmation.
 
 ### Enroll with the API
 
@@ -247,14 +218,6 @@ tokens and `installation: false` requests are retired and rejected). Keep the
 original identity directory and exact `obt2_` credential when reconciling an
 uncertain response; the standard installer does not load operator-supplied
 credentials from `install.env`.
-
-### Finish enrollment
-
-The token installer finishes root-key registration and startup, then checks
-Controller readiness. Manual Agent CLI enrollment records only the local
-binding; provision the trust files and start the daemons explicitly with the
-steps below. Reconcile a lost enrollment response with the original EndpointID
-and credential before issuing a new token.
 
 ### Recover an uncertain enrollment response
 
@@ -430,15 +393,30 @@ To dispatch the upgrade, the Controller requires the node's typed-command capabi
 
 New upgrade operations start in `queued` and move to `accepted` when the Agent acknowledges scheduling (acknowledgement does not mean completion). As the upgrader restarts the Agent and privd, the node disconnects briefly during normal progress. The Controller determines terminal outcomes strictly from durable evidence: `succeeded` requires the node to reconnect and report the target Agent version along with a successful local terminal result from the upgrader; an explicit local failure closes the operation as `failed`; and a matched rollback closes it as `rolled_back`. If an operation stays unresolved past the reconciliation window (`OCSERV_AGENT_UPGRADE_RECONCILE_TIMEOUT`, defaulting to 30 minutes, valid range 1 minute to 24 hours; not forwarded by the shipped production Compose unless overridden), the Controller closes it as `unknown` and marks its command expired to prevent blind retries. Only one upgrade may run per node at a time, so concurrent requests fail with a conflict until the active operation reaches a terminal state. Every terminal transition appends an audit record capturing the operator, source and target versions, and outcome.
 
-During regular telemetry heartbeats, the Agent queries privd for terminal upgrader outcomes and forwards them to the Controller, which accepts the first valid report per operation and cross-checks it against the node's observed version before marking the upgrade `succeeded`. Privd reads at most eight result candidates per query, trying the newest four first (including any unindexed active candidate) and rotating through older evidence. Privd logs damaged candidates and continues reporting the other verified results in the sample. A telemetry send is not confirmation of Controller persistence: outcomes are never removed from the index or the store because a send succeeded. A missing attested terminal outcome is not upgrade success; unresolved operations reach the `unknown` timeout.
+The Agent reports privd-attested terminal outcomes through telemetry. The
+Controller checks the outcome against the observed version before marking
+`succeeded`. Keep local result evidence after sending; telemetry delivery does
+not confirm Controller persistence. Missing attested results leave operations
+unresolved until the `unknown` timeout.
 
 ### Durable self-upgrade runner
 
-Controller-driven upgrades run outside the Agent and privd processes. When privd accepts a Controller-signed `AgentUpgrade` command, it re-validates the typed release identity (version, SHA-256 digest, and architecture), commits an immutable root-owned intent under `/var/lib/ocservia-upgrade/operations/<operation-id>/`, and starts the on-demand unit `ocservia-upgrader@<operation-id>.service`. The unit uses `Type=exec`, so privd's handoff returns as soon as the runner binary starts, without terminating the process reporting the command result. The template remains on-demand without an `[Install]` section, and the runner refuses to run without a committed intent in the active binding's operations namespace. Agent and privd do not maintain a second package-execution state machine; native package hooks create accounts and directories and restart replaced services, but never decide upgrade success or run a rollback.
+Controller-driven upgrades run in `ocservia-upgrader@<operation-id>.service`,
+outside Agent and privd. Privd verifies the signed version, SHA-256 digest and
+architecture, then commits an immutable intent under
+`/var/lib/ocservia-upgrade/operations/<operation-id>/`. Each directory keeps
+`root:root` mode `0600` records: immutable `intent`, mutable `state`
+(`accepted`, `running`, `succeeded`, `failed`, `rolled_back`), and terminal
+`result`. Only one operation may be active. The intent remains the idempotency
+authority if privd loses its effect-journal completion; a reused operation ID
+with a different signed identity is rejected.
 
-Each operation directory contains three fixed `root:root` mode `0600` records written atomically via write, fsync, and rename: `intent` (schema version, operation and command IDs, target version, package digest, architecture, and semantic payload hash, all immutable once committed), `state` (`accepted`, `running`, `succeeded`, `failed`, or `rolled_back`), and `result` (terminal evidence written upon completion). Replaying the same operation ID with an identical signed identity converges on the committed intent; reusing an operation ID with a different identity is rejected. Only one active operation may exist per node. If privd loses its effect journal between committing the intent and recording completion, the durable intent store is the idempotency authority for this command family.
-
-Scheduling uses the root-only `.active-operation` pointer as the sole active index, under the scheduling lock. The native package enables `ocservia-upgrade-resume.service`, whose `ocservia-upgrader --resume` entry uses this pointer at boot to start the same operation. A committed intent interrupted before its state marker is completed as `accepted`. A later authorized command may replace a slot only when it has no intent, state, or result. The runner preserves `previous-version` and `rollback-reason` across restarts. It writes terminal `result` evidence before adding it to the result index and writing the terminal `state` marker. Replay can complete those last writes but never reinstalls packages or changes that result. The retired `--binding-version` queries and archive-runner migration helpers are no longer supported.
+The root-only `.active-operation` pointer lets
+`ocservia-upgrade-resume.service` resume the same operation at boot. The runner
+preserves `previous-version` and `rollback-reason`. Terminal evidence is written
+before its index and state marker; replay completes interrupted bookkeeping
+without reinstalling packages or changing the result. Native package hooks
+restart replaced services but do not decide upgrade success or rollback.
 
 The scheduler completes interrupted first initialization only when a bounded directory check finds no operation history. Missing or malformed headers, an inconsistent index boundary, or missing or corrupt evidence in the current bounded sample refuse new upgrades. Privd blocks new upgrades for the rest of its process lifetime after finding a damaged candidate. Telemetry continues rotating through other windows and reporting verified results. Neither startup nor admission scans all older slots. If the previously installed runner finishes its own update without publishing a result slot, privd can still attest that exact operation using a valid `.active-operation` pointer and matching durable intent, state, and result. A missing `.result-count` permits only this read-only exception, not new scheduling; a malformed header or interrupted repair does not permit the exception.
 
@@ -476,7 +454,10 @@ On Debian, `sudo dpkg --purge ocservia-agent` performs the same local cleanup, i
 
 The administrator separately selects **Revoke node** in **Nodes** to withdraw trust. Prefer Purge before revocation when pending audit data must still upload. Revocation retains the old node and its audit history. Reusing its name in the same Workspace requires revoking the old node first and using a fresh installation token: enrollment generates a new endpoint and UUID and never adopts the old identity. Purge alone does not free the Controller-side name or revoke trust. Signer bindings are separately disabled as described in [production deployment](production-deployment.md).
 
-## Diagnostics
+## Troubleshooting
+
+Retain the exact release version, host architecture, command output, and
+redacted logs with your incident record.
 
 ### Journal storage monitoring
 
@@ -522,10 +503,6 @@ Startup `service.version`, the Agent version CLI, and heartbeat use the same rel
 
 The default Agent unit permits AF_NETLINK for the transport network monitor. When investigating a netlink initialization warning, inspect the effective unit and drop-ins on the affected host, then check address/route-change observation in an isolated systemd node. A corrected repository default does not explain a historical warning on an existing host. Keep the remaining sandbox settings intact; Controller connectivity or heartbeat delivery alone does not confirm that the local network monitor is healthy.
 
-## Troubleshooting
-
-Retain the exact release version, host architecture, command output, and redacted logs with your incident record.
-
 ### Agent cannot enroll
 
 Confirm that the expected EndpointID matches the one printed from the node's persistent identity directory and that the Controller EndpointID and Relay URL pins have not changed. The expected EndpointID, Controller EndpointID, and identity directory must stay aligned. Changing the Controller pin or replacing the identity directory is a new trust decision.
@@ -534,7 +511,9 @@ Bootstrap and installation tokens are single-use and short-lived. Issue a new to
 
 If the Controller enrollment routes return `404`, the Controller has no `OCSERV_CONTROLLER_ENDPOINT_ID` configured. See [Prepare the configuration](production-deployment.md#prepare-the-configuration).
 
-Configuration-only enrollment without an `oit1_` installation token leaves services stopped until local trust files and `privd` attestation are verified before enabling the daemons.
+Manual Agent CLI enrollment leaves services stopped. Verify local trust files
+and registered `privd` attestation before enabling the daemons; see
+[Start and verify the node](#start-and-verify-the-node).
 
 ### Agent will not start after an upgrade
 

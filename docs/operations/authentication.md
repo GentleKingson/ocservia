@@ -46,12 +46,11 @@ directory and must not mount this file from a shared location.
 Both the production installer and the versioned Controller bootstrap accept and
 forward the authentication origin and session TTL variables, including across
 `--root-lifecycle`. Explicitly exported shell variables override `install.env`,
-even when exported as empty strings. Subsequent lifecycle commands and direct
-`compose.sh` invocations do not read `install.env`, so export the same effective
-configuration (along with the image settings from the validated deployment
-configuration) whenever running them. Always invoke `compose.sh` so secret
-permission checks pass, and verify the installed release's authentication
-settings and secret mounts during rollout and rollback.
+even when exported as empty strings. Use `controller.sh --config /path/install.env
+<command>` for subsequent lifecycle operations. Direct `compose.sh` calls do
+not read the file; export the same validated configuration and image settings
+first. Use the wrapper so secret permission checks run, and verify the installed
+authentication settings and secret mounts during rollout and rollback.
 
 ## Local login from a terminal and 401 diagnosis
 
@@ -224,20 +223,16 @@ reuse it. On an empty database, generate a fresh UUIDv7 outside these SQL
 snippets and substitute it for `<management-workspace-uuidv7>` (do not call a
 database UUID function that produces another UUID version).
 
-#### PostgreSQL
-
-Inspect the Goose migration history.
+Inspect the Goose migration history after the owner migration in step 1:
 
 ```sql
 SELECT version_id, is_applied, tstamp
 FROM public.goose_db_version ORDER BY id;
 ```
 
-Apply the embedded migrations as the schema owner and confirm startup with the
-runtime role. See [version admission](../reference/stable-contracts.md#version-admission).
-
 PostgreSQL stores workspace IDs as `uuid` and timestamps as `timestamptz`. On
-an empty database, create the management workspace:
+an empty migrated database, this is the alternative to the provisioning command
+in step 2:
 
 ```sql
 INSERT INTO workspaces (id, name, slug, created_at, updated_at)
@@ -288,9 +283,9 @@ curl --fail-with-body --silent --show-error \
 Delete the temporary JSON file after the request finishes. An HTTP `204`
 response confirms the password change and revokes every active session for that
 identity (including the current cookie), so the administrator must log in again.
-Failed current-password checks share the account's login failure backoff:
-invalid credentials, stale credentials, or an active cooldown return `401`,
-and password-policy violations return `400`.
+Failed current-password checks use the same backoff policy as login with a
+separate identity-keyed counter. Invalid or stale credentials and an active
+cooldown return `401`; password-policy violations return `400`.
 
 ### Reset the Local administrator password
 
@@ -299,13 +294,11 @@ release runtime, in an interactive terminal, run the command with the same host
 account and protected configuration used for Controller lifecycle commands.
 Quick and Integrated installations use the root lifecycle.
 
-On a Quick installation, load the generated configuration with the release
-runtime's allowlist. For a manual installation, use its protected `install.env`.
+On a Quick installation, use the generated configuration below. For a manual
+installation, substitute its protected `install.env` path.
 
 ```bash
-source deploy/lib/install-env.sh
-install_env_load /etc/ocservia/install.env "${CONTROLLER_INSTALL_ENV_NAMES[@]}"
-deploy/production/controller.sh reset-local-admin
+deploy/production/controller.sh --config /etc/ocservia/install.env reset-local-admin
 ```
 
 The Controller container and PostgreSQL must be running; if the Controller is
@@ -367,7 +360,7 @@ These rate limits run before and separately from password verification. Each
 source table tracks up to 4096 keys (exact IPv4 addresses and normalized `/64`
 IPv6 prefixes) and keeps live one-minute windows in place until they expire so
 an attacker cannot gain fresh quota by cycling IPv6 interface identifiers or
-forcing table evictions. The cross-Controller account failure backoff below
+forcing table evictions. The PostgreSQL-persisted account failure backoff below
 provides a second, account-keyed layer.
 
 In production Compose deployments, the shipped Caddy gateway overwrites
@@ -393,7 +386,7 @@ For gateway addresses and subnet overrides, see
 <a id="local-account-failure-backoff-r2"></a>
 ## Local account failure backoff
 
-Account failure backoff is coordinated across Controllers in the database and
+Account failure backoff persists in PostgreSQL across Controller restarts and
 runs separately from the
 [per-process request budgets](#authentication-request-budgets-and-proxy-trust).
 
@@ -410,7 +403,7 @@ never block each other:
 | Failure threshold | 5 observed incorrect passwords in that window |
 | Cooldown after failure N | `min(300, 2^(N-5))` seconds for N >= 5 |
 | Maximum cooldown | 5 minutes; no permanent automatic lockout |
-| Concurrent account verification | One live 30-second lease across all Controllers |
+| Concurrent account verification | One live 30-second lease per account key in PostgreSQL |
 | Successful login | Clear state atomically with session creation |
 | Capacity | At most 16,384 live username rows per database |
 | Database admission/completion timeout | 2 seconds each |
@@ -429,20 +422,17 @@ When `local_auth_attempts` reaches its 16,384-row capacity, requests for
 untracked usernames fail closed with a generic `503` while already-tracked
 usernames keep their backoff state (live rows are never evicted to admit new
 keys); database or infrastructure failures also return `503`. Abandoned
-verification leases expire after at most 30 seconds. Before replacing local
-login instances, stop the affected instances, keep the database backoff state,
-and verify authentication before returning to service (binary rollback does not
-clear database backoff rows). See
+verification leases expire after at most 30 seconds. When replacing the
+Controller, stop the old process, keep database backoff state, and verify
+authentication before returning to service. Binary rollback does not clear
+backoff rows. See
 [identity, authorization and audit](../reference/stable-contracts.md#identity-authorization-and-audit)
 for request cancellation, lease fencing, and database-clock details.
 
-This mechanism bounds password-guessing throughput per account while keeping
-per-IP throttling active; a targeted attacker can still trigger temporary
-five-minute cooldowns on a known username or saturate the 16,384-row table to
-block untracked usernames temporarily. This dual-layer design follows the OWASP
-[Authentication Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html#login-throttling)
-and
-[Credential Stuffing Prevention Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Credential_Stuffing_Prevention_Cheat_Sheet.html).
+A targeted attacker can trigger temporary cooldowns on a known username or
+saturate the table and temporarily block untracked usernames. Diagnose these
+through the reason codes and summary counters below; do not clear live rows to
+bypass admission.
 
 <a id="authentication-security-logs-r6"></a>
 ## Authentication security logs
@@ -485,8 +475,8 @@ plain username hash). Using HMAC-SHA-256, the Controller derives a dedicated
 logging key from the session key under the domain
 `ocservia/auth-log/account-key/v1\0`, and then computes the account HMAC over
 the normalized username under the domain
-`ocservia/auth-log/local-account/v1\0`. Values correlate across Controllers
-that share the same session key and rotate whenever the session key rotates.
+`ocservia/auth-log/local-account/v1\0`. Values correlate across restarts with
+the same session key and change whenever that key rotates.
 Protect both the logs and the session key as restricted security material and
 never expose them to clients, because anyone holding the session key can
 enumerate usernames against `account_ref`.
@@ -530,8 +520,8 @@ Session endpoints live under `/api/v1` and use `Content-Type: application/json`:
 | `POST /auth/change-password` | `{"current_password":"...","new_password":"..."}` | 204, all old sessions revoked; re-login required |
 
 All mutating endpoints require a valid HTTPS `Origin` matching
-`OCSERV_PUBLIC_ORIGIN`. Password change and audit commit together; no second
-authorization identity or approval header is required.
+`OCSERV_PUBLIC_ORIGIN`. Password change and audit commit together. Complete
+request and response schemas are in [OpenAPI](../../openapi/openapi.yaml).
 
 ## Deployment checks
 

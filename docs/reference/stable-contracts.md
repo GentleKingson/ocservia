@@ -2,9 +2,7 @@
 
 This document lists the rules that must not break: invariants, protocol generation rules, receipts, and the database artifact and recovery contracts. Operator steps live in [Production deployment](../operations/production-deployment.md), [Agent lifecycle](../operations/agent-lifecycle.md), [Authentication](../operations/authentication.md) and [Incident recovery](../operations/incident-recovery.md). The frozen byte formats are [command authorization v1](../development/command-authorization-v1.md) and [semantic hash v2](../development/command-semantic-hash-v2.md).
 
-The published [v1.1.0 policy reset](../operations/production-deployment.md#version-policy) replaced the software-version windows, historical release matrix, and schema-compatibility admission rules from the 1.0 policy, removing the software-version guards and legacy compatibility entrypoints. The [release notes](https://github.com/GentleKingson/ocservia/releases/tag/v1.1.0) record acceptance for `v1.1.0` itself, but every subsequent candidate must pass its own validation. Runtime protocol negotiation, command authorization, artifact digest checks, durable state invariants, migration content integrity, and live readiness probes remain active contracts without acting as a software-version fence.
-
-Each candidate build is validated against its exact artifacts on the supported architectures, deployment modes, and the supported PostgreSQL 18.x database backend. Matching version strings, unchanged protocol numbers, or passing unit tests do not guarantee cross-version runtime compatibility. Historical matrices, exclusions, and test records from the 1.0 line remain archived in the [published 1.0 inventory](https://github.com/GentleKingson/ocservia/blob/d420b22018596d6741d55fa56bd19c4a767e5817/docs/reference/stable-contracts.md). The entrypoints removed after 1.0 are no longer part of current acceptance, and existing published release artifacts remain unchanged.
+Runtime protocol admission, authorization, artifact digests and persistent-state checks apply independently of software version strings. Release qualification and its coverage limits live in [Release policy](../development/release-checks.md#release-policy).
 
 ## Contract owners
 
@@ -23,14 +21,15 @@ Each candidate build is validated against its exact artifacts on the supported a
 
 ### Command states
 
-A command moves through separate states, and each state proves only what its name says.
+| Stage | Evidence and meaning |
+| --- | --- |
+| HTTP `202 Accepted` | The operation, typed signed command, outbox event and audit intent committed atomically. No node execution is implied. |
+| Dispatched | `transportd` wrote the frame to the Agent stream. Its acknowledgement confirms the stream write only. |
+| Agent accepted / running | The Agent durably recorded acceptance, then marked the command running before calling privd. Neither is terminal. |
+| Succeeded / Failed | A terminal result for the exact command is durably recorded. Privileged results require a verified [privd receipt](#privd-receipt-v1), including terminal rejections. |
+| Unknown | Evidence cannot settle the outcome: a send lease expired, the stream ended before a terminal result, or a required receipt is absent or invalid. |
 
-- Accepted: the HTTP request returned `202 Accepted`. The operation, the typed signed command, the outbox event and the audit intent were committed in one database transaction. Acceptance says nothing about delivery or execution.
-- Dispatched: the outbox worker claimed the row and `transportd` wrote the frame to the Agent stream. A transport acknowledgement means only that the frame was written. It does not mean the Agent accepted or executed the command.
-- Executed: the Agent journal holds a terminal result for the exact command. A privileged result also needs a verified privd receipt (see [Privd receipt v1](#privd-receipt-v1)). Only a verified privd receipt or a terminal Agent journal entry settles a result.
-- Unknown: the outcome cannot be proven, for example after a lost acknowledgement, an expired send lease, a stream that closed before a terminal frame, a missing or malformed proof, or a rejected privileged result without a valid receipt.
-
-An `Unknown` command is never guessed and never resent for execution. It is reconciled with query-only delivery, and the Controller sends a retry only after authenticated durable evidence proves that the effect is absent. The state is also unknown when a privileged outcome carries no verified receipt: later telemetry, daemon health, missing error logs, or database timestamps do not settle it. Clients render the persisted Operation lifecycle and never treat `202 Accepted` or a transport acknowledgement as completed execution. The operator procedure is in [Unknown command reconciliation](../operations/incident-recovery.md#unknown-command-reconciliation).
+Clients render the persisted Operation lifecycle. Recovery retains the original command identity and uses query-only delivery before any authorized retry; see [Matched-release recovery boundary](#matched-release-recovery-boundary) and the [operator procedure](../operations/incident-recovery.md#unknown-command-reconciliation).
 
 ### Controller delivery
 
@@ -49,19 +48,11 @@ Outbox workers claim pending rows using `FOR UPDATE SKIP LOCKED`, acquire a
 single bounded lease per node, and commit that claim before calling
 `transportd`.
 
-A transport acknowledgement indicates only that the frame was written to the
-Agent stream; it is recorded after the RPC returns and does not imply that the
-Agent accepted or executed the command. The execution result arrives
-asynchronously. If the transport send fails before completion, the worker
-releases its claim and retries the identical signed envelope after one second,
-relying on the Agent journal to replay the stored result if the earlier attempt
-already arrived. If a worker's lease expires while a send is in flight, the
-attempt transitions to `unknown` because the stream write may or may not have
-reached the Agent. The Controller never guesses an outcome or resends the
-command for execution. Instead, it issues a re-signed `RECONCILE_ONLY`
-follow-up that queries the Agent journal up to the bounded attempt limit. Only
-when reconciliation proves that the effect never occurred may the Controller
-sign and send a `RETRY_IF_EFFECT_ABSENT` command.
+Definite pre-send failures release the claim for retry after one second with
+the identical signed envelope. Ambiguous transport errors retain the sending
+lease; expiry moves the attempt to `unknown` and triggers a re-signed
+`RECONCILE_ONLY` query under the original command ID. Execution results arrive
+asynchronously. Retry admission follows the [recovery boundary](#matched-release-recovery-boundary).
 
 Command envelope protocol `1.2` keeps its signed `expires_at` as the immutable
 execution deadline. The first transition to `RECONCILE_ONLY` reserves at least
@@ -94,13 +85,10 @@ a replacement intent or call `transportd` to mask a database error, and
 repeating bookkeeping for an already committed transition is idempotent even
 before an Agent result arrives.
 
-Clients inspect operation progress with `GET /api/v1/operations/{operation_id}`.
-The separate operation event stream is retired; durable operation history remains,
-and [platform SSE](#event-streams) can signal when to refresh REST state.
-`/api/v1/operations/queue-metrics` reports unpublished event count, oldest age,
-queue depth, and `unknown` count for the authorized workspace. Dispatch and recovery rely
-only on the worker polling the PostgreSQL outbox every 200 ms and reaping
-expired leases once per second.
+Clients inspect operations through REST, using [platform SSE](#event-streams)
+to trigger refreshes. Queue metrics report unpublished count, oldest age, queue
+depth and `unknown` count for the authorized workspace. In-memory wakeups
+accelerate dispatch; polling every 200 ms and reaping once per second backstop them.
 
 On the Controller side, the configured database backend persists structured
 command results alongside their semantic hash version (`2` for canonical CBOR
@@ -123,16 +111,11 @@ constraints, so only an exact match across all bound fields replays a stored
 result. Reusing either identifier for a different command, or resending the
 same command under a different hash version, is rejected before execution.
 
-Normal startup checks the journal schema and owner-fence state without scanning
-historical rows. Missing critical tables in an existing journal are not recreated.
-First initialization publishes a fully committed journal atomically without replacing
-an existing file, so interruption before publication leaves the live path absent.
-If the Agent detects corruption while running, it stops serving commands rather
-than reconnecting. Before restarting it, stop the Agent, preserve the database
-and any WAL sidecar, and inspect the protected copy with
-`sqlite3 -readonly /path/to/agent.db 'PRAGMA integrity_check;'`. Use the
-[database and recovery matrix](#database-and-recovery-matrix) if the result is
-not `ok`; do not delete or initialize the journal to clear the fault.
+Startup checks the journal schema and owner-fence state without scanning
+historical rows or recreating missing critical tables. First initialization
+atomically publishes a committed journal without replacing an existing file.
+Runtime corruption stops command service. Preserve the journal and WAL and
+follow [incident recovery](../operations/incident-recovery.md#unknown-command-reconciliation).
 
 Every incoming command is validated and durably persisted as accepted before
 its typed effect runs. The journal transitions the record to `running` before calling privd
@@ -153,16 +136,6 @@ inspects durable state without running side effects, and
 recorded proof that the effect is absent. If reconciliation finds a matching
 completed effect, it returns that result without re-executing the command.
 
-Uncertain `ServiceReload` outcomes require manual operator reconciliation
-because querying service status cannot prove whether a reload took place.
-`SessionDisconnect`, `SessionTerminate`, `IpBanRemove`, and `ServiceReload`
-are never retried on an unsigned `effect_absent` report. The Controller keeps
-them `unknown` for reconciliation or manual handling, and privd answers a
-`RETRY_IF_EFFECT_ABSENT` grant for these kinds only by replaying an existing
-signed result, never by executing again. A `Rejected` result for a command
-that requires a privd receipt is also kept `unknown` unless it carries a valid
-proof.
-
 Mutating commands execute serially on the node, with inbound command streams
 capped at eight per Agent connection. Delivery mode stays outside the semantic
 hash because it governs recovery flow and leaves the command's target side
@@ -175,48 +148,28 @@ reconstruct a lost Agent journal entry only from an exact durable effect
 identity in privd; a matching current configuration file hash by itself never
 proves that an earlier command executed.
 
-You can run the Rust workspace tests (including the command-journal and Agent crash-boundary suite) locally with:
-
-```bash
-make rust-check
-```
-
-Basic CI runs this full workspace check in the `rust` job. The test matrix exercises duplicate deliveries,
-lost acknowledgements, daemon restarts, process aborts at every persistence and
-effect crash point, idempotency-key and command-ID collisions, cross-language
-semantic hash vectors, explicit retry-after-absence flows, command expiry,
-clock skew, revision and capability mismatches, cancellation, payload size
-bounds, and SQLite read-only, disk-full, and corruption faults.
-
 ### Session and command matrix
 
 On the private Unix socket, `transportd` assigns a UUIDv7 `connection_id` before `AuthorizeSession`. The Controller stores that ID with the node and the allocated `session_epoch`. `transportd` uses the same ID in connection events and VPN audit requests, so an exact disconnect releases the persisted term even after a Controller restart.
 
 The table below summarizes runtime admission rules enforced by [`enrollment.Service.AuthorizeSession`](../../control-plane/internal/enrollment/service.go), [`transportd`](../../rust/crates/transportd/src/lib.rs), [`Agent`](../../rust/crates/agent/src/session.rs), and `privd`:
 
-| Offered state | Required behavior / upgrade path | Existing verification |
-| --- | --- | --- |
-| Session major other than 1; minor other than 1 (including retired grantless `1.0`) | Protocol `1.0` / grantless sessions are retired. Controller returns `INCOMPATIBLE_PROTOCOL` or `UPGRADE_REQUIRED`, and `transportd` and `Agent` fail closed without issuing or accepting a grantless session. Deploy matched `1.1` Controller/`transportd` and node packages. | Transport handshake and Agent session grant tests. |
-| 1.1 with missing or mismatched sealing descriptors | Controller returns `CAPABILITY_REJECTED` without opening an owner session or issuing a grant. Local installation probes do not open a runtime session. | Enrollment lifecycle integration test. |
-| 1.1 missing/invalid grant, wrong capabilities or stale owner fence | Reject the command and refresh the authorized session or owner fence term. Advertising fencing capability alone does not grant execution authority. | Session and fence signing goldens plus Agent and transport authority tests. |
-| Privileged operation without registered receipt capability/key | Fail closed in production. Register the root receipt key, upgrade to a matched node package, and confirm the negotiated capability before dispatching mutations. | Attestation safety and missing-root-receipt tests. |
-| Unknown command field, wrong wire type or truncated nested message | Reject during wire decoding before journaling or executing any side effect, even if the outer signature or hash appears valid. | Shared strict-wire corpus and descriptor-drift checks. |
-| Uncertain non-idempotent mutation, including matched releases | Leave the operation in `Unknown` unless authenticated durable evidence proves the outcome, and pause conflicting writes until operator reconciliation finishes. | [Matched-release recovery boundary](#matched-release-recovery-boundary); strict recovery probes preserve their recorded outcomes. |
-| Semantic hash v2 | Recompute and verify semantic hash v2 (v1 has been removed and is rejected). Unknown, missing, or mismatched hashes and same-ID cross-version journal collisions fail closed. | Shared semantic hash v2 goldens and Agent hash-version-conflict tests. |
-| Config revision drift | Authorization revisions and applied configuration revisions are tracked separately: `Plan` binds `config_expected_revision`, and `Apply` binds the current and candidate hashes alongside the target revision. Stale or gapped transitions are rejected and recovered from durable evidence. | ConfigPlan lookup/Apply tests and Agent/adapter revision, restart, and recovery tests. |
-| Historical/unattested CSR or lost P12 credentials | Reject unattested migration-era CSRs and require a fresh attested CSR. Encrypted P12 bundles remain bounded and single-use, and web download credentials live only in the active browser tab's memory until expiry. | Certificate and secret integration tests, OpenSSL adapter tests, and Web certificate workflow-reference recovery tests. |
-
-The 26-vector strict-wire test corpus (covering all 20 command payload variants), Go reflection checks, Rust descriptor-mutation tests, and canonical CBOR signing/grant/receipt goldens cover all reachable command fields, including complete-configuration payloads; see [focused commands](../development/release-checks.md#command-wire-contracts). Passing wire-fixture tests verifies current decoder strictness and does not certify runtime compatibility with older published Agent binaries.
+| Offered state | Admission |
+| --- | --- |
+| Session protocol other than `1.1`, including retired grantless `1.0` | Reject with `INCOMPATIBLE_PROTOCOL` or `UPGRADE_REQUIRED`; deploy matched packages. Session `1.1` is distinct from command envelope `1.2`. |
+| Missing or mismatched enrolled sealing descriptors | `CAPABILITY_REJECTED`; no owner session or grant. Local probes do not open a runtime session. |
+| Missing/invalid grant, unnegotiated capability or stale owner fence | Reject; refresh the authorized session and owner term. |
+| Privileged command without registered receipt capability/key | Reject before dispatch. |
+| Unknown command fields, wrong wire types or truncated nested messages | Reject before journaling or effects, even with an otherwise valid signature. |
+| Unsupported or mismatched semantic hash | Reject, including removed v1 and same-ID hash-version collisions. |
+| Configuration revision drift | Reject stale or gapped transitions; authorization, desired effect and applied configuration revisions remain separate. |
+| Historical unattested CSR | Require a fresh attested CSR. Lost P12 download credentials cannot be recovered. |
 
 ### Matched-release recovery boundary
-
-Even when the Controller, `transportd`, `Agent`, `privd`, and `upgrader` all come from the same release, an interrupted non-idempotent mutation is not guaranteed to self-heal automatically. Seeing the node online with a fresh fenced session and a healthy `ocserv` process does not prove whether an in-flight reload ran before the interruption or whether re-running it is safe.
 
 Automated query-only reconciliation (`RECONCILE_ONLY`) can settle an ambiguous command only when it recovers an authenticated `privd` receipt or an existing terminal entry in the `Agent` journal. It never infers completion from current daemon health, missing error logs, or database row timestamps. Before marking an operation terminal, reconciliation verifies the exact command ID, semantic hash and version, operation/idempotency identity, authorization revision, owner-fence lineage, `Agent` journal entry, and signed root receipt. If any piece is missing or inconsistent, the operation remains `Unknown`.
 
 While an operation is `Unknown`, operators must pause conflicting writes to that node or resource. Do not delete the local SQLite journal or root effect store, hand-edit database tables, reset node `EndpointID`s, or resubmit the mutation under the same or a new idempotency key. Read-only reconciliation queries are safe. The explicit `RetryIfEffectAbsent` path may be used only after cryptographic proof confirms that no privileged effect occurred on the host (a stopped or healthy daemon does not by itself prove effect absence, and upgrading the node package does not reconcile pending commands). `SessionDisconnect`, `SessionTerminate`, `IpBanRemove`, and `ServiceReload` are never re-executed through that path; privd only replays an existing signed result for them. For step-by-step operator instructions, see [Unknown command reconciliation](../operations/incident-recovery.md#unknown-command-reconciliation).
-
-In automated validation suites, strict recovery probes keep their recorded pass/fail status: a later passing run does not clear an earlier `Unknown`, and a scoped `EXPECTED-UNKNOWN` classification requires captured evidence of the unresolved command, query-only reconciliation, preserved node identity and journal state, absence of duplicate mutations, and paused conflicting writes. Missing test evidence is recorded as `NOT RUN` or `BLOCKED`.
 
 Before performing a [Controller rollback](../operations/production-deployment.md#rollback), an [Agent rollback](../operations/agent-lifecycle.md#upgrade-and-rollback), or a [database recovery](../operations/incident-recovery.md#database-recovery), stop affected writers and command dispatch, reconcile in-flight work, and preserve both the Agent's SQLite journal and the Controller's operation, command, and result tables. Recover through a forward fix or a planned isolated restore (see [Database and recovery matrix](#database-and-recovery-matrix)), and never delete the local journal or clear replay protection to force an older binary to start. Across upgrades and rollbacks, preserve the matched Agent/privd/upgrader package set, Controller trust, endpoint identity, local journals, and root effect and key state, since replacing package binaries alone does not reconcile unknown commands.
 
@@ -229,9 +182,6 @@ Four typed commands govern active VPN sessions, IP bans, and the local daemon:
 - `ip_ban.remove` targets one canonical IPv4 or IPv6 address;
 - `service.reload` targets only `ocserv.service`.
 
-Reloading the VPN daemon requires an authenticated workspace administrator session. It
-does not require a second authorization identity or approval record.
-
 Every mutation request supplies a reason string, a unique `Idempotency-Key`, an optional `ttl_seconds` (1 to 300, defaulting to 60), and the current node revision in `If-Match` or `expected_version`. Session commands must also include the boot ID reported by the node API. When the Controller accepts a request, the endpoint returns `202 Accepted` with an asynchronous Operation record. Clients must render that Operation's persisted lifecycle state and never treat initial queueing or transport dispatch as completed execution.
 
 Idempotency keys are scoped to the workspace and bind the target node, typed command payload, expected revision, delivery parameters, acting principal, authorization action, reason, and TTL. Reusing an idempotency key for a different node or mutation payload fails with a conflict. Request and trace IDs identify an individual HTTP attempt and may vary across identical replays.
@@ -242,9 +192,7 @@ The privd daemon never executes arbitrary shell strings. It maps the four comman
 
 `occtl terminate` exists only from ocserv 1.4.2. The Agent negotiates `ocserv.session.terminate` for a session only when privd reports that version (enrollment keeps the static capability set). The privd daemon rejects a terminate on an older or unparsable version before running a child process, which is a definite failure rather than `unknown`.
 
-Duplicate deliveries replay the result already recorded in the local journal. If an execution outcome is interrupted or ambiguous, the command remains `unknown`. A privileged result without a verified privd receipt stays `unknown`; the Controller result handler (`control-plane/internal/transportevents/result.go`) converts an unverified privileged result to `unknown` and does not accept it as terminal. Later node telemetry, the absence of the session or IP ban, and daemon health never settle the result and never justify a retry. `session.disconnect`, `session.terminate`, `ip_ban.remove` and `service.reload` are never re-executed after an uncertain outcome; privd only replays an existing signed result for them. Only persisted, signed proof of effect absence can authorize the explicit retry path of other command kinds.
-
-Each command type uses a distinct protobuf oneof tag and requires the node to advertise the corresponding capability, so unsupported commands are rejected before dispatch. Before rolling back a Controller or Agent binary, stop creating and dispatching these four command types and allow all nonterminal Operations to drain or reconcile. Keep both the Agent SQLite journal and the Controller command history intact so duplicate deliveries and `unknown` outcomes remain reconcilable. When an older binary cannot read the schema state, see [Database and recovery matrix](#database-and-recovery-matrix).
+Each command requires its corresponding negotiated capability. Duplicate and uncertain deliveries follow the [Agent journal](#agent-journal) and [recovery boundary](#matched-release-recovery-boundary), including the prohibition on re-executing these four kinds after an uncertain outcome.
 
 ### Privd receipt v1
 
@@ -501,20 +449,9 @@ permission. Reusing an idempotency key returns the original operation only for
 the same intent; different content conflicts. A fresh key must still satisfy
 current plan, node revision and active-operation guards.
 
-Wire messages are generated from the Protobuf and OpenAPI contracts, backed by
-shared Go and Rust canonical hash vectors and strict-wire negative tests that
-cover the complete-profile payloads without altering existing v1 or v2 hashes.
 If any command, hash, fence, root effect, journal, or receipt evidence is
 missing or inconsistent, the operation stays `Unknown` and is never cleared
 automatically or resent as a fresh mutation.
-
-Release acceptance requires passing focused protocol, Controller transaction,
-root path, and TLS unit tests together with end-to-end native parser, apply,
-reload, exact byte-level rollback, maintenance restart, and browser checks.
-[Release policy](../development/release-checks.md#release-policy) defines the
-required exact-candidate business and native package gates across both
-supported CPU architectures. Contract review, unit tests, or checks from
-earlier candidates do not satisfy release acceptance.
 
 ### Node-local TLS provisioning
 
@@ -563,19 +500,6 @@ optionally include a single `route` directive set to one canonical IPv4 CIDR or
 `default`. The `auth` and `socket-file` directives are locked to their fixed
 production paths, and callers cannot supply custom TLS file paths, `include`
 directives, or hook scripts.
-
-The node detail page in the Web console submits complete-profile plans. Once a plan
-validates without warnings, it records the logical candidate hash, exact
-materialized file hash, previous file hash, revision, and expiry for the administrator to inspect before apply. Replaying an apply request cannot authorize
-a different operation. During apply, privd re-verifies the TLS bundle and runs
-the native `ocserv` parser over the complete file before atomically replacing
-`/etc/ocserv/ocserv.conf` and reloading the daemon, restoring the exact
-previous file bytes if any post-reload health check fails.
-
-If an apply ends in an uncertain state, never submit a new apply request or
-hand-edit the Agent journal, root effect store, or Controller database rows;
-preserve all command, hash, fence, and receipt records and follow the
-[matched-release recovery boundary](#matched-release-recovery-boundary).
 
 ## Enrollment and transport
 
@@ -673,40 +597,17 @@ after its exact tombstone is applied. Controller event ingress checks every
 incoming event's node ID and `EndpointID` against active database trust,
 rejecting events from any lingering revoked session before convergence finishes.
 
-When the revocation request itself completes the trust update and then
-the connection close, it records them on the queued task for that node,
-endpoint, revision, and reason, so the worker does not retry a close whose
-connection is already gone. A failed close stays pending, and any other intent
-stays with the worker.
+Trust updates are idempotent for the exact node, endpoint, state and revision.
+The durable task records acknowledged update and close steps separately; a
+failed close retries without resending the update. `CloseNode` returning
+`NOT_FOUND` satisfies current absence, without proving which request closed
+the connection. `GetNodeConnection` is a snapshot, not a historical receipt.
+Restart loads authoritative trust but does not settle lost acknowledgements.
 
-An RPC timeout, cancellation, or unavailable response can occur before or after
-the mutation. That error and later connection snapshots do not prove the
-historical result. An identical trust update is idempotent for the same node,
-EndpointID, state, and revision. Applying a higher revision can itself close
-the old connection.
-
-`CloseNode` removes the current connection; its `NOT_FOUND` response is treated
-by the Go client as satisfied current absence. That response does not identify
-which earlier operation, if any, closed the connection. `close_applied` records
-satisfaction of the existing close contract, not a durable receipt for a
-particular historical close. `GetNodeConnection` exposes a current in-memory
-snapshot, not an operation receipt. Restart loads authoritative database trust
-into transportd's in-memory policy before accepting connections, without
-reconstructing lost RPC acknowledgements or settling queue records. A failed or
-nonmatching `RecordSynchronized` can leave work pending even after transport
-effects ran. The API logs a persistence error without undoing committed
-revocation. See the [read-only incident checks](../operations/incident-recovery.md#revocation-committed-with-synchronization-pending).
-
-When claiming trust-convergence work, the worker computes lease deadlines from
-a fresh database wall-clock read after acquiring the claim lock, and uses the
-retained attempt counter to fence late RPC responses even if the same worker
-reclaims the same revision, so equal or older revisions cannot overwrite newer
-intent. Each claim holds a 10-second lease that the worker renews before every
-external call and at one-third lease intervals while a transport RPC is in
-flight. Losing lease renewal cancels the in-flight RPC. The worker runs a final
-renewal check before writing completion bookkeeping so a delayed response cannot
-clobber a superseding update. If closing a revoked connection fails, the worker
-retries the close without re-sending the already acknowledged trust update.
+Claims use the database wall clock, a renewable 10-second lease and a retained
+attempt counter. Late responses cannot complete a superseding intent; losing
+the lease cancels the RPC. Persistence errors leave the task pending without
+undoing revocation. See [incident checks](../operations/incident-recovery.md#revocation-committed-with-synchronization-pending).
 
 During the regular Agent handshake, the Agent advertises its supported
 capabilities and the Controller returns the sorted intersection with the node's
@@ -845,11 +746,6 @@ published as telemetry. In every such case `transportd` emits the `unknown`
 result that the Controller must reconcile instead of treating it as a clean
 failure or resending it as a new command.
 
-`transportd` requires one to eight `--controller-verification-key-file` flags
-and uses those pinned public keys to verify every Controller-signed
-`SessionGrantV1` (including monotonic `session_epoch`) before authorizing
-Agent sessions.
-
 Trust synchronization calls return `applied`, `stale`, or `rejected` along with
 the exact retained state and revision, and connection side effects run only
 after an authoritative transition advances that retained state. Once an
@@ -857,35 +753,11 @@ after an authoritative transition advances that retained state. Once an
 a stale message or a higher-revision `Active` update cannot reactivate or
 rebind a revoked endpoint.
 
-The Rust workspace pins unmodified Iroh crates in `Cargo.toml` (version in
-`toolchains.lock` and `Cargo.lock`), with the full dependency graph locked in
-`Cargo.lock`. Production Agent and
-`transportd` launchers configure a single dedicated Relay URL (`RELAY_URL_A` /
-`OCSERV_RELAY_URL_A`), and production supports only one dedicated Relay (see
-[Dedicated Relay](../operations/production-deployment.md#dedicated-relay)).
-
-Internal transport or relay behavior can shift across patch releases without
-altering the Go gRPC contract, so any Iroh patch update must still pass direct, relay, ALPN-rejection, path-event, shutdown,
-dependency, audit, and license checks.
-
-The standalone Relay has a separately reviewed lock and archive checksum; see [Relay build](../architecture.md#relay-build). The Rust base image tag identifies the compiler, not the endpoint or Relay protocol version.
-
-Rolling back to an older protocol-compatible binary is not automatically safe
-from a security standpoint: older Iroh releases reintroduce the oversized Relay
-batch and predictable mapped-address flaws, and building Relay from its upstream
-lockfile reintroduces an older `rustls` advisory. When rolling back, use a prior
-build that already includes those security fixes, or isolate the affected
-service without disabling authentication or resetting journals and revisions.
-Upgrade `transportd` and Agents without altering keys, ALPN strings, session
-grants, or authorization revisions. Production upgrades always require an
-explicit version inventory, authorization, and maintenance window. When
-servicing the Relay, preserve its URL and TLS material, and after bringing it
-back online verify that Agents establish fresh connections and reconcile pending
-command results.
-
-During incident recovery, preserve bootstrap tokens, endpoint bindings, node
-capabilities, and the Controller identity key (see
-[database recovery](../operations/incident-recovery.md#database-recovery)).
+Production launchers configure one dedicated Relay URL (`RELAY_URL_A` /
+`OCSERV_RELAY_URL_A`). Dependency and Relay build inputs are described in
+[Relay build](../architecture.md#relay-build); lifecycle and recovery steps
+live in [Production deployment](../operations/production-deployment.md#dedicated-relay)
+and [Incident recovery](../operations/incident-recovery.md).
 
 ### Controller history compaction
 
@@ -1095,12 +967,6 @@ Accounts that have expired or were disabled by an administrator or another polic
 
 Before intervening manually, stop the scheduler and pause affected API writes, then reconcile any active node commands. Rolling back user or group state is always a forward desired-state mutation. Submit the prior group membership list, or issue an explicit enable or disable against the current resource revision (enable and disable toggle only the lock marker in `/etc/ocserv/ocpasswd` without touching the password hash or group column). Keep all desired and observed state rows, Agent journals, privd desired-effect records, and policy, usage, and enforcement history intact. Recover from incompatible database state as described in [Database and recovery matrix](#database-and-recovery-matrix).
 
-## Current application acceptance
-
-Candidate builds are gated by [Release Check](../development/release-checks.md#release-policy). It does not exercise a live production Compose deployment, VPN traffic, node upgrades, or backup and restore. The project does not maintain a cross-version native upgrade or migration matrix; target-version regression fixtures test the upgrade mechanism itself without promising compatibility with historical releases.
-
-Nodes that advertise `ocserv.config.complete.plan` and `ocserv.config.complete.apply` follow the [complete node-local TLS profile](#node-local-tls-provisioning). `Apply` performs a daemon reload only, so startup-only settings (authentication mode, listeners, worker privilege settings, socket paths, and TLS file paths) must match the active protected configuration. Acceptance requires end-to-end VPN client authentication, verified rollback, and durable state recovery beyond simple config-parser or `occtl` status checks.
-
 ## Identity, authorization and audit
 
 Controller startup validates the authenticated audit checkpoint and its trailing
@@ -1119,19 +985,15 @@ A bounded retention job can clear aged reason strings and before/after detail su
 
 ### Local authentication core
 
-The internal `auth.Service` backs local single-administrator authentication, provisions the initial administrator through `BootstrapLocalAdmin`, and verifies passwords through `AuthenticateLocal`.
-
 Password hashes live only in `local_credentials`, keyed by `identity_id`. Local identities set their issuer to `local` and their subject to the normalized username (trimmed, lowercased, up to 128 bytes, starting with an ASCII letter or digit and containing only ASCII letters, digits, `.`, `_`, and `-`). Bootstrap and password changes both enforce the eight-character minimum in `ValidateNewPassword` before hashing. Historical 1..1024-byte credentials continue to verify as stored. See the [Local password policy](../operations/authentication.md#local-new-password-policy).
 
 Credential hashing uses `golang.org/x/crypto/argon2` Argon2id v19 with a 16-byte random salt, a 32-byte tag, and self-contained PHC parameter strings. New hashes are written at 19 MiB memory, two passes, and one lane in line with the [OWASP recommendation](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html#argon2id). Verification honors the stored parameters within hard resource caps (at most 64 MiB, five passes, and four lanes). Login attempts for nonexistent usernames run a dummy Argon2id verification at the current write cost to equalize timing. Before inserting a session, local login locks the bound identity and credential and rechecks disabled status and the verified credential hash.
 
-Local login depends on the release's complete backend schema, including `local_auth_attempts` and its expiry index. The runtime database role needs only SELECT/INSERT/UPDATE/DELETE on that table, never Owner or TRUNCATE privileges. Before reading a credential or running the KDF, `AuthenticateLocal` acquires a database-backed single-flight lease in a short transaction, then runs Argon2id verification after committing so no database connection or row lock is held during hashing. Only an observed wrong password records a failed attempt. When authentication succeeds, the session-creation transaction clears the matching lease; password changes invalidate attempt state inside their own transaction so an in-flight failure from an older credential epoch cannot tarnish the new credential. Self-service password changes use a separate server-built `password-change:<identity UUID>` attempt key that no login username can match, so anonymous login failures never block a signed-in administrator's change and wrong current passwords back off without locking login. See [Local account failure backoff](../operations/authentication.md#local-account-failure-backoff) for backoff parameters, expiry rules, table capacity, HTTP responses, and upgrade requirements.
+Database-backed single-flight leases bound password verification without holding a database connection or row lock during Argon2id. Only an observed wrong password counts as a failure. Session creation and password changes fence the verified credential epoch and attempt lease; expired holders cannot create sessions or alter newer attempt state. Password changes use a separate identity-bound attempt key, so anonymous login failures cannot block a signed-in administrator's change. Operational limits and HTTP responses live in [Local account failure backoff](../operations/authentication.md#local-account-failure-backoff).
 
 #### Attempt completion and expiry
 
-Database errors and malformed password hashes do not count as bad password attempts, and submitting the right password for a disabled account fails login without incrementing the failure counter. Once verification observes an incorrect password, failure recording runs under a detached, bounded context so client request cancellation cannot skip the write. If the caller cancels before verification starts, the reservation is released without recording a failure. A process crash, ambiguous commit, or failed completion leaves the row leased for at most the lease TTL before admission recovers, never silently turning an interrupted check into a password failure. Holders of an expired lease cannot clear newer attempt state or open a session.
-
-Attempt expiration uses the database wall clock. Before allocating capacity for a new login attempt, admission deletes expired rows via the expiry index once their observation window, cooldown period, and active lease have all elapsed. When login traffic is idle, expired rows may sit on disk until the next admission pass, but total table size stays bounded. Brute-forcing random usernames cannot evict active lockout state: once the table reaches capacity, untracked usernames receive a generic 503 response while tracked accounts keep their backoff state. Any database error during cleanup, admission, or completion also fails closed with a generic 503 instead of allowing unbounded password checks. PostgreSQL relies on autovacuum to reclaim dead tuples from these deletes.
+Database faults, malformed hashes, disabled-account rejection and interrupted checks do not increment password failure counts. After observing a wrong password, completion uses a bounded context independent of client cancellation. A crash or ambiguous completion retains the lease until expiry. Admission prunes rows only after the observation window, cooldown and lease have elapsed on the database clock; full capacity rejects untracked usernames with `503` without evicting active backoff state. Database errors fail closed with `503`.
 
 ### Local initialization and lifecycle
 
@@ -1155,33 +1017,17 @@ Self-service password rotation via `POST /api/v1/auth/change-password` requires 
 
 The interactive `controller.sh reset-local-admin` command resolves the original local administrator from the protected bootstrap record. One transaction replaces the credential, clears its attempt state, revokes sessions, and appends `local_user.reset-password`. The new random password is written to the interactive terminal after commit. The bootstrap record continues to enforce one-shot initialization.
 
-Local identity management follows the OWASP guidelines for [least privilege and deny-by-default authorization](https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html) and [current-password verification for password changes](https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html).
-
 ### Single Admin authorization boundary
 
 Only the local administrator bound to the management workspace can authenticate
 in production. Historical emergency credentials cannot authenticate; see
 [Authentication cutover](../operations/authentication.md#upgrading-an-existing-installation).
-There is no role matrix or approval queue. Hiding a UI action never
-authorizes a write, and new operations do not create synthetic self-approved
-records.
+UI visibility never authorizes a write.
 
 The security model separates human authorization from machine attestation:
 an authenticated administrator authorizes management or issues a bounded installation
 token; machines then prove their endpoint and root key possession. Automatic
 activation must not let the Agent process register a self-selected privd key.
-
-Official guidance informing this boundary:
-
-| Official source | Applicable control |
-| --- | --- |
-| [Kubernetes TLS bootstrap](https://kubernetes.io/docs/reference/setup-tools/kubeadm/implementation-details/) and [join discovery](https://kubernetes.io/docs/reference/setup-tools/kubeadm/kubeadm-join/) | Bounded bootstrap credentials can authorize automatic node admission once discovery and identity anchors are verified. |
-| [SPIRE join-token attestation](https://github.com/spiffe/spire/blob/main/doc/plugin_server_nodeattestor_jointoken.md) and [SPIRE101](https://github.com/spiffe/spire/blob/main/doc/SPIRE101.md) | Server-issued one-time tokens, a short TTL (SPIRE defaults to 600 seconds), and a bound node identity can replace a manual admission decision. |
-| [OWASP authorization](https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html) and [secrets management](https://cheatsheetseries.owasp.org/cheatsheets/Secrets_Management_Cheat_Sheet.html) | Deny by default, check each resource, restrict secret visibility, expire credentials, and audit without recording secrets. |
-| [OWASP transaction authorization](https://cheatsheetseries.owasp.org/cheatsheets/Transaction_Authorization_Cheat_Sheet.html) | Atomically consume single-use credentials and preserve exact operation intent and replay protection. |
-
-These references support the selected controls; they do not certify ocservia or
-require a second human identity for every administrative operation.
 
 ### Web sessions and workspaces
 
@@ -1337,16 +1183,7 @@ UUIDs and logical timestamps cross the store boundary as typed Go values and are
 
 ### Database and recovery matrix
 
-Authoritative database requirements live in [Database support](../operations/production-deployment.md#database-support). The database smoke job uses the same pinned server image as the Controller release manifest. It checks empty database initialization, version admission, repeat migration, Controller lock/session loss, and the core operation path with separate owner and runtime roles. When increments exist, it also checks upgrade from the embedded baseline. It does not run production Compose or qualify backups and restores.
-
-| Deployment | Checks outside the automated database smoke |
-| --- | --- |
-| PostgreSQL 18.x bundled | Verify a base backup, an isolated restore, and single-instance restart recovery. Clustered HA, automatic failover, and PITR are outside the support scope. |
-| PostgreSQL 18.x external | Also verify TLS for owner, runtime, and backup connections. External HA and PITR remain operator-managed. |
-
-When adopting a database patch release, review migrations and role permissions and record the exact server, client, and backup image digests with the manual recovery evidence before publishing. Retired backends (PostgreSQL 17, MySQL, MariaDB) are unsupported. Never wipe node SQLite journals to work around a database or package upgrade check.
-
-Additive schema changes do not guarantee cross-version compatibility, and operators must never edit published migration SQL or discard data to force a binary to start. Goose version rows are not backups, and an untested backup file is not a verified restore. The repository provides no down-migration SQL, so rolling back the Controller binary never reverses schema changes or guarantees that an older binary can read current database state. Recover through a forward fix or a planned isolated restore by following the [PostgreSQL recovery](../operations/incident-recovery.md#database-recovery) procedure (verified base backup with isolated restore), which does not claim HA or PITR equivalence, and review [schema provenance after restore](../operations/incident-recovery.md#schema-provenance-after-restore).
+Binary rollback never reverses schema changes; the repository provides no down migrations. If the older binary cannot read current state, use a forward fix or an isolated restore through [database recovery](../operations/incident-recovery.md#database-recovery), including [schema provenance verification](../operations/incident-recovery.md#schema-provenance-after-restore). Preserve Goose history and node journals. Deployment support lives in [Database support](../operations/production-deployment.md#database-support), and automated coverage in [Release policy](../development/release-checks.md#release-policy).
 
 ## Certificates and Signer
 
@@ -1459,21 +1296,11 @@ Standalone breaking checks (`scripts/check-breaking.sh [base-ref]`) default to `
 
 ### Approved HTTP compatibility transition
 
-The [six approved operation removals](../../openapi/approved-retirements.txt) apply only to the historical OpenAPI comparison ending at `3059e6e4d7077d6c7b113f3980687b3aeb88349b`. The baseline must be before that checkpoint, on its history, and either at or after `276a5e87163b782eecd13f8d65105bac8297dab9` or carry that commit's identical OpenAPI spec (as `v2.0.0-rc.11` does). The candidate must contain the checkpoint; its spec is then checked against the checkpoint with no ignores. All other baselines use the normal HTTP breaking check, and Agent Protobuf compatibility is always checked against the original baseline.
-
-This transition replaces `GET /workspaces` with the single-object `GET /auth/session`, removes development bearer authentication, and makes workspace IDs assertions rather than selectors. `GET /audit/vpn` now returns `items` and `page` in its HTTP 200 response instead of `items` and optional `next_cursor`; oasdiff still reports the removed optional property as a warning. Rollout detail and list responses type `excluded` as `AgentRolloutExclusion[]`, with unclassifiable historical values preserved separately as `historical_exclusions` entries containing `ordinal` and `raw`. For platform SSE, a missing cursor now starts at `latest`; explicit retained cursors still resume exclusively, and an expired cursor requires REST refresh and reconnect. These are not ongoing exceptions for those paths, response schemas, or security schemes.
-
-HTTP timestamps use RFC 3339, and group membership responses expose ordered member names. Web TypeScript types are generated from `openapi/openapi.yaml` into `web/src/api/generated/schema.d.ts` by `openapi-typescript` via `scripts/generate.sh` and consumed with `openapi-fetch`; do not edit generated files by hand.
+[`scripts/check-breaking.sh`](../../scripts/check-breaking.sh) applies the [six approved HTTP removals](../../openapi/approved-retirements.txt) only across its reviewed historical checkpoint, including qualifying earlier tags with the identical reviewed spec. The checkpoint-to-candidate comparison has no ignores. Other HTTP baselines use normal checks; Agent Protobuf always uses the original baseline. This exception grants no ongoing permission to remove APIs.
 
 ## Upstream adapters
 
-Behavior adapted from `mmtaee/ocserv-dashboard` is evaluated per upstream change, with the classification recorded in the machine-readable manifests `docs/upstream/v4.9-post1.manifest.json` and `docs/upstream/v4.9-post2.manifest.json`. Source coordinates and license are in [THIRD_PARTY_NOTICES](../../THIRD_PARTY_NOTICES.md). No upstream source files are copied verbatim into the repository. The boundaries below remain enforced.
-
-- Frontend user-policy form parsing, integer-byte conversion, and UTC normalization live in [`web/src/features/user-policy.ts`](../../web/src/features/user-policy.ts) and the handwritten `web/src/api/` layer, while node scoping, operation tracking, and workspace authorization are enforced by the Go control plane. Numeric form binding is validated at the frontend adapter boundary and re-validated server-side.
-- Quota and account-expiration rules are implemented through integer byte counters, explicit receive/transmit/combined accounting modes, UTC billing periods, desired-policy versus observed-usage separation, and typed disable commands, without running upstream GORM models or migrations.
-- Rejected: direct local `occtl` calls, unmediated password or config file edits, Docker-socket execution, file-based cron journals, untracked background goroutines, permanent deletion of expired user records, wrapping local shell commands in GORM transactions, running synchronous restore calls with HTTP timeout exemptions, and importing legacy SQLite or password files from another product. ocservia does not expose a dashboard backup-upload endpoint.
-- In ocservia, `privd` serializes password creation, rotation, enable/disable, and group updates through a single adapter `Arc<Mutex>` that covers reading, staging, and atomic publication. Because that lock is in-process, external tools must not modify the managed `ocpasswd` file while `privd` is running.
-- Per-user policy enforcement (quota limits and RFC3339 `Z` expiration checks) runs on the Controller scheduler without external cron jobs (see [Users, groups and policy](#users-groups-and-policy)).
+Upstream provenance and review manifests are listed in [THIRD_PARTY_NOTICES](../../THIRD_PARTY_NOTICES.md). Privd serializes password and configuration mutations through its adapter lock. External tools must not modify managed files while privd runs.
 
 ### Adapter safeguards
 
@@ -1482,11 +1309,3 @@ Password and configuration publication uses unique staging files in the target d
 When a child command times out or is canceled, the adapter removes `ocpasswd`'s adjacent `<staging>.tmp` file. At startup, cleanup touches only private, root-owned, single-link UUIDv7 staging files (including their `.tmp` companions) and fails closed if it encounters unsafe legacy leftovers. `privd` runs under `UMask=0077`, while [ocpasswd 1.5.0](https://gitlab.com/openconnect/ocserv/-/blob/1.5.0/src/ocpasswd/ocpasswd.c) sets `umask(066)` and creates `0600` scratch files before root ownership normalization; the `privd` Unix socket is explicitly set to `0660`, and configuration publication restores the target file's mode. A single execution deadline covers child `stdin`, process exit, and output pipes, backed by process-group termination if grandchild processes outlive the child.
 
 Output parsers follow the tagged ocserv source and binary output where older man-page descriptions differ. Older-release test fixtures cover parser regressions without certifying full package or security acceptance, and a new ocserv point release requires explicit validation before admission. Unreleased upstream path-hardening patches are not imported; ocservia enforces its own path and identifier validation at the Controller and `privd` boundaries.
-
-## CI and rollout decisions
-
-Release qualification follows [Release policy](../development/release-checks.md#release-policy). Removed 1.0 compatibility gates are retired by policy and must not be reported as skipped passes.
-
-Across all rollouts, preserve node trust records, negotiated capabilities, historical authorization evidence, Signer identity and revision counters, local command journals, root receipts, and owner-fence floors. Reconcile any `Unknown` operations before issuing new mutations to the same target. Use only the documented install, upgrade, and rollback entrypoints, without reversing SQL migrations or resetting persistent identities.
-
-Unrun, failed, skipped, and out-of-scope checks are tracked separately. Any commit change invalidates prior CI results for the affected suites.

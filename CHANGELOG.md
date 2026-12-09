@@ -24,18 +24,19 @@ compatibility-policy reset in v1.1.0 described below.
 
 - Add searchable VPN session history and optional per-node Linux conntrack
   auditing. The Audit page filters by node, user, time and destination IP
-  for network records, and exports loaded results as JSON. Existing externally
+  for network records, and exports matching records across pages as JSON,
+  subject to export limits. Existing externally
   managed ocserv configurations need to invoke the packaged session hook.
   [Node setup](docs/operations/agent-lifecycle.md#vpn-audit-collection)
 - Rebuild the Vue 3 console with shadcn-vue and Tailwind CSS v4, including
-  filtered node tables, configuration dialogs, approvals and rollout views.
-- Add Quick installation for a new Integrated host with bundled PostgreSQL,
-  ACME TLS, generated protected material and separate initial Local admin
-  and approver accounts. Manual installation remains available.
-- Add Integrated ACME for distinct Controller and Relay DNS names.
+  filtered node tables, configuration dialogs and rollout views.
 - Install the Controller and managed nodes from version-stamped GitHub Release
   assets without Git or a source checkout, with an interactive TTY wizard by
-  default and `--non-interactive --config` for automation.
+  default. Automation uses `--non-interactive --config PATH` for the Controller
+  and `--non-interactive --join-token-file PATH` for nodes. Quick installation
+  prepares a new Integrated host with bundled PostgreSQL, ACME TLS, protected
+  material and one Local admin. Controller and Relay may use distinct or shared
+  DNS names. Manual installation remains available.
 
 ### Breaking changes and upgrade notes
 
@@ -43,9 +44,7 @@ compatibility-policy reset in v1.1.0 described below.
   both enrolled password sealing descriptors, and live session telemetry must
   report its start source. Historical observations with an unknown source omit
   the start-source flag.
-- Remove MySQL 8.4 LTS support across the Controller, SQL schema and migration
-  artifacts, installation and Compose descriptors, `mysql_backup` image and
-  backup/restore scripts, and CI gates. PostgreSQL 18.x (`bundled` or
+- Remove MySQL support. PostgreSQL 18.x (`bundled` or
   `external`) is now the sole supported relational database. Existing MySQL
   configurations and saved `deployment-profile.json` states fail closed before
   host, container, or volume changes without silent backend switching or data
@@ -67,16 +66,16 @@ compatibility-policy reset in v1.1.0 described below.
 
 - Update bundled SQLite and rustix for RUSTSEC-2026-0459 and
   RUSTSEC-2026-0486.
-- Update rustls to 0.23.46 in the Rust workspace and independent Relay build
+- Update rustls in the Rust workspace and independent Relay build
   for RUSTSEC-2026-0346, RUSTSEC-2026-0347, RUSTSEC-2026-0348 and
   RUSTSEC-2026-0349.
 - Enforce Content Security Policy in Standalone and Integrated gateways,
   including gateway error responses.
-- Update Go to 1.26.11, Controller `x/net` to v0.60.0 and affected Vue,
+- Update Go, Controller `x/net` and affected Vue,
   source-map and Vite dependencies for published advisories. Go vulnerability
   scanning now covers both Controller and Signer modules.
-- Update the PostgreSQL backup image's libsasl2 packages and pin the Web
-  build's `minimatch` to 11.0.3 for published advisories.
+- Update the PostgreSQL backup image's libsasl2 packages and the Web
+  build's `minimatch` for published advisories.
 
 ### Fixed
 

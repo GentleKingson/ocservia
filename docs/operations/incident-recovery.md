@@ -1,19 +1,9 @@
 # Production incident recovery
 
-Supported deployments run one Controller, one PostgreSQL 18.x database
-instance, and one dedicated Relay
-(see [Database support](production-deployment.md#database-support)). Both
-Integrated and standalone topologies are supported, as are bundled and external
-PostgreSQL deployments.
-
-Controller high availability, multi-Relay failover, database replication
-clusters, PostgreSQL automatic failover, and point-in-time recovery (PITR)
-are out of scope. Standard backups, backup verification, and isolated restores
-are supported. Across recovery scenarios, the command pipeline enforces
-owner/epoch/fence/lease validation, the transactional outbox, authorization,
-cryptographic signatures, idempotent command IDs, the Agent SQLite journal, and
-privd receipts. Passing recovery checks does not guarantee exactly-once
-execution or production RTO/RPO targets.
+Use this manual to diagnose failures, reconcile uncertain commands, restore
+backups, and rotate credentials within the
+[production support scope](production-deployment.md#support-scope). Preserve
+Controller records, Agent journals, and signed privd receipts before recovery.
 
 The Signer ledger, its CA, and its revision floor are backed up and restored
 separately from the Controller database. Application rollback never runs
@@ -384,7 +374,7 @@ and [Controlled session and service operations](../reference/stable-contracts.md
    and an unsigned `effect_absent` report are not evidence.
 5. Permit `RETRY_IF_EFFECT_ABSENT` only after reconciliation has durably recorded
    proof that the effect is absent, as described in
-   [Agent journal](../reference/stable-contracts.md#agent-journal). The
+   [Matched-release recovery boundary](../reference/stable-contracts.md#matched-release-recovery-boundary). The
    session and service commands listed there are never retried on that path and
    need manual reconciliation.
 6. Expect the signed `expires_at` of a command envelope to stay the immutable
@@ -429,12 +419,9 @@ state, replay an unknown operation, initialize another ledger, or automatically
 roll back potentially committed effects. A changed database or deployment
 contract, or insufficient backup or recovery state, can refuse rollback.
 
-Enrollment possession proofs, purpose-separated keys, ALPNs, and real command
-capability checks remain mandatory across upgrades and rollbacks. Unresolved
-unknown effects block conflicting work on the affected resource and require
-reconciliation. No high availability, process merger, HSM/KMS integration,
-automatic CRL distribution, cross-version rollback safety, or guaranteed
-automatic recovery of every unknown mutation is promised.
+Unresolved unknown effects block conflicting work on the affected resource
+until reconciliation. Preserve enrollment proofs, purpose-separated keys and
+command capabilities when restoring a deployment.
 
 ## Database backup and restore
 

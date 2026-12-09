@@ -20,6 +20,10 @@ unsigned mutation fallback on either side. A valid proof authorizes a single
 command's execution; it does not mean the command was dispatched, executed, or
 confirmed.
 
+The versions identify separate formats: command envelope protocol `1.2`,
+command authorization proof v1, semantic payload hash v2, and session and
+artifact grants v1. The runtime handshake remains protocol `1.1`.
+
 ## Key identity
 
 The Controller signs commands with an Ed25519 PKCS#8 private key, while each
@@ -73,12 +77,9 @@ Strings undergo no Unicode normalization. The expiration timestamp must be
 strictly later than the issuance timestamp, and
 `CommandAuthorizationProof.signature` is excluded from the signing preimage.
 
-The Go and Rust command, session-grant, and artifact-grant claims types own
-their CBOR field names and encode directly after validation, without a second
-field-copying transcript model. Fixed-width byte arrays encode as byte strings;
-Rust uses an explicit byte serializer for those fields. Empty negotiated
-capability lists encode as arrays, including a nil Go slice. Protobuf carriers
-still project into these claims with the existing width and timestamp checks.
+Fixed-width byte arrays encode as byte strings. Empty negotiated capability
+lists encode as arrays, including a nil Go slice. Both Go and Rust validate
+field widths and timestamps before encoding.
 
 Binding the delivery mode into the signature stops an untrusted relay from
 turning an observation-only reconciliation request into an execution or retry.
@@ -198,7 +199,10 @@ and any pending reconciliation has finished, after which the old public key can
 be removed. Rolling back during rotation switches the Controller back to
 the previous private key while both public keys remain pinned on the nodes.
 
-Protocol `1.1` enforces a strict mutation compatibility boundary, so upgrade
-and provision Agents before enabling `1.1` command issuance on the Controller. During a mixed-version rollout, unsupported or unsigned mutations
-are rejected outright without a downgrade fallback, while health checks and
-local read-only probes continue on their separate paths.
+Deploy matched Controller/transportd and Agent/privd packages for command
+protocol `1.2`. Go and Rust command verifiers reject other command protocol
+strings and unsupported or unsigned mutations without a downgrade fallback.
+The Controller may convert an original `1.1` execution envelope during recovery;
+older recovery envelopes remain observation-only as specified in
+[Controller delivery](../reference/stable-contracts.md#controller-delivery).
+Health checks and local read-only probes use separate paths.

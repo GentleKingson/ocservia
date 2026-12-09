@@ -15,14 +15,9 @@ The project itself is licensed under `Apache-2.0`.
 The Web console includes UI component source adapted from shadcn-vue
 commit `b251d9fd92aa496495e127137a7734704fb34a29`, licensed under the MIT
 License. Copyright (c) 2023 unovue. The full notice is in
-`web/src/components/ui/LICENSE.shadcn-vue`. The primitives were vendor-copied
-on 2026-10-04 with shadcn-vue CLI 2.8.2 and are maintained as project-owned
-source under `web/src/components/ui`. Local changes include explicit `as` and
-`asChild` defaults for `exactOptionalPropertyTypes`, `defineModel` in place of
-`useVModel` in the input components, `lucide-vue-next` imports rewritten to
-`@lucide/vue`, no `tw-animate-css` dependency, and Sheet, Dialog and
-DropdownMenu adaptations for accessibility and layout. The UI primitives are
-purely presentational.
+`web/src/components/ui/LICENSE.shadcn-vue`. The source under
+`web/src/components/ui` has local type, dependency, accessibility and layout
+modifications.
 
 The Controller embeds Django 5.2.6's common/breached password blocklist,
 from commit `75c4403f07b8ad25893f7832dbe8fc6814b53b2d`, under BSD-3-Clause.

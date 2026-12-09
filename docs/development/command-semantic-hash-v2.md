@@ -1,8 +1,7 @@
 # Command semantic hash v2
 
-The Controller signs semantic payload hash v2 as the command identity for all
-commands. Semantic hash v1 has been removed: `SemanticPayloadHashVersion`
-defines only `UNSPECIFIED (0)` and `V2 (2)`, and both Go and Rust reject v1.
+Semantic payload hash v2 identifies command content. Both Go and Rust issue
+and accept v2 only; `UNSPECIFIED (0)` is not executable and v1 is retired.
 
 ## Canonical digest construction
 
@@ -60,10 +59,9 @@ the same `node_id`.
 
 ## Verification and test vectors
 
-The Controller issues v2 only. Both the Agent and privd recompute semantic hash
-v2, and the Agent checks the digest before recording acceptance in its journal.
-Stored commands replay only under v2, command results keep that version, and
-backend stores reject unsupported hash versions with no fallback.
+The Agent checks the recomputed digest before journaling; privd checks it again
+before root execution. Stored commands and results retain the hash version,
+and unsupported versions cannot replay.
 
 Shared Go and Rust test vectors live in `testdata/semantic-payload-hash-v2.json`,
 `testdata/semantic-payload-hash-v2-agent-upgrade.json`, and

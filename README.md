@@ -9,8 +9,6 @@
 
 ocservia is a central control plane for [ocserv](https://ocserv.openconnect-vpn.net/) (OpenConnect VPN) servers. From a single Web console or HTTP API, operators monitor node health, manage user credentials and traffic quotas, inspect active sessions, and distribute signed configuration updates without opening a shell on each host.
 
-ocservia runs alongside ocserv rather than replacing it. Each managed server keeps running ocserv to terminate client tunnels and forward traffic, while ocservia's node daemons connect back to a central Controller.
-
 [Operating model](#operating-model) · [Deploy the Controller](#1-deploy-the-controller) · [Install a managed node](#2-install-a-managed-node) · [Documentation](#documentation) · [Development](#development)
 
 ## Features
@@ -18,6 +16,7 @@ ocservia runs alongside ocserv rather than replacing it. Each managed server kee
 - Monitor node connection states, daemon versions, active sessions, IP bans, and telemetry streams.
 - Manage user credentials centrally with group policies, traffic quotas, and account expiration.
 - Terminate sessions and revoke IP bans via signed administrative commands, each recorded in an audit log.
+- Search VPN session events, snapshots, and optional network records in **Audit → VPN audit history**, and export matching records. See [collection setup](docs/operations/agent-lifecycle.md#vpn-audit-collection) and [query, export, and retention](docs/reference/stable-contracts.md#vpn-audit-history).
 - Validate configuration changes before applying them. Failed deployments roll back automatically; if a rollback fails, the node stops automated changes for manual recovery.
 - Enroll and activate nodes with single-use tokens, signed endpoint proofs, and automatic privd key registration.
 - Install, upgrade, roll back, and remove managed nodes using pinned releases.
@@ -35,7 +34,7 @@ On each managed host, the Agent runs as an unprivileged process. For root action
 
 ### One Admin can complete management operations
 
-One authenticated administrator manages nodes, users, configuration, certificates, and upgrades without a second identity or approval step. The Controller checks workspace permissions and binds signed commands to the requested payload. Short-lived single-use installation tokens automate node activation and root-key registration. TLS verification, key isolation, audit records, and recovery checks still apply.
+One authenticated administrator manages nodes, users, configuration, certificates, and upgrades. The Controller checks workspace permissions and binds signed commands to the requested payload.
 
 ### 1. Deploy the Controller
 
@@ -65,7 +64,7 @@ wget --https-only --secure-protocol=TLSv1_2 https://github.com/GentleKingson/ocs
   bash ./install-node --join-token
 ```
 
-The installer fetches configuration over verified HTTPS, installs the package, registers and activates the Agent, registers its root-owned privd key, and starts the services. It reports `ONLINE` only after the Controller observes active trust and fresh telemetry. No second identity or confirmation is needed, and the host must trust the Controller's HTTPS certificate. See [Agent lifecycle](docs/operations/agent-lifecycle.md#one-token-installation) for prerequisites and recovery from interrupted runs.
+The installer fetches configuration over verified HTTPS, installs the package, activates the Agent, registers its root-owned privd key, and starts the services. It reports `ONLINE` only after the Controller observes active trust and fresh telemetry. The host must trust the Controller's HTTPS certificate. See [Agent lifecycle](docs/operations/agent-lifecycle.md#one-token-installation) for prerequisites and interrupted-install recovery.
 
 <a id="-documentation"></a>
 ## Documentation
@@ -84,14 +83,13 @@ The frozen wire formats for signed commands are specified in [command authorizat
 
 ## Development
 
-The repository pins its toolchain versions. To install the pinned toolchains and run the local verification suite:
+Install the repository's pinned toolchains:
 
 ```bash
 make bootstrap
-make verify
 ```
 
-`make verify` is the full local baseline. See [Validation and release](docs/development/release-checks.md#choose-the-validation-scope) for its prerequisites, the comparison baseline, and narrower checks. See [schema sources and generation](docs/reference/stable-contracts.md#schema-sources-and-generation) before changing contracts.
+For daily changes, run the [checks for the affected area](docs/development/release-checks.md#choose-the-validation-scope). `make verify` runs the full local baseline. See [schema sources and generation](docs/reference/stable-contracts.md#schema-sources-and-generation) before changing contracts.
 
 The [local development stack](docs/architecture.md#local-development) uses the normal local administrator login and offers an opt-in transport stub.
 
@@ -99,22 +97,15 @@ The [local development stack](docs/architecture.md#local-development) uses the n
 
 Pin deployments to official [published releases](https://github.com/GentleKingson/ocservia/releases). Read the [version policy](docs/operations/production-deployment.md#version-policy) before installing, upgrading, or rolling back.
 
-## VPN audit history
-
-Open **Audit → VPN audit history** to search session events, snapshots, and optional network records. [Node setup and verification](docs/operations/agent-lifecycle.md#vpn-audit-collection) · [Query, export, and retention](docs/reference/stable-contracts.md#vpn-audit-history)
-
 ## Security
 
 Administrative commands require cryptographic authorization, replay protection, a command ledger, and signed receipts. Root execution on each node is limited to a fixed set of operations.
 
-Accepting, dispatching, and executing a command are distinct states. When the Controller returns `202 Accepted`, it has committed the operation, its outbox entry, and the audit intent in one database transaction; that does not mean the command ran on the node. A transport acknowledgement does not prove execution either. If a command's outcome is uncertain, its state remains unknown until durable evidence settles the result, and operators must pause conflicting changes during reconciliation. See the [recovery boundary](docs/reference/stable-contracts.md#matched-release-recovery-boundary).
+Accepted or dispatched commands may still have an unknown outcome. See [command states and recovery](docs/reference/stable-contracts.md#commands-and-recovery) before retrying a mutation.
 
 To report a suspected vulnerability, follow the private process in [SECURITY.md](SECURITY.md).
 
-## Community and support
-
-- Open a [GitHub Issue](https://github.com/GentleKingson/ocservia/issues) for bug reports and technical questions. Include reproduction steps, environment details, and relevant logs.
-- Download release builds and archives from the [Releases page](https://github.com/GentleKingson/ocservia/releases).
+For bug reports and technical questions, open a [GitHub Issue](https://github.com/GentleKingson/ocservia/issues) with reproduction steps, environment details, and relevant logs.
 
 <a id="license"></a>
 ## License and acknowledgements

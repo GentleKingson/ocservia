@@ -6,7 +6,7 @@ bootstrap launcher hosting and troubleshooting. Standalone and Integrated
 deployments follow the same steps except where noted below or in the
 [comparison table](#deployment-combinations).
 
-Related manuals: [Production authentication](authentication.md) for login modes
+Related manuals: [Production authentication](authentication.md) for login
 and the first administrator, [Agent lifecycle](agent-lifecycle.md) for managed
 nodes, and [Production incident recovery](incident-recovery.md) for backup,
 restore, and recovery procedures.
@@ -14,11 +14,6 @@ restore, and recovery procedures.
 Deploy an exact published release that has passed Release Check. The commands
 below use `vX.Y.Z` as the release tag. See [Version policy](#version-policy)
 for the tags they accept.
-
-The Controller serves the administrative Web console and the HTTPS API, and it
-stores cluster state and audit records in a supported relational database. It
-talks to managed nodes through the dedicated Relay. It also coordinates its own
-install, upgrade, rollback, and uninstall lifecycles.
 
 ## Support scope
 
@@ -29,18 +24,19 @@ install, upgrade, rollback, and uninstall lifecycles.
 | Controller OS/architecture | Linux `amd64` and `arm64` release artifacts | Host table below |
 | Agent native packages | DEB on Ubuntu 22.04/24.04/26.04 and Debian 12/13, RPM on Rocky Linux 9, `amd64`/`arm64` | [Install a managed node](agent-lifecycle.md#install-a-managed-node), [Agent lifecycle](agent-lifecycle.md), [package validation](../development/release-checks.md) |
 | Databases | PostgreSQL 18.x bundled or external | [Database support](#database-support) |
-| Managed ocserv | Adapter-admitted `1.2.x`, `1.3.x`, `1.4.x`, and `1.5.0` (`1.6.0` parser fixtures unit-tested) | See the note below |
+| Managed ocserv | Code admits `1.2.x`, `1.3.x`, `1.4.x`, `1.5.0`, and `1.6.0`; release acceptance remains pinned to `1.5.0` | See the note below |
 | Relays | Dedicated relay hosts running the matched checksum-verified crates.io `iroh`/`iroh-relay` release | [Dedicated Relay](#dedicated-relay) |
 | Authentication | Local single administrator | [Production authentication](authentication.md) |
 | Web console browsers | Chrome 111+, Safari 16.4+, Firefox 128+, Chromium 111+ derivatives | [Validation scope](../development/release-checks.md#choose-the-validation-scope) |
 
-On managed nodes, the ocserv adapter and Controller configuration planner admit
-`1.2.x`, `1.3.x`, `1.4.x`, and `1.5.0` (while `1.6.0` parser fixtures remain covered by unit tests). Full release
-acceptance (native adapter integration plus real-VPN business validation)
-remains pinned to `1.5.0`. Future versions, including `1.5.1`, `1.6.1`, and
-`1.7.0`, require explicit compatibility review before admission. New database
-patch releases or OS distributions are adopted only after artifact and
-migration verification.
+The [Controller planner](../../control-plane/internal/configplan/render_complete.go)
+and [ocserv adapter](../../rust/crates/ocserv-adapter/src/parsing.rs) both admit
+`1.6.0`. The checked-in occtl fixtures cover `1.2`, `1.3`, and `1.4` formats;
+there is no dedicated `1.6.0` adapter fixture. The documented native-adapter
+and real-VPN acceptance boundary remains `1.5.0`.
+Qualifying another version requires release-specific acceptance evidence.
+Versions such as `1.5.1`, `1.6.1`, and `1.7.0` remain rejected. New database
+patch releases or OS distributions require artifact and migration verification.
 
 Controller hosts:
 
@@ -59,74 +55,21 @@ external PostgreSQL), managing one or more node Agents. Controller high availabi
 automatic PostgreSQL failover, and point-in-time recovery (PITR) are outside the
 supported scope.
 
-Operational readiness separates three pairs of states:
-
-1. Single-relay recovery versus multi-relay redundancy: production supports a
-   single dedicated Relay. If that Relay goes offline, relay-routed control
-   connections pause until the same Relay host and identity recover and
-   pending commands are reconciled; automatic failover to a second Relay is not
-   supported (see [Dedicated Relay](#dedicated-relay)).
-2. Package installation versus active online management: installing the node
-   package and leaving its services stopped does not put a host under fleet
-   management. A node is actively managed only after completing enrollment,
-   receiving Controller activation, starting the matched `Agent` and `privd`
-   daemons, and establishing an authorized transport session (see
-   [Enroll the node](agent-lifecycle.md#enroll-the-node) and
-   [Agent lifecycle](agent-lifecycle.md)).
-3. Backup creation versus verified restoration: scheduled backups produce
-   PostgreSQL base backups. Restoration is a separate procedure that must be
-   validated in an isolated environment. A completed backup job never
-   substitutes for isolated restore verification and owner-role schema
-   migration admission (see
-   [Database backup and restore](incident-recovery.md#database-backup-and-restore)).
+Verify node readiness through [Controller-observed state](agent-lifecycle.md#start-and-verify-the-node)
+and backups through [isolated restoration](incident-recovery.md#database-backup-and-restore).
 
 ### Version policy
 
-The v1.1.0 policy took effect with the
-[`v1.1.0` release](https://github.com/GentleKingson/ocservia/releases/tag/v1.1.0).
-The `v1.1.0` release notes link the acceptance and publication runs for that
-tag. Every subsequent candidate requires its own validation run. This policy
-reset supersedes the version windows, deprecation schedule, and additive-only
-`1.x` compatibility promises of the archived 1.0 policy. It leaves previously
-published git tags, release artifacts, and historical records intact.
+`v1` is end of life; `v2.0.0` release candidates are evaluation prereleases,
+not stable supported production releases. [SECURITY.md](../../SECURITY.md)
+defines security maintenance. The [database contract](../reference/stable-contracts.md#database)
+defines supported PostgreSQL upgrade sources and migration admission.
 
-Starting in `v1.1.0`, the codebase removes software upgrade, downgrade, and
-rollback version admission gates, historical migration compatibility probes,
-automatic conversion of legacy deployments, and multi-release compatibility
-matrices. The public `--schema-compatibility-check` CLI flag and the
-`/readyz` response's `schema_version` field have also been removed. Readiness
-probes now check zero-row reads against current core tables alongside
-event-stream health, without inspecting migration history ranges.
-
-Install, upgrade, and rollback remain explicit lifecycle commands targeting
-verified release artifacts. Version strings are still validated and displayed,
-but numeric version ordering is not used to admit or reject an operation.
-Lifecycle commands operate on explicitly pinned release artifacts without
-relying on bridge releases or overriding OS package-manager rules. Older
-scripts already installed on a host retain their original behavior. Commands
-that settle in an `Unknown` state must be handled through
-[incident recovery](incident-recovery.md) without blind replay.
-
-Removing software-version admission does not relax runtime security or state
-invariants. Command signatures, trusted keys, Controller-authorized upgrade
-digests and target architectures, negotiated command capabilities, authenticated
-single-administrator authorization, idempotency, replay protection, owner fences, Signer
-identity and monotonic revisions, and atomic database transactions all remain
-mandatory. Removing legacy deployment auto-conversion also removes the automatic
-network, configuration, and data mutations that accompanied it.
-
-For supported PostgreSQL upgrade sources, see the [database contract](../reference/stable-contracts.md#database).
-
-The [published 1.0 policy](https://github.com/GentleKingson/ocservia/blob/d420b22018596d6741d55fa56bd19c4a767e5817/docs/reference/support-policy.md)
-remains in git history as the record of the original 1.0 line, without
-governing `v1.1.0` or later releases. Nothing in this policy certifies an
-unreleased commit or an unexecuted validation suite for production use.
-
-The `v1` line is end of life: it receives no further patch releases, security
-backports, compatibility matrices, or new migration paths, and its legacy schema predates the Goose baseline. `v2.0.0`
-release candidates are prereleases for evaluation and are not a
-stable supported production release; see [SECURITY.md](../../SECURITY.md),
-which also holds the security-fix support line.
+Lifecycle commands target verified, pinned releases without numeric version
+ordering gates or automatic conversion of legacy deployments. Check the target
+release's protocol and persistent-state requirements before upgrading or rolling
+back; installed older launchers retain their own behavior. Reconcile `Unknown`
+commands through [incident recovery](incident-recovery.md#unknown-command-reconciliation).
 
 Release tags follow `X.Y.Z` for stable releases and `X.Y.Z-rc.N` (with a
 positive integer `N` and no leading zeros) for release candidates. The install,
@@ -342,12 +285,11 @@ installer loads `./install.env` from its working directory (or the file named by
 `--config`), and explicit
 exported settings (including empty values) override that file. Quick mode
 ignores `./install.env` and writes its own `/etc/ocservia/install.env`.
-Subsequent lifecycle and Compose commands do not reload either file. They
-require the same effective exported environment, including database and
-authentication settings, secret directories, public names, identity and runtime
-trust, and lifecycle commands restore image settings from their selected
-manifest. Keep that environment in the protected operator session and do not
-print it into logs.
+Use `controller.sh --config /path/install.env <command>` for later lifecycle
+operations. Without `--config`, the launcher uses its environment and defaults.
+Direct `compose.sh` calls never load the file; export the validated effective
+settings first. Lifecycle commands restore image settings from the selected
+manifest. Keep configuration private and do not print it into logs.
 
 ### Production secrets
 
@@ -966,19 +908,14 @@ How you sign in for the first time depends on the installation:
 - Quick mode writes the generated password for its initial local administrator
   `admin` to `/root/ocservia-initial-credentials/admin.txt`.
 
-Then verify `/api/v1/readyz`, the expected version and source metadata at
-`/api/v1/version`, an authenticated read, a node connection through the
-configured Relay, OTLP delivery when observability is enabled, and an isolated
-restore from the newest backup. Confirm that operators can sign in, that a
-managed node can connect through the dedicated Relay, and that the initial
-backup artifact is present. Do not treat a healthy `transportd` container as
-proof of Relay connectivity. That status only shows that its local Unix socket
-is up and says nothing about whether the external Relay is reachable. Never
-expose PostgreSQL, internal Unix sockets, Docker sockets, or host `/proc` and
-`/sys` mounts.
-
-After the first Controller is verified, install and enroll your first managed
-node (see [Agent lifecycle](agent-lifecycle.md)).
+Confirm the expected version and source metadata, administrator login and an
+authenticated read. Install and enroll a [managed node](agent-lifecycle.md),
+then verify its connection through the configured Relay. Container health
+checks only transportd's local socket, so test the Relay path separately.
+Check OTLP delivery when enabled, the initial backup artifact, and an
+[isolated restore](incident-recovery.md#database-backup-and-restore).
+Keep PostgreSQL, Unix sockets, Docker sockets, and host `/proc` and `/sys`
+mounts private.
 
 For parallel API acceptance checks, log in once before starting the workers.
 Save the session cookie in a mode-`0600` temporary file, use it as a read-only
@@ -990,30 +927,20 @@ re-establish the session before starting a new one.
 
 ### Acceptance boundaries
 
-Across the lifecycle, five acceptance boundaries are tracked with separate
-evidence, and passing one does not establish the others:
-
-- Compose container health and dependency readiness.
-- Functional release identity from the smoke check.
-- Explicit target application and failure-state handling.
-- Current database initialization, permissions, and business behavior.
-- Disaster recovery through the selected backend's documented procedure.
-
-During startup, the owner `--migrate-only` step of the target release is the
-database admission point. What it verifies, and what normal runtime startup and
-`/readyz` do and do not verify, are defined in
-[Database](../reference/stable-contracts.md#database). Neither runtime startup
-nor `/readyz` certifies historical database compatibility. Follow the
-[upgrade checkpoint](../reference/stable-contracts.md#upgrade-checkpoint) and
-[database recovery](incident-recovery.md#database-recovery), and never edit
-Goose records to force startup.
+Record container health, release identity, target application/failure handling,
+database behavior and disaster recovery separately. Database admission runs in
+the owner `--migrate-only` step; startup and `/readyz` have narrower checks, as
+defined in [Database](../reference/stable-contracts.md#database). Follow the
+[upgrade checkpoint](../reference/stable-contracts.md#upgrade-checkpoint);
+never edit Goose history to force startup. Automated release coverage is in
+[Release policy](../development/release-checks.md#release-policy).
 
 ### Runtime boundaries
 
 The reference Controller bounds shared SSE fan-out with the admission limits in
 [Event streams](../reference/stable-contracts.md#event-streams), reserving
-PostgreSQL and HTTP capacity for non-streaming API work in the resilience single-VM
-profile; raising any of these limits requires rerunning `make resilience-full`. Do not
+PostgreSQL and HTTP capacity for non-streaming API work. Before raising limits,
+verify capacity under the intended workload, including non-streaming writes. Do not
 remove application admission checks, session revalidation, bounded queues, or
 watcher backoff, because the gateway is only defense in depth. Alert on
 `sse_unhealthy_watchers` and verify cursor catch-up instead of repeatedly
@@ -1047,23 +974,19 @@ with the same configuration used for installation.
 
 ### Cut over from a Git checkout
 
-Use the archived procedures and assets of the original release until cutover.
-Do not move or clean the old checkout: running containers may still bind-mount
-its files. The bundle launcher will not clone a repository or turn a checkout
-into a runtime bundle. Migrate deliberately:
+Keep the original release assets and checkout in place while containers still
+bind-mount them. The bundle launcher does not convert checkouts:
 
 1. Using the same lifecycle user, state root and exact original launcher,
    finish any pending legacy install or upgrade. Confirm the running tag,
    source commit and readiness. If `pending-release.json` remains, recover with
    that launcher; do not delete the marker to force the new launcher to run.
-2. Take a verified pre-upgrade database backup and preserve the original
-   launchers, checkouts (including `source-<commit>` directories), manifest files,
-   release history or separate `current-release.json` and `previous-release.json`,
-   deployment profile, and protected configuration. Keep the recovery copies
-   and required secrets private. Do not change the lifecycle user, Compose
-   project, or state-root path during the cutover. The new installer no longer
-   reads `OCSERV_CONTROLLER_SOURCE_ROOT`; previously retained verified bundles
-   and checkouts at that location should stay in place for recovery.
+2. Take a verified database backup. Preserve the original launchers, checkouts
+   (including `source-<commit>`), manifests, `release-history.json` or separate
+   `current-release.json` / `previous-release.json`, deployment profile, and
+   protected configuration and secrets. Keep the lifecycle user, Compose
+   project and state root unchanged. `OCSERV_CONTROLLER_SOURCE_ROOT` is no
+   longer read; retain its old contents for recovery.
 3. Follow the [authentication cutover](authentication.md#upgrading-an-existing-installation)
    and [database cutover](#database-cutover). For an in-place supported upgrade,
    obtain the target runtime archive, its `.sha256`, and the appropriate
@@ -1086,12 +1009,11 @@ into a runtime bundle. Migrate deliberately:
    and not the old checkout. The bundle launcher imports confirmed manifests
    when there is no `release-history.json`, leaves the original files intact,
    and writes the new history only after passing readiness checks.
-4. Keep the original recovery copies until the rollback window ends. If the
-   previous release lacks a published bundle, the new launcher's `rollback`
-   cannot activate it. Use the original pinned launcher and its compatible
-   recovery state under the [deployment rollback procedure](incident-recovery.md#deployment-rollback).
-   Restore a compatible database where required; never point an older binary
-   at a migrated schema or overwrite live lifecycle files to force rollback.
+4. Keep recovery copies until the rollback window ends. A previous release
+   without a published bundle requires its original pinned launcher and
+   compatible state; follow [deployment rollback](incident-recovery.md#deployment-rollback).
+   Restore a compatible database where needed. Do not overwrite live lifecycle
+   files or point an older binary at an incompatible schema to force rollback.
 
 ### Upgrade
 
@@ -1259,7 +1181,7 @@ material requires separate reconciliation.
 
 Both uninstall modes:
 
-- Refuse to run while an unresolved legacy `pending-release.json` exists without `release-history.json`.
+- Refuse to run whenever legacy `pending-release.json` exists, including as a symlink, even if `release-history.json` is present.
 - Leave confirmed state and data untouched if shutdown fails.
 - Retain lifecycle state if volume purge fails.
 - Never re-enter the bootstrap launcher.
@@ -1474,22 +1396,15 @@ Both gateway configurations, [`Caddyfile`](../../deploy/production/Caddyfile)
 (Integrated), emit HSTS, `nosniff`, `X-Frame-Options: DENY`,
 `Referrer-Policy: no-referrer`, and the enforced `Content-Security-Policy`
 (`default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors
-'none'; form-action 'self'`) on every response. No report endpoint is
-configured, so blocked loads appear only in the browser console, and passing
-browser specs on exercised paths does not prove the absence of XSS across the
-application. Responses generated directly by Caddy for handler errors (such as
-a 502 when the control plane is unreachable) skip the site's deferred `header`
-block, so each file repeats the headers inside `handle_errors`. Keep all
-four header blocks identical across both configurations.
+'none'; form-action 'self'`) on normal and handler-error responses. No report
+endpoint is configured; inspect blocked loads in the browser console.
 
 If CSP enforcement breaks a page, roll back at the release level instead of
 editing an installed copy, since the Standalone Caddyfile is built into the
 gateway image and Integrated mode mounts its gateway files from a release
-runtime that the lifecycle requires to remain unchanged. Either run
-[Controller rollback](#rollback) to return to a previous Report-Only release, or
-upgrade to a release built from a commit that renames only this header to
-`Content-Security-Policy-Report-Only` across all four blocks while keeping the
-remaining headers intact.
+runtime that the lifecycle requires to remain unchanged. Use
+[Controller rollback](#rollback) to return to a compatible verified release,
+or upgrade to a release that fixes the blocked resource without weakening CSP.
 
 <a id="authentication-request-budgets"></a>
 ### Gateway addressing and proxy trust

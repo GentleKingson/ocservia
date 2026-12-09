@@ -22,7 +22,6 @@ Both lists are embedded in the binary. Checks compare the complete candidate
 case-insensitively without trimming or substring/dictionary-word matching.
 Only the lookup copy is lowercased; password hashing uses the original bytes.
 There are no online lookups, password uploads, runtime downloads, or bypass flags.
-This blocklist is bounded and does not cover every compromised password.
 
 ## Maintenance
 
@@ -31,5 +30,4 @@ and license, decompress without editing entries, and update the version, source,
 count, and SHA-256 above. Review license changes and list differences. Add
 concrete service-related whole candidates to the supplement as needed and bump
 its version. Run the auth policy and local lifecycle tests before shipping the
-files in the binary build. Do not add a separate password service or periodic
-forced password changes.
+files in the binary build.

@@ -4,13 +4,11 @@ ocservia is a central control plane for OpenConnect (ocserv) VPN gateways. Clien
 
 ## Purpose and constraints
 
-Operators use the control plane to verify node trust and reachability, roll out configuration changes without interactive shell access, and reconcile commands whose outcomes are ambiguous. One workspace administrator can authorize management changes directly. Disaster recovery keeps node identities and the recorded history of state transitions intact.
-
-A supported production deployment has one Controller instance, one PostgreSQL 18 database, one Signer service for certificate issuance, and one dedicated Relay serving multiple Agents (a non-empty second Relay URL is rejected). These services can run on separate hosts or share the Controller host in Integrated mode. High-availability topologies such as multi-master Controller clusters, redundant Relays, and automated database failover are outside the [supported scope](operations/production-deployment.md#deployment-capability-distinctions); internal lease mechanisms and package modularity do not imply HA support. Production hosts must match the [production support matrix](operations/production-deployment.md#database-support). Development and test fixtures do not expand it.
+The Controller is a single-instance modular monolith backed by PostgreSQL. Transport, privileged execution and certificate signing run in separate processes. Standalone and Integrated host layouts share these boundaries; deployment requirements and exclusions live in the [support scope](operations/production-deployment.md#support-scope).
 
 Control and data planes stay separate at runtime. Client VPN sessions terminate on the ocserv nodes, and tunnel payloads never pass through the Controller, transportd, or the Relay. If the control plane goes offline, administrative writes, validation, and new command dispatch stop. Established client VPN tunnels stay up unless the local node crashes or an invalid ocserv reload disrupts the daemon. Production deployments require pre-provisioned cryptographic keys, working DNS and TLS, PostgreSQL 18, and the Signer service.
 
-The v2.0.0 Controller holds a PostgreSQL session advisory lock for single-instance scheduling. The schema owner applies numbered Goose migrations, and the runtime role checks the applied version at startup. Command authorization and enrollment use versioned, domain-separated transcripts with matching deterministic CBOR encoders in Go and Rust. Connection ownership binds each command to its authenticated node session.
+The Controller holds a PostgreSQL session advisory lock for scheduling. The schema owner applies Goose migrations; the runtime role only validates their history. Connection ownership binds commands to authenticated node sessions.
 
 ## High-level view
 
@@ -28,55 +26,24 @@ flowchart LR
 
 ## Main pieces
 
-| Piece | Runs on | What it does |
-| --- | --- | --- |
-| Gateway | Controller server | Terminates Controller TLS, serves the static Web bundle, and proxies `/api` to the Controller. Integrated mode places an SNI-routing Edge in front of it. |
-| Go Controller | Controller server | Serves the HTTP API and runs the outbox worker, scheduler, audit subsystem, node directory, and command dispatch pipeline in one process. |
-| transportd | Controller side | Terminates Iroh overlay connections and exposes a local gRPC Unix domain socket to the Go Controller. It holds no database credentials and checks session authorization through a trust socket served by the Controller. |
-| Supported database | Controller side | Stores control-plane state, task queues, and recovery journals. PostgreSQL 18.x is the sole supported backend. |
-| Dedicated Relay | Operator-managed relay host (one) | Forwards encrypted control-plane traffic between the Controller and Agents across NAT or firewall boundaries. Production supports one Relay only. |
-| Signer | Separate service (bundled in Integrated mode) | Issues and revokes node client certificates and seals secrets to node public keys. See [Certificates, secrets and Signer](#certificates-secrets-and-signer). |
-| Managed node service | Each ocserv server | Maintains the Controller connection, reports telemetry and heartbeats, accepts verified commands, and records local execution state. |
-| Local privileged helper | Each ocserv server | Executes a fixed set of root-privileged ocserv maintenance routines on behalf of the Agent. |
-| Upgrader | Each managed node | Runs package installations, upgrades, and rollbacks outside the main Agent execution loop. |
-| ocserv | Each VPN server | OpenConnect VPN daemon that terminates client tunnels and forwards VPN traffic. |
-| External services | Operator environment | Optional or environment-supplied infrastructure for telemetry collection, secret storage, and backups. |
-
-Ownership, secrets, interfaces, and failure impact by process:
-
 | Process | Storage and secrets | Interfaces | If it stops |
 | --- | --- | --- | --- |
 | Gateway | Controller TLS key; no business state | TCP 443 to browsers; HTTP to the Controller | Web console and HTTP API become unreachable; Controller state and running nodes are unaffected. |
 | Go Controller (single instance) | Owns trust, operations, outbox, and audit state in the database; holds the command-signing key, session and audit keys, database application credential, and Signer token | HTTP behind Gateway; client of the transportd socket; serves the trust socket; HTTPS to Signer | Request validation, durable writes, and command dispatch pause; queued operations remain in the outbox. |
-| Database | Sole durable store for Controller state | Controller only | Same impact as a Controller outage; restore using [database recovery](operations/incident-recovery.md#database-recovery). |
+| Database | Sole durable store for Controller state | Controller runtime, owner migration/retention, and backup clients with separate roles | Same impact as a Controller outage; restore using [database recovery](operations/incident-recovery.md#database-recovery). |
 | transportd | Iroh endpoint key, Relay token, and Controller command verification key; no database credentials | gRPC `TransportService` on a Unix socket; calls the trust socket; Iroh to Agents | Command dispatch and result ingestion pause; in-flight outcomes may become `unknown` until reconciled. |
 | Signer | Issuing intermediate key, HTTPS key, and durable certificate ledger | HTTPS `:9443`, on an internal network reachable by the Controller in Integrated mode | Certificate issuance, revocation, and secret sealing fail while unrelated workflows continue. |
 | Relay | Relay TLS key and shared access token; no control-plane authority | HTTPS and UDP 7842 | Relay-routed control connections drop, though direct peer paths may stay up. Client VPN traffic is unaffected. |
 | Agent | Local SQLite journal and Controller verification key | Outbound Iroh; Unix socket to privd | That node stops receiving commands and sending telemetry; its local journal persists across restarts. |
 | privd | Root effect store, attestation key, Controller keyring, and the two sealing private keys | `/run/ocserv-platform/privd.sock`, no TCP listener | Privileged node operations fail or remain indeterminate. |
-| upgrader | One-shot `ocservia-upgrader@<operation>.service` started by privd or the boot resume entry | systemd | The same durable operation resumes after failure or reboot; see [Agent lifecycle](operations/agent-lifecycle.md). |
+| upgrader | Root-owned operation intents, results and package spool | One-shot `ocservia-upgrader@<operation>.service`, started by privd or boot resume | The same durable operation resumes after failure or reboot; see [Agent lifecycle](operations/agent-lifecycle.md). |
+| ocserv | VPN configuration, users and node TLS material | Client VPN tunnels; local occtl socket used by privd | VPN tunnels and packet forwarding stop on that host. |
 
 At runtime, the Go Controller talks to `transportd` over a local Unix domain socket. `transportd` exchanges versioned Protocol Buffer messages with remote `Agent` processes over an Iroh overlay, either directly or through the dedicated Relay. On each managed host, the unprivileged `Agent` calls `privd` over a local Unix domain socket for root-level operations. Both the `transportd` control/trust sockets and the `privd` socket enforce peer UID and filesystem ownership checks. The Relay forwards encrypted packets without holding control-plane signing authority. Local development can use the [transport stub](#local-development) in place of the Iroh path. [Transport](#transport) and [Agent, privd and upgrader](#agent-privd-and-upgrader) cover process responsibilities, and [Stable contracts](reference/stable-contracts.md#commands-and-recovery) holds the wire and recovery rules.
 
 ## How a node change is applied
 
-```text
-Operator request
-  -> Controller validates and records the request
-  -> authenticated Admin submits management changes directly
-  -> Controller sends a signed, fixed operation to the node
-  -> node runs the matching local ocserv action
-  -> result and audit record return to the Controller
-```
-
-Command processing separates request acceptance from remote execution across four stages:
-
-1. Ingestion and transactional staging: The HTTP handler routes the request to the owning domain service. In one database transaction, the service checks node state and operator permissions, then writes the operation record, payload, transactional outbox entry, and audit event. Committing that transaction records acceptance only; the node has not run the command yet.
-2. Outbox dispatch: A background worker claims pending outbox rows in batches and hands them to `transportd` over the active session for that node. Recording dispatch confirms handoff to the transport layer, not execution on the host.
-3. Node admission and idempotency: Before running a command, the `Agent` verifies the signature and records the command ID and semantic hash in its local SQLite journal. Duplicate deliveries with the same ID and semantic hash replay the stored result without re-running the action. A different payload under an existing command ID is rejected.
-4. Privileged execution and settlement: For mutating operations, the `Agent` marks the journal entry `running` and calls `privd` over the local Unix socket. The `privd` daemon checks the request against its fixed operation rules, runs the ocserv action, and returns a signed execution receipt. The `Agent` writes the terminal status to disk before acknowledging delivery. The Controller worker then ingests the returned event via `transportevents.Service.Ingest` (which also processes telemetry), so HTTP queries and Server-Sent Event (SSE) subscribers see the settled state.
-
-The implementation spans the [operation service](../control-plane/internal/operations/service.go), the [outbox worker](../control-plane/internal/operations/worker.go), and the [Agent execution path](../rust/crates/agent/src/commands.rs), with idempotency and reconciliation rules in the [delivery and recovery contract](reference/stable-contracts.md#commands-and-recovery). Controller database commits, network transport, and host-level daemon effects do not share a distributed transaction, so crashes or transport drops can leave an operation `unknown`. Recovery workflows reconcile `unknown` commands against durable node receipts before any retry. A healthy daemon status alone cannot prove whether an interrupted reload took effect.
+Controller database commits, network delivery and host effects do not share a distributed transaction. The following path stages intent atomically, executes on the node, then ingests durable evidence. State meanings and retry rules live in [Commands and recovery](reference/stable-contracts.md#commands-and-recovery).
 
 ### Code path of a controlled node operation
 
@@ -126,16 +93,7 @@ Separating `transportd`, `Agent`, `privd`, and `upgrader` into distinct OS proce
 
 End-to-end command throughput is bounded by database lock contention, outbox worker polling intervals, and serial execution of mutating commands on each node. The Controller [outbox worker](../control-plane/internal/operations/worker.go) dispatches across distinct nodes concurrently (up to 8 workers, at most one job per node per batch) while each node `Agent` runs mutating commands sequentially. The global [command limit](../control-plane/internal/operations/limit.go) enforces backpressure across nodes and workspaces.
 
-Before tuning concurrency settings or splitting services, measure queue depth, maximum uncommitted task age, database lock wait times, and telemetry age under representative load. Low [queue metrics](reference/stable-contracts.md#controller-delivery) indicate fast dispatch from the Controller outbox, though downstream node execution still has to be verified separately. Proposals to split a subsystem into a standalone service require measured scaling, release-isolation, or fault-isolation needs and fault-recovery validation.
-
-## Safety model
-
-- Production deployments pin immutable release tags or container image digests.
-- The native DEB or RPM owns the node binaries, hooks, and units. First-install verification accepts an operator-supplied digest. Controller-driven upgrades require the signed command's digest and use a cached native package for recovery.
-- Private keys, TLS certificates, relay access tokens, and database or administrator credentials are provisioned out of band in protected host directories.
-- One authenticated workspace administrator can authorize management writes. Transaction-time identity, session, and resource checks remain enforced, along with operation intent, revisions, idempotency, and signed root receipts ([authorization boundary](reference/stable-contracts.md#single-admin-authorization-boundary)).
-- Audit events commit in the same database transaction as the state changes they record.
-- Production rollouts require tested backup restoration and rollback procedures.
+Capacity diagnosis uses [queue metrics](reference/stable-contracts.md#controller-delivery), uncommitted task age, database lock waits and telemetry age.
 
 ## Component responsibilities
 
@@ -213,9 +171,7 @@ Each domain service owns its business invariants and opens its own transaction. 
 
 - `platform/app` passes the configured service instances together with the caller's original request or scheduler context. Read-only and validation paths can run without a writer. A nil writer never falls back to another path and never lets a write succeed.
 - All stores that take part in one business operation come from the same `postgres.Tx`; callers select the concrete store directly. Business locks use PostgreSQL transaction advisory locks. A commit acknowledgement error leaves the outcome unknown, so callers do not replay writes blindly. Only database-only claim, completion, reaping, and lease work uses the retrying helper.
-- Upgrade preparation belongs to Operations. `PrepareAgentUpgrade` resolves the target through `postgres.OperationStore.UpgradeNode` and the operator-provisioned release catalog. `Create` still takes the locks, checks versions and replay state, validates node capabilities and attestation, revalidates mutation authority, and enforces the active-upgrade guard; preparing a target binds a trusted catalog entry without promising that the target is newer than the node's build.
-- `configplan.Service` (`Create`, `Get`, `Apply`, `Resource`) validates plan status and expiry against the service clock while the HTTP routes check workspace administrator authorization and domain services own prechecks, desired-revision allocation, and transaction-time authorization.
-- Each new node connection increments its stored epoch. Connection ownership checks bind the node ID, connection ID, epoch and active state.
+- Operations owns trusted upgrade target preparation and transaction-time admission. ConfigPlan owns plan validation and pre-reads; Operations commits the resulting command.
 
 ### HTTP layer
 
@@ -229,36 +185,34 @@ Authorization, event-stream ownership, shutdown, status codes, and error precede
 
 ### Web client
 
-The Vue Web console lives in `web/src`. [`main.ts`](../web/src/main.ts) registers Pinia, the router, and i18n and mounts after `router.isReady()`, so `/login` never flashes the shell. [`shared/routes.ts`](../web/src/shared/routes.ts) defines the route table, and views other than Overview load lazily. A failed lazy chunk keeps the current view and unsaved input on screen and asks for a manual reload. [`App.vue`](../web/src/App.vue) coordinates the initial session read, periodic readiness refreshes, and the one-time post-login redirect.
+The Vue Web console lives in `web/src`. [`main.ts`](../web/src/main.ts) installs Pinia, routing and i18n. [`shared/routes.ts`](../web/src/shared/routes.ts) owns routes; [`App.vue`](../web/src/App.vue) coordinates session initialization, readiness refresh and post-login navigation.
 
 In development, `npm run dev` proxies `/api` to `VITE_API_TARGET`. In production, Gateway serves the static bundle with `Cache-Control: no-cache` on HTML, and its [Caddyfile](../deploy/production/Caddyfile) proxies `/api/*`. The supported browser floor (Chrome 111, Safari 16.4, Firefox 128, and matching Chromium browsers) is the `build.target` in `vite.config.ts`.
 
 API ownership:
 
 - Handwritten `web/src/api` modules wrap `openapi-fetch` and generated OpenAPI types without owning UI state. The session's management workspace and mutation recovery follow [Web sessions and workspaces](reference/stable-contracts.md#web-sessions-and-workspaces).
-- Domain API modules translate endpoint parameters and responses. `api/events.ts` decodes audit verification evidence on both HTTP 200 and 409. Components import the owning module directly, with no barrel file.
+- Domain API modules translate endpoint parameters and responses. Components import the owning module directly.
 - Page read channels use [`read-request.ts`](../web/src/shared/read-request.ts) for independent cancellation and stale-read fencing. [`cursor-pages.ts`](../web/src/shared/cursor-pages.ts) owns cursor navigation and append mechanics; filters remain with the page. [`foreground-refresh.ts`](../web/src/shared/foreground-refresh.ts) merges invalidations and schedules REST refreshes without overlap.
 - [`platform-events.ts`](../web/src/shared/platform-events.ts) owns the authenticated shell's single platform SSE connection and resume cursor. Each page selects events relevant to its own REST snapshot. Mutation tracking is independent of both the stream and the view lifecycle.
 - [`eslint.config.ts`](../web/eslint.config.ts) enforces static import boundaries. API modules and the configuration and certificate feature composables cannot import views, the router, or the platform SSE store, and API modules cannot import feature composables.
 
-Read models and node detail:
-
-- The node detail page publishes the main record before loading sessions, IP bans, and users or groups. Each section retains its last successful data on a read failure and pauses dependent controls until the read succeeds. The detail page refreshes from events for the selected node, while the list and overview refresh their fleet snapshots.
-- The Nodes view uses server-side filtering, search, sorting and cursor pagination; [`node-list.ts`](../web/src/features/nodes/node-list.ts) owns the URL query state. A failed background refresh keeps the table and marks it stale. Overview cards name their API source and show ready, stale, unavailable, and loading states. Their counters are point-in-time values.
-- [`state-tone.ts`](../web/src/features/operations/state-tone.ts) only chooses how a state looks. Polling, cancellation and terminal-state handling live in [`node-operation.ts`](../web/src/features/operations/node-operation.ts) and follow [the operation recovery contract](reference/stable-contracts.md#web-sessions-and-workspaces).
-- `views/NodeDetailView.vue` owns the route ID, node reads via [`node-detail.ts`](../web/src/features/nodes/node-detail.ts), and dialog closing on navigation. `features/configuration/useNodeConfiguration.ts` and `features/certificates/useNodeCertificates.ts` own their forms, polling, and workflow reference recovery. `features/node-workflow.ts` holds the shared context fence, pending-mutation tickets, and in-memory grants. Each composable receives only a readonly node ref, a readiness flag, a `workspaceId` getter, an operation-tracking callback, and the translator.
-- Authorized node detail responses carry an `effective_actions` map that the page uses to disable unavailable actions and explain why. It is advisory. Every write endpoint enforces its own authorization and domain checks, and a lookup error fails closed.
+[`node-list.ts`](../web/src/features/nodes/node-list.ts) owns list URL state;
+[`node-detail.ts`](../web/src/features/nodes/node-detail.ts) owns node reads.
+Configuration and certificate feature composables own forms and workflow
+recovery. `features/node-workflow.ts` owns context fences, pending-mutation
+tickets and in-memory grants; [`node-operation.ts`](../web/src/features/operations/node-operation.ts)
+tracks operations independently of the page lifecycle. Observable recovery
+rules live in [Web sessions and workspaces](reference/stable-contracts.md#web-sessions-and-workspaces).
 
 ### Users, groups and policy
 
-Users and groups belong to one node. The Controller persists desired state and tracks Agent observations separately, and mutations are asynchronous operations. A `202 Accepted` response is not proof that the node has changed, so clients render the convergence status.
+Users and groups belong to one node. The Controller owns desired state; Agent snapshots supply observed state.
 
 - `userstate` commits desired state, the node command, the outbox row, and the audit event in one transaction. `useroperations` owns policy, usage, and enforcement claims, and submits changes through `userstate`.
-- The node owns the effect. Password and group changes go through privd, which keeps a root-only desired-effect store at `/var/lib/ocservia-privd/desired-effects.sqlite3`. Recovery reads that store and returns `UNKNOWN` when evidence is missing, so it never authorizes a retry on its own.
-- Password ciphertexts are sealed to enrolled node keys, and only privd holds the private keys. Each purpose has its own key pair.
-- The Agent records the last applied desired revision in its journal next to the command result and reports it in telemetry. A resource has converged only when that revision and the public state fingerprint both match desired state.
+- Privd owns password and group effects and their authenticated desired-effect store. Only privd holds the purpose-separated private sealing keys.
+- The Agent journals applied revisions and reports them with public state fingerprints in telemetry.
 - Telemetry ingestion converts per-session byte counters into durable monthly and lifetime usage. The scheduler enforces quota and expiry by enqueuing typed `user_disable` operations, and re-enables users through deterministic enable operations at the start of a UTC month. Uncertain outcomes follow normal unknown reconciliation.
-- Rolling back user or group state is a new forward desired-state mutation. Desired and observed rows, Agent journals, the privd desired-effect store, and policy, usage, and enforcement history stay intact.
 
 Request rules, limits, quota and expiry formats, and authorization checks are in [Users, groups and policy](reference/stable-contracts.md#users-groups-and-policy).
 
@@ -280,12 +234,9 @@ On each VPN node, ocserv connection and disconnection hooks and an optional Linu
 `ocservia-transportd` runs one Iroh endpoint that serves only the enrollment and Agent ALPNs. It exposes a versioned gRPC service to the Go Controller on a Unix socket, so Go packages never import Iroh types. It holds no database client or credentials.
 
 - Both the administrative socket and the trust socket check the exact peer UID and filesystem identity on both sides of the connection. Shared group membership gives traversal only and never replaces UID authentication.
-- The Iroh connection hook admits known Agent `EndpointID`s from an authoritative trust snapshot served by the Controller and keeps the Agent ALPN closed until the first snapshot arrives. An Agent endpoint missing from the snapshot receives a bounded Controller trust check before session authorization. This lookup shares the pre-auth budget and leaves the capacity reserved for known Agents available. Enrollment still validates its first application frame before querying the Controller.
-- Enrollment is two steps. A read-only check verifies the possession proof and that the token is unconsumed. Only then does a second transactional call consume the token and write the node.
-- `--trust-socket` and one to eight `--controller-verification-key-file` paths are always required. Only a Controller-signed `SessionGrantV1` enables management, and `transportd` cannot mint one.
-- `SendCommand` returns once the frame is written to the Agent stream. Pre-send rejections (`FailedPrecondition` when the node is not connected or its grant/revision is invalid, `PermissionDenied`, `ResourceExhausted`, `InvalidArgument`) fail the dispatch attempt cleanly before sending. Ambiguous transport or stream failures (such as `Unavailable`, `DeadlineExceeded`, or `Canceled`) leave the `sending` lease intact so `Reap` moves the command to `unknown` and triggers `RECONCILE_ONLY`. The outcome arrives later as a `command_result` event; a stream that closes early, times out, or yields a malformed frame before a terminal event also produces an `unknown` result for the Controller to reconcile, never a clean failure and never a blind resend.
-- `transportd` verifies `SessionGrantV1` (including monotonic `session_epoch`) against its pinned Controller verification keys on every Agent session. A revoked `EndpointID` keeps its tombstone and node binding permanently.
-- The product launchers accept one dedicated Relay URL.
+- The Controller supplies authoritative endpoint trust and signs session grants. Transportd verifies grants with pinned public keys and cannot mint them.
+- Enrollment first verifies possession without writing, then atomically consumes the token and creates the node in the Controller transaction.
+- Command writes and result ingestion are asynchronous paths. The worker classifies definite pre-send rejection separately from ambiguous stream outcomes.
 
 Wire rules are in [Enrollment and transport](reference/stable-contracts.md#enrollment-and-transport) and [Commands and recovery](reference/stable-contracts.md#commands-and-recovery).
 
@@ -293,10 +244,9 @@ Wire rules are in [Enrollment and transport](reference/stable-contracts.md#enrol
 
 The unprivileged `ocservia-agent` owns network connectivity and the local SQLite journal. The root daemon `ocservia-privd` performs privileged work, has no TCP listener, and serves only `/run/ocserv-platform/privd.sock`. It answers a fixed set of read-only queries without a signed command, and every mutation needs the original Controller-signed command.
 
-- The privd daemon verifies peer UID credentials when accepting a Unix socket connection before admitting a concurrency permit. It isolates bounded ingress frame reads (`5s` timeout) from execution concurrency slots so idle sockets cannot starve active Agent work, enforces an extended lifetime budget (`75s`) for `CompleteConfigApply` operations, and verifies the signature, expiry, claims, and recomputed semantic hash using its own pinned Controller keyring and node ID. It derives the fixed operation from the signed typed payload. The Agent cannot supply mutation arguments, and RPC input cannot select a program, systemd unit, `occtl` argument, or path. Child output is parsed into stable DTOs and never crosses the boundary raw.
+- Privd authenticates the peer UID and independently verifies the signed payload using its own Controller keyring and node ID. It derives fixed adapter arguments and returns structured results. Ingress reads have a `5s` timeout separate from execution slots; `CompleteConfigApply` has a `75s` lifetime budget.
 - The privd daemon keeps a root-only effect store under `/var/lib/ocservia-privd`. Its identity is authenticated, so a missing or mismatched database or HMAC key fails closed. The store and its key are backed up and restored together.
-- Every terminal privileged response carries a `PrivdResultReceiptV1` signed with a per-node Ed25519 key. The Agent stores the result and proof together in one journal transaction and treats the proof as opaque. The transportd daemon checks only its shape. The Controller rebuilds the transcript, accepts the outcome only for a registered active key of that node, and otherwise audits the failure and reconciles. The format is in [Privd receipt v1](reference/stable-contracts.md#privd-receipt-v1), and key registration is in [Provisioned trust](reference/stable-contracts.md#provisioned-trust).
-- During reconciliation the Agent asks privd for the authenticated effect record. A matching record restores the original result bytes and receipt. A proven absence unlocks a retry. Missing or conflicting evidence leaves the command `Unknown`.
+- Privd signs terminal results; the Agent journals result and proof atomically. Transportd forwards them, and the Controller verifies the registered node key. [Privd receipt v1](reference/stable-contracts.md#privd-receipt-v1) defines settlement and reconciliation.
 - The privd daemon serializes `ocpasswd` and configuration publication through one adapter lock, so external tools must not modify the managed `ocpasswd` file while privd runs. Upstream dashboard code is not copied; its provenance is recorded in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
 - The upgrader runs as the one-shot `ocservia-upgrader@<operation>.service` that privd starts, so package changes run outside the Agent loop. For `agent.upgrade`, the first receipt records only that the upgrade was scheduled, and the final outcome is read later as an attested upgrade result. Across upgrades and rollbacks, the Agent, privd, and upgrader packages, the Controller trust state, the endpoint identity, the journals, and the effect store and keys stay a matched set. Procedures are in [Agent lifecycle](operations/agent-lifecycle.md).
 
@@ -405,26 +355,6 @@ flowchart LR
 ```
 
 The Signer service lives in its own Go module (`signer/`, wired via `go.work`) and communicates with the Controller only over HTTPS. On the Rust side, `privd` links the `upgrader` library to trigger the `ocservia-upgrader@` systemd unit, and `agent` pulls in `transportd` only as a `[dev-dependencies]` crate for tests. Exact crate dependencies are defined in `rust/Cargo.toml` and each crate's manifest.
-
-Add a new diagram only when a change introduces a new process, trust boundary, or isolation model.
-
-### Intentional exceptions
-
-- A narrow consumer interface with a single production implementation is acceptable when it keeps a domain package decoupled from another subsystem or driver.
-- Multi-entity updates share a single `postgres.Tx` across participating stores whenever atomic commit semantics require it.
-- HTTP request validation, in-transaction state re-checks, and node-side signature/fence verification guard different trust boundaries and are intentionally kept separate.
-- Cookie management in `auth`, engine-specific SQL in database adapters, and legacy route aliases may deviate from uniform layering where protocol or compatibility rules require it.
-- File length, shared DTOs, or package counts are review signals to inspect coupling, not standalone reasons to split packages without a concrete boundary violation.
-
-### Evolution and decisions
-
-Changes that stay within existing domain and process boundaries follow normal code review and validation. Proposals that alter transaction boundaries, public HTTP/Protobuf schemas, privilege separation, or process topology should state the motivating requirement, operational constraints, rejected alternatives, migration impact, and rollback plan.
-
-Splitting a package into a separate service or adding caching and queueing infrastructure requires concrete evidence of a scaling, release, or fault-isolation bottleneck. Exploratory analyses do not change production support commitments. When significant architectural trade-offs are made, record their context, evaluated options, consequences, and revisit conditions alongside the owning subsystem documentation.
-
-[Integrated deployment](#integrated-deployment) records the decisions on single-host Integrated networking, the Signer service, and command delivery. The operator procedure is in [Integrated configuration](operations/production-deployment.md#integrated-configuration). Neither widens the [support scope](operations/production-deployment.md#support-scope).
-
-The structure of this document draws on Lenciel's [How to write system design docs](https://lenciel.com/2021/01/how-to-write-system-design-docs/), [Awesome Architecture](https://github.com/study8677/awesome-architecture) (chapters 02 and 08), the [C4 diagram conventions](https://c4model.com/diagrams), and [Nygard's ADR format](https://www.cognitect.com/blog/2011/11/15/documenting-architecture-decisions).
 
 ## Where to read more
 
