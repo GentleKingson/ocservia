@@ -22,6 +22,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       run_go: ${{ steps.relevance.outputs.run_go }}
+      go_module: ${{ steps.relevance.outputs.go_module }}
       run_rust: ${{ steps.relevance.outputs.run_rust }}
       run_web: ${{ steps.relevance.outputs.run_web }}
       run_database: ${{ steps.relevance.outputs.run_database }}
@@ -111,8 +112,11 @@ jobs:
           path: .cache/go-build
           key: basic-go-build-v1-unit-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache-key.outputs.identity }}-${{ github.sha }}
           restore-keys: basic-go-build-v1-unit-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache-key.outputs.identity }}-
-      - run: |
-          scripts/go-check.sh ${{ inputs.profile == 'full' && 'full' || 'standard' }}
+      - env:
+          GO_CHECK_MODE: ${{ inputs.profile == 'full' && 'full' || 'standard' }}
+          GO_CHECK_MODULE: ${{ needs.ci-relevance.outputs.go_module }}
+        run: |
+          scripts/go-check.sh "$GO_CHECK_MODE" "$GO_CHECK_MODULE"
           scripts/transport-boundary-check.sh --go-only
       - name: Save Go modules (main only)
         if: ${{ success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-mod-cache.outputs.cache-hit != 'true' }}

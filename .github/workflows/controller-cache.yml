@@ -4,16 +4,31 @@ on:
   push:
     branches: [main]
     paths:
-      - 'control-plane/**'
-      - 'signer/**'
-      - 'rust/**'
-      - 'web/**'
-      - 'deploy/**'
-      - 'scripts/**'
+      # Dependency/compiler inputs for control, transport, relay and signer.
+      # Runtime-only COPY inputs are rebuilt by Release Check, not prewarmed.
+      - 'control-plane/go.mod'
+      - 'control-plane/go.sum'
+      - 'signer/go.mod'
+      - 'signer/go.sum'
+      - 'rust/Cargo.lock'
+      - 'rust/**/Cargo.toml'
+      - 'rust/rust-toolchain.toml'
+      - 'rust/.cargo/**'
+      - 'toolchains.lock'
+      - 'control-plane/Dockerfile'
+      - 'rust/transportd.Dockerfile'
+      - 'deploy/production/relay.Dockerfile'
+      - 'deploy/production/signer.Dockerfile'
+      - 'deploy/production/relay.Cargo.lock'
+      - 'scripts/checksums.txt'
+      - 'scripts/build-relay.sh'
+      - 'scripts/build-release-controller.sh'
+      - 'scripts/buildx-cache.sh'
+      - 'scripts/release-common.sh'
+      - 'scripts/controller_release_manifest.py'
       - '.github/actions/build-cache-credentials/**'
       - '.github/workflows/controller-cache.yml'
       - '.dockerignore'
-      - 'THIRD_PARTY_NOTICES.md'
 
 permissions:
   contents: read

@@ -4,8 +4,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=scripts/env.sh
 source "${ROOT}/scripts/env.sh"
 
-if (($# > 1)); then
-  echo "usage: $0 [base-ref]" >&2
+if (($# > 2)) || [[ $# -eq 2 && "$2" != --baseline-only ]]; then
+  echo "usage: $0 [base-ref] [--baseline-only]" >&2
   exit 2
 fi
 base_ref="${1:-origin/main}"
@@ -23,10 +23,12 @@ cd "${ROOT}"
 mkdir -p "${temporary}/baseline"
 git archive "${base_sha}" proto | tar -x -C "${temporary}/baseline"
 test -f "${temporary}/baseline/proto/buf.yaml"
-buf breaking proto --against "${temporary}/baseline/proto"
 
 spec=openapi/openapi.yaml
 git show "${base_sha}:${spec}" >"${temporary}/baseline.yaml"
+[[ "${2:-}" != --baseline-only ]] || exit 0
+buf breaking proto --against "${temporary}/baseline/proto"
+
 # Apply the one-time HTTP retirement list only to the reviewed history, not
 # the working spec. An earlier tag may carry the identical reviewed spec.
 approved_before=276a5e87163b782eecd13f8d65105bac8297dab9

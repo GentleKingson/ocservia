@@ -28,6 +28,16 @@ jobs:
         run: |
           test "$GITHUB_REF" = refs/heads/main
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-rc[.][1-9][0-9]*)?$ && "$VERSION" != 0.0.0 ]]
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Validate contract baseline before release builds
+        env:
+          CONTRACT_BASE_REF: ${{ inputs.contract_base_ref }}
+          CONTRACT_EVENT: workflow_dispatch
+        run: bash scripts/ci-tools-check.sh --baseline-only
 
   checks:
     needs: prepare

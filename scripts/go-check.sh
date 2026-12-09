@@ -5,8 +5,9 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "${ROOT}/scripts/env.sh"
 
 MODE="${1:-full}"
-if (($# > 1)); then
-  echo "usage: $0 [full|standard|race]" >&2
+MODULE="${2:-all}"
+if (($# > 2)); then
+  echo "usage: $0 [full|standard|race] [all|control-plane|signer]" >&2
   exit 2
 fi
 case "${MODE}" in
@@ -15,6 +16,11 @@ case "${MODE}" in
     echo "unsupported Go check mode: ${MODE}" >&2
     exit 2
     ;;
+esac
+case "${MODULE}" in
+  all) GO_MODULES=(control-plane signer) ;;
+  control-plane|signer) GO_MODULES=("${MODULE}") ;;
+  *) echo "unsupported Go module: ${MODULE}" >&2; exit 2 ;;
 esac
 
 # shellcheck source=scripts/go-test-environment.sh
@@ -27,8 +33,6 @@ if [[ "${MODE}" != standard ]]; then
   require_go_race
 fi
 
-GO_MODULES=(control-plane signer)
-
 if [[ "${MODE}" != "race" ]]; then
   test -z "$(gofmt -l "${GO_MODULES[@]/#/${ROOT}/}")"
   for module in "${GO_MODULES[@]}"; do
@@ -40,4 +44,4 @@ test_flags=(-count=1)
 # The explicit go vet above covers the subset that go test would repeat.
 [[ "${MODE}" == race ]] || test_flags+=(-vet=off)
 [[ "${MODE}" == standard ]] || test_flags+=(-race)
-"${ROOT}/scripts/test.sh" go "${test_flags[@]}"
+"${ROOT}/scripts/test.sh" go --module "${MODULE}" "${test_flags[@]}"

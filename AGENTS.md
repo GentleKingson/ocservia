@@ -43,7 +43,7 @@
 | 变更 | 验证入口 |
 | --- | --- |
 | 文档或代理配置 | `make docs-check`、`make policy-check`、`scripts/test-hygiene-check.sh`、`git diff --check` |
-| Go（Controller、Signer） | `scripts/go-check.sh standard`、`scripts/transport-boundary-check.sh --go-only`；涉及迁移或数据库再跑 `scripts/database-postgres-smoke.sh` |
+| Go（Controller、Signer） | `scripts/go-check.sh standard [all\|control-plane\|signer]`（默认两模块）、`scripts/transport-boundary-check.sh --go-only`（始终两模块）；数据库烟测范围见[CI 路由规则](docs/development/release-checks.md#basic-ci) |
 | Rust | `make rust-check`、`scripts/transport-boundary-check.sh --rust-only`、`scripts/agent-boundary-check.sh` |
 | Web | `scripts/web-check.sh basic` |
 | Workflow、脚本或部署 | `scripts/lint.sh source-style`、`make policy-check hygiene-check` |

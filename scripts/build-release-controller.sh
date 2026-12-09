@@ -95,11 +95,15 @@ targets=(
   "transport:rust/transportd.Dockerfile"
   "relay:deploy/production/relay.Dockerfile"
   "control:control-plane/Dockerfile"
-  "gateway:deploy/production/gateway.Dockerfile"
-  "backup:deploy/production/backup.Dockerfile"
   "signer:deploy/production/signer.Dockerfile"
-  "edge:deploy/production/edge.Dockerfile"
 )
+if [[ "${export_cache}" == false ]]; then
+  targets+=(
+    "gateway:deploy/production/gateway.Dockerfile"
+    "backup:deploy/production/backup.Dockerfile"
+    "edge:deploy/production/edge.Dockerfile"
+  )
+fi
 
 pids=()
 names=()
